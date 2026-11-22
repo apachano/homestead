@@ -1,0 +1,160 @@
+// Package system stores the manager's persistent configuration and app state.
+package system
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sync"
+)
+
+var (
+	// ErrNotFound indicates a missing application or state record.
+	ErrNotFound = errors.New("not found")
+	// ErrConflict indicates that an application operation is already in progress.
+	ErrConflict = errors.New("conflict")
+)
+
+// AppRecord describes persisted application metadata.
+type AppRecord struct {
+	Domain    string `json:"domain"`
+	Port      int    `json:"port"`
+	Status    string `json:"status"`
+	LastError string `json:"last_error"`
+}
+
+// State is the persisted Homestead state.
+type State struct {
+	ServerName   string               `json:"server_name"`
+	IsConfigured bool                 `json:"is_configured"`
+	Apps         map[string]AppRecord `json:"apps"`
+}
+
+// StateStore provides synchronized, atomic state persistence.
+type StateStore struct {
+	path  string
+	mutex sync.RWMutex
+	state State
+}
+
+// NewStateStore loads state or creates the default state.
+func NewStateStore(path string) (*StateStore, error) {
+	store := &StateStore{
+		path: path,
+		state: State{
+			Apps: make(map[string]AppRecord),
+		},
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return nil, err
+	}
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		if err := store.Save(store.state); err != nil {
+			return nil, err
+		}
+		return store, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal(data, &store.state); err != nil {
+		return nil, fmt.Errorf("decode state: %w", err)
+	}
+	if store.state.Apps == nil {
+		store.state.Apps = make(map[string]AppRecord)
+	}
+	return store, nil
+}
+
+// Snapshot returns a copy of the current state.
+func (store *StateStore) Snapshot() State {
+	store.mutex.RLock()
+	defer store.mutex.RUnlock()
+	result := State{
+		ServerName:   store.state.ServerName,
+		IsConfigured: store.state.IsConfigured,
+		Apps:         make(map[string]AppRecord, len(store.state.Apps)),
+	}
+	for name, app := range store.state.Apps {
+		result.Apps[name] = app
+	}
+	return result
+}
+
+// RenameServer updates the server name.
+func (store *StateStore) RenameServer(name string) error {
+	store.mutex.Lock()
+	defer store.mutex.Unlock()
+	store.state.ServerName = name
+	store.state.IsConfigured = true
+	return store.saveLocked(store.state)
+}
+
+// PutApp persists an application record.
+func (store *StateStore) PutApp(name string, app AppRecord) error {
+	store.mutex.Lock()
+	defer store.mutex.Unlock()
+	store.state.Apps[name] = app
+	return store.saveLocked(store.state)
+}
+
+// DeleteApp removes an application record.
+func (store *StateStore) DeleteApp(name string) error {
+	store.mutex.Lock()
+	defer store.mutex.Unlock()
+	if _, exists := store.state.Apps[name]; !exists {
+		return ErrNotFound
+	}
+	delete(store.state.Apps, name)
+	return store.saveLocked(store.state)
+}
+
+// Save atomically replaces the state file.
+func (store *StateStore) Save(state State) error {
+	store.mutex.Lock()
+	defer store.mutex.Unlock()
+	store.state = state
+	return store.saveLocked(state)
+}
+
+// saveLocked atomically writes state; callers must hold the store mutex.
+func (store *StateStore) saveLocked(state State) error {
+	data, err := json.MarshalIndent(state, "", "  ")
+	if err != nil {
+		return err
+	}
+	data = append(data, '\n')
+	temp, err := os.CreateTemp(filepath.Dir(store.path), ".state-*.tmp")
+	if err != nil {
+		return err
+	}
+	tempPath := temp.Name()
+	defer os.Remove(tempPath)
+	if err := temp.Chmod(0o600); err != nil {
+		_ = temp.Close()
+		return err
+	}
+	if _, err := temp.Write(data); err != nil {
+		_ = temp.Close()
+		return err
+	}
+	if err := temp.Sync(); err != nil {
+		_ = temp.Close()
+		return err
+	}
+	if err := temp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tempPath, store.path); err != nil {
+		return err
+	}
+	directory, err := os.Open(filepath.Dir(store.path))
+	if err != nil {
+		return err
+	}
+	defer directory.Close()
+	return directory.Sync()
+}

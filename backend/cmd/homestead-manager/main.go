@@ -1,0 +1,75 @@
+// Package main wires and runs the Homestead Manager services.
+package main
+
+import (
+	"context"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"syscall"
+	"time"
+
+	"homestead/internal/api"
+	"homestead/internal/compose"
+	"homestead/internal/config"
+	"homestead/internal/system"
+)
+
+// main loads configuration, starts the API and proxy, and shuts down on signals.
+func main() {
+	cfg, err := config.Load()
+	if err != nil {
+		slog.Error("configuration failed", "error", err)
+		os.Exit(1)
+	}
+	if err := os.MkdirAll(cfg.DataDir, 0o700); err != nil {
+		slog.Error("could not create data directory", "error", err)
+		os.Exit(1)
+	}
+	if err := os.Chmod(cfg.DataDir, 0o700); err != nil {
+		slog.Error("could not secure data directory", "error", err)
+		os.Exit(1)
+	}
+
+	stateStore, err := system.NewStateStore(filepath.Join(cfg.DataDir, "state.json"))
+	if err != nil {
+		slog.Error("could not load state", "error", err)
+		os.Exit(1)
+	}
+
+	manager := compose.NewManager(cfg, stateStore)
+	router := api.NewRouter(cfg, stateStore, manager)
+
+	router.Static(api.StaticFS())
+
+	server := &http.Server{
+		Addr:              cfg.APIAddr,
+		Handler:           router,
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+	go func() {
+		slog.Info("Homestead Manager listening", "address", cfg.APIAddr)
+		if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+			slog.Error("API server stopped", "error", err)
+		}
+	}()
+
+	proxy := api.NewProxy(cfg.ProxyAddr, stateStore)
+	go func() {
+		slog.Info("Homestead proxy listening", "address", cfg.ProxyAddr)
+		if err := proxy.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+			slog.Error("proxy server stopped", "error", err)
+		}
+	}()
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	<-ctx.Done()
+
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	_ = server.Shutdown(shutdownCtx)
+	_ = proxy.Shutdown(shutdownCtx)
+}

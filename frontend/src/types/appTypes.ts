@@ -1,0 +1,29 @@
+/** Application lifecycle values returned by the API. */
+export const APP_STATUSES = ['deploying', 'running', 'starting', 'stopping', 'stopped', 'deleting', 'failed'] as const;
+/** Union of supported application lifecycle values. */
+export type AppStatus = (typeof APP_STATUSES)[number];
+
+/** Request body for deploying a Compose application. */
+export interface DeployAppRequest {
+  readonly app_name: string;
+  readonly compose: string;
+  readonly domain: string;
+  readonly port: number;
+}
+
+/** Persisted application summary returned by the applications API. */
+export interface AppStack {
+  readonly app_name: string;
+  readonly domain: string;
+  readonly port: number;
+  readonly status: AppStatus;
+  readonly last_error: string;
+}
+
+/** System configuration and reachability state returned by the API. */
+export interface SystemState {
+  readonly server_name: string;
+  readonly is_configured: boolean;
+  readonly hostnames: readonly string[];
+  readonly docker_reachable: boolean;
+}

@@ -32,6 +32,7 @@ go.work.sum
 # Frontend build and dependencies
 frontend/node_modules/
 frontend/dist/
+/homestead-manager
 
 # Generated frontend embed content
 backend/internal/api/static/*
