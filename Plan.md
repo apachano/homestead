@@ -8,6 +8,13 @@
 
 ## 1. Phase 1 Objectives & Scope
 
+**Deployment boundary:** the Homestead Manager binary and web UI run directly on
+the Linux host, never inside an application container. The host process owns UDP
+port 5353 for mDNS and TCP port 80 for the reverse proxy. The only containerized
+component is `tecnativa/docker-socket-proxy`, published only on
+`127.0.0.1:2375`; the host manager communicates with Docker exclusively through
+that restricted endpoint.
+
 Phase 1 delivers a standalone, locally runnable **Homestead Manager** binary and web UI capable of:
 
 1. Talking to the host Docker daemon exclusively through a restricted `tecnativa/docker-socket-proxy` on `127.0.0.1:2375`.
