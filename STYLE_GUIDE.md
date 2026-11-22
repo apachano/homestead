@@ -585,8 +585,8 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
 ## 7. Comments & Documentation
 
 - Write comments to explain **why**, not **what**.
-- **TypeScript:** Document all exported functions, components, and interfaces with JSDoc.
-- **Go:** Every exported type, function, and package must have a standard Go doc comment starting with the identifier's name (`// MDNSRegistry manages dynamic .local service announcements...`).
+- **TypeScript:** Document exported APIs and named internal functions/components with JSDoc. Describe non-exported types when their role is not obvious from their name.
+- **Go:** Every exported type, function, and package must have a standard Go doc comment starting with the identifier's name (`// MDNSRegistry manages dynamic .local service announcements...`). Document non-exported functions and types with the same `// Name ...` comment style so `go doc` and Go IDE tooling can display their purpose.
 - Never leave `TODO` or `FIXME` comments in committed code without a linked issue or phase marker (e.g., `// TODO(Phase-2): verify Ed25519 manifest signature`).
 - Delete commented-out code before committing.
 
