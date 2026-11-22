@@ -6,14 +6,21 @@ import {
   deployApp,
   getApps,
   getSystem,
+  HomesteadApiError,
   renameServer,
   startApp,
   stopApp,
   updateDomain,
 } from '@/services/apiClient';
-import type { AppStack, SystemState } from '@/types/appTypes';
+import type { AppStack, AppStatus, SystemState } from '@/types/appTypes';
 import { validateAppName, validateDomain, validatePort, validateServerName } from '@/utils/formValidators';
 import styles from './App.module.css';
+
+/** Locally displayed lifecycle state while the API operation settles. */
+interface PendingAppOperation {
+  readonly status: Extract<AppStatus, 'starting' | 'stopping' | 'deleting'>;
+  readonly missingPolls: number;
+}
 
 /**
  * Renders the Homestead Manager user interface.
@@ -37,6 +44,7 @@ function HomesteadApp(): JSX.Element {
     docker_reachable: true,
   });
   const [apps, setApps] = createSignal<AppStack[]>([]);
+  const [pendingOperations, setPendingOperations] = createSignal<Record<string, PendingAppOperation>>({});
   const [deployOpen, setDeployOpen] = createSignal(false);
   const [error, setError] = createSignal('');
   const [serverName, setServerName] = createSignal('');
@@ -45,7 +53,32 @@ function HomesteadApp(): JSX.Element {
   const refresh = async (): Promise<void> => {
     try {
       setSystem(await getSystem());
-      setApps(await getApps());
+      const updatedApps = await getApps();
+      setApps(updatedApps);
+      setPendingOperations((current) => {
+        const next = { ...current };
+        for (const [appName, operation] of Object.entries(current)) {
+          const app = updatedApps.find((candidate) => candidate.app_name === appName);
+          if (!app) {
+            if (operation.missingPolls >= 1) {
+              delete next[appName];
+            } else {
+              next[appName] = { ...operation, missingPolls: operation.missingPolls + 1 };
+            }
+            continue;
+          }
+          const reachedTarget =
+            (operation.status === 'starting' && app.status === 'running') ||
+            (operation.status === 'stopping' && app.status === 'stopped');
+          const isComplete = !app.operation_in_progress && (app.status === 'failed' || reachedTarget);
+          if (isComplete) {
+            delete next[appName];
+          } else {
+            next[appName] = { ...operation, missingPolls: 0 };
+          }
+        }
+        return next;
+      });
     } catch (refreshError) {
       setError(refreshError instanceof Error ? refreshError.message : 'Could not connect');
     }
@@ -74,11 +107,29 @@ function HomesteadApp(): JSX.Element {
   };
 
   /** Runs a stack lifecycle action and refreshes the dashboard after acceptance. */
-  const handleLifecycle = async (operation: (name: string) => Promise<void>, appName: string): Promise<void> => {
+  const handleLifecycle = async (
+    operation: (name: string) => Promise<void>,
+    appName: string,
+    pendingStatus: PendingAppOperation['status'],
+  ): Promise<void> => {
+    setPendingOperations((current) => ({
+      ...current,
+      [appName]: { status: pendingStatus, missingPolls: 0 },
+    }));
     try {
       await operation(appName);
       await refresh();
     } catch (operationError) {
+      setPendingOperations((current) => {
+        const next = { ...current };
+        delete next[appName];
+        return next;
+      });
+      if (operationError instanceof HomesteadApiError && operationError.code === 'Conflict') {
+        setError('');
+        await refresh();
+        return;
+      }
       setError(operationError instanceof Error ? operationError.message : 'Operation failed');
     }
   };
@@ -119,23 +170,32 @@ function HomesteadApp(): JSX.Element {
 
       <section class={styles.grid}>
         <For each={apps()}>
-          {(app) => (
-            <article class={styles.card}>
-              <div class={styles.cardHeader}>
-                <h2>{app.app_name}</h2>
-                <span class={app.status === 'running' ? styles.statusRunning : styles.status}>{app.status}</span>
-              </div>
-              <p><b>Address:</b> <a href={`http://${app.domain}.local`}>{app.domain}.local</a></p>
-              <p><b>Port:</b> {app.port}</p>
-              <Show when={app.last_error}><p class={styles.appError}>{app.last_error}</p></Show>
-              <div class={styles.cardActions}>
-                <button type="button" class={styles.secondaryButton} disabled={app.status !== 'stopped'} onClick={() => void handleLifecycle(startApp, app.app_name)}>Start</button>
-                <button type="button" class={styles.secondaryButton} disabled={app.status !== 'running'} onClick={() => void handleLifecycle(stopApp, app.app_name)}>Stop</button>
-                <button type="button" class={styles.secondaryButton} onClick={() => void editDomain(app)}>mDNS settings</button>
-                <button type="button" class={styles.dangerButton} onClick={() => void confirmDelete(app)}>Delete</button>
-              </div>
-            </article>
-          )}
+          {(app) => {
+            const pendingOperation = (): PendingAppOperation | undefined => pendingOperations()[app.app_name];
+            const isBusy = (): boolean => pendingOperation() !== undefined ||
+              app.operation_in_progress ||
+              app.status === 'deploying' || app.status === 'starting' ||
+              app.status === 'stopping' || app.status === 'deleting';
+            return (
+              <article class={styles.card} aria-busy={isBusy()}>
+                <div class={styles.cardHeader}>
+                  <h2>{app.app_name}</h2>
+                  <span class={app.status === 'running' && !pendingOperation() ? styles.statusRunning : styles.status} aria-live="polite">
+                    {pendingOperation()?.status ?? app.status}
+                  </span>
+                </div>
+                <p><b>Address:</b> <a href={`http://${app.domain}.local`}>{app.domain}.local</a></p>
+                <p><b>Port:</b> {app.port}</p>
+                <Show when={app.last_error}><p class={styles.appError}>{app.last_error}</p></Show>
+                <div class={styles.cardActions}>
+                  <button type="button" class={styles.secondaryButton} disabled={isBusy() || app.status !== 'stopped'} onClick={() => void handleLifecycle(startApp, app.app_name, 'starting')}>Start</button>
+                  <button type="button" class={styles.secondaryButton} disabled={isBusy() || app.status !== 'running'} onClick={() => void handleLifecycle(stopApp, app.app_name, 'stopping')}>Stop</button>
+                  <button type="button" class={styles.secondaryButton} disabled={isBusy()} onClick={() => void editDomain(app)}>mDNS settings</button>
+                  <button type="button" class={styles.dangerButton} disabled={isBusy()} onClick={() => void confirmDelete(app)}>Delete</button>
+                </div>
+              </article>
+            );
+          }}
         </For>
       </section>
 
@@ -172,7 +232,7 @@ function HomesteadApp(): JSX.Element {
   /** Confirms destructive removal before scheduling app deletion. */
   async function confirmDelete(app: AppStack): Promise<void> {
     if (!window.confirm(`Delete ${app.app_name}? Its volumes will be deleted.`)) return;
-    await handleLifecycle(deleteApp, app.app_name);
+    await handleLifecycle(deleteApp, app.app_name, 'deleting');
   }
 }
 

@@ -274,7 +274,7 @@ All request bodies use `http.MaxBytesReader` + `DisallowUnknownFields` + a `Vali
 | :------- | :----------------------- | :------------------------------------------------------------------------------ | :---------------------------------------------------------------------------------------------------------- |
 | `GET`    | `/api/system`            | `200` → `SystemState`                                                           | Returns `server_name`, `is_configured`, active `.local` hostnames, `docker_reachable`.                      |
 | `POST`   | `/api/system/rename`     | `{ "server_name": "mycloud" }` → `200`                                          | Validates, probes, persists, hot-reloads hostnames and routes.                                              |
-| `GET`    | `/api/apps`              | `200` → `AppStack[]`                                                            | Lists stacks with `status`, `last_error`, domain, port.                                                     |
+| `GET`    | `/api/apps`              | `200` → `AppStack[]`                                                            | Lists stacks with `status`, `last_error`, domain, port, and whether a lifecycle operation still holds its lock. |
 | `POST`   | `/api/apps`              | `DeployAppRequest` → `202`                                                      | Runs policy validation synchronously (`422` on rejection), then deploys asynchronously.                     |
 | `POST`   | `/api/apps/{name}/start` | `202`                                                                           | Starts the stack. `409` if another operation is in flight.                                                  |
 | `POST`   | `/api/apps/{name}/stop`  | `202`                                                                           | Stops the stack.                                                                                            |
@@ -323,6 +323,7 @@ export interface AppStack {
   readonly port: number;
   readonly status: AppStatus;
   readonly last_error: string; // empty string when none
+  readonly operation_in_progress: boolean;
 }
 
 export interface SystemState {

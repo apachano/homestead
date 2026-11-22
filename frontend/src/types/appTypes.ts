@@ -18,6 +18,7 @@ export interface AppStack {
   readonly port: number;
   readonly status: AppStatus;
   readonly last_error: string;
+  readonly operation_in_progress: boolean;
 }
 
 /** System configuration and reachability state returned by the API. */

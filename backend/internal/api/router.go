@@ -178,11 +178,12 @@ func (router *Router) handleRename(w http.ResponseWriter, r *http.Request) {
 
 // appResponse is the JSON representation of one managed application.
 type appResponse struct {
-	AppName   string `json:"app_name"`
-	Domain    string `json:"domain"`
-	Port      int    `json:"port"`
-	Status    string `json:"status"`
-	LastError string `json:"last_error"`
+	AppName             string `json:"app_name"`
+	Domain              string `json:"domain"`
+	Port                int    `json:"port"`
+	Status              string `json:"status"`
+	LastError           string `json:"last_error"`
+	OperationInProgress bool   `json:"operation_in_progress"`
 }
 
 // handleApps returns summaries for all persisted application stacks.
@@ -193,6 +194,7 @@ func (router *Router) handleApps(w http.ResponseWriter, r *http.Request) {
 		apps = append(apps, appResponse{
 			AppName: name, Domain: app.Domain, Port: app.Port,
 			Status: app.Status, LastError: app.LastError,
+			OperationInProgress: router.manager.IsBusy(name),
 		})
 	}
 	writeJSON(w, http.StatusOK, apps)

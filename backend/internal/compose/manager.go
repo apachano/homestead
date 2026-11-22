@@ -218,6 +218,16 @@ func (manager *Manager) lock(name string) *sync.Mutex {
 	return lock
 }
 
+// IsBusy reports whether a lifecycle operation currently holds an app's lock.
+func (manager *Manager) IsBusy(name string) bool {
+	lock := manager.lock(name)
+	if !lock.TryLock() {
+		return true
+	}
+	lock.Unlock()
+	return false
+}
+
 // run executes Docker Compose with only the environment required to reach Docker.
 func (manager *Manager) run(ctx context.Context, appDir string, args ...string) error {
 	commandArgs := append([]string{"compose", "-p", "homestead-" + filepath.Base(appDir), "-f", filepath.Join(appDir, "docker-compose.yml")}, args...)

@@ -7,7 +7,7 @@
 .primaryButton { background: var(--color-primary); border-color: var(--color-primary); color: #ffffff; }
 .secondaryButton { background: var(--color-panel); }
 .dangerButton { background: var(--color-danger); border-color: var(--color-danger); color: #ffffff; }
-button:disabled { opacity: 0.5; cursor: not-allowed; }
+button:disabled { background: var(--color-panel-hover); border-color: var(--color-border); color: var(--color-muted); cursor: not-allowed; }
 .setupBanner, .errorBanner, .bannerDanger, .empty { border: 1px solid var(--color-border); background: var(--color-panel); border-radius: var(--radius-card); padding: var(--space-md); margin-bottom: var(--space-md); }
 .setupBanner { display: flex; justify-content: space-between; align-items: center; gap: var(--space-md); }
 .setupBanner p { color: var(--color-muted); margin: var(--space-xs) 0 0; }
