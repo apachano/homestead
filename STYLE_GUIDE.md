@@ -411,7 +411,9 @@ Reject, at minimum:
 - `privileged: true`, `pid: host`, `ipc: host`, `network_mode: host`
 - `cap_add` entries outside a small explicit allowlist, and any `devices` or `security_opt`
 - Bind mounts whose source is outside `<DATA_DIR>/apps/<app_name>/`, and any mount of the Docker socket
-- An `app_name` or `domain` that fails its format check (lowercase DNS-label characters only)
+- an `app_name`, `domain`, or `server_name` that fails its format check (lowercase DNS-label characters only), or a `port` outside `1–65535`
+- unknown Compose service keys
+- Compose `ports` entries that publish containers on host ports
 
 Every denied key has a test (see [Testing](#8-testing)). Policy changes are called out explicitly in the commit message.
 
@@ -531,9 +533,12 @@ export function isContainerTelemetry(data: unknown): data is ContainerTelemetry 
     isRecord(data) &&
     typeof data.id === 'string' &&
     typeof data.name === 'string' &&
+    typeof data.app_name === 'string' &&
     isContainerStatus(data.status) &&
     typeof data.cpu_percent === 'number' &&
-    typeof data.memory_bytes === 'number'
+    typeof data.memory_bytes === 'number' &&
+    typeof data.network_rx_bytes === 'number' &&
+    typeof data.network_tx_bytes === 'number'
   );
 }
 ```

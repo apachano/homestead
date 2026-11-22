@@ -2,7 +2,7 @@
 
 > **Target Environment:** Native Linux development machine
 > **Stack:** Go (backend) + SolidJS / TypeScript (frontend) + `docker-socket-proxy` + `hashicorp/mdns`
-> **Conventions:** Adheres strictly to `Homestead_Manager_Style_Guide.md` (rev. 2)
+> **Conventions:** Adheres strictly to `STYLE_GUIDE.md` (rev. 2)
 
 ---
 
@@ -144,7 +144,7 @@ Test files (`*.test.ts(x)`, `*_test.go`) live beside the code they cover.
 | Variable                    | Default                                      | Notes                                                                                   |
 | --------------------------- | -------------------------------------------- | --------------------------------------------------------------------------------------- |
 | `HOMESTEAD_DOCKER_HOST`     | `tcp://127.0.0.1:2375`                       | Startup fails for `unix://` or non-loopback hosts.                                      |
-| `HOMESTEAD_DATA_DIR`        | `$XDG_STATE_HOME/homestead`                  | Created `0700`. Holds `state.json` and `apps/<app_name>/`.                              |
+| `HOMESTEAD_DATA_DIR`        | `$XDG_STATE_HOME/homestead`                  | Created or corrected to mode `0700`. Holds `state.json` and `apps/<app_name>/`.         |
 | `HOMESTEAD_API_ADDR`        | `127.0.0.1:8080`                             | Must be loopback in Phase 1.                                                            |
 | `HOMESTEAD_PROXY_ADDR`      | `:80`                                        | Needs `setcap 'cap_net_bind_service=+ep'` on the binary; use `:8081` for local dev.     |
 | `HOMESTEAD_MDNS_INTERFACE`  | _(auto)_                                     | Optional override for LAN IP selection.                                                 |
@@ -184,10 +184,11 @@ Every step ends with a **gate**. Do not start the next step until the gate passe
 
 - `config.Load()` builds a typed `Config`, applies defaults, and validates (loopback-only Docker host and API address, writable data dir).
 - `slog` JSON logger; request-ID middleware. Never log request bodies, compose contents, or environment values.
-- `state.go`: `State{ServerName, IsConfigured, Apps map[string]AppRecord}`; JSON keys `server_name`, `is_configured`, `apps`. Writes are **atomic** (write temp file, `fsync`, rename) under a mutex. `AppRecord` holds `domain`, `port`, `status`, `last_error`.
+- `state.go`: `State{ServerName, IsConfigured, Apps map[string]AppRecord}`; JSON keys `server_name`, `is_configured`, `apps`. Writes are **atomic** (write temp file, `fsync`, rename, then `fsync` the parent directory) under a mutex. Remove the temp file on every failure path. `AppRecord` holds `domain`, `port`, `status`, `last_error`.
 - Validators (shared with request `Validate()` methods):
   - `app_name`: `^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$`
   - `domain` and `server_name`: lowercase DNS label (`^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$`), rejecting reserved names (`settings`, `appliance`, the current server name) and domains already assigned to another app.
+  - `port`: integer in the range `1` through `65535`.
 
 **Gate:** table-driven tests for config validation (rejects `unix://` and non-loopback hosts), validators, and state persistence (including crash-safety: a partial temp file never replaces `state.json`).
 
@@ -216,8 +217,9 @@ Every step ends with a **gate**. Do not start the next step until the gate passe
 - any `devices`, `security_opt`, `volumes_from`, `build`, `include`, or `extends` pointing outside the app directory
 - bind-mount sources that, after `filepath.Clean` and `EvalSymlinks`, fall outside `<DATA_DIR>/apps/<app_name>/`; any mount of the Docker socket; `env_file` paths outside the app directory
 - an `app_name` failing validation
+- unknown service keys and `ports` host-published port entries
 
-Named volumes are allowed. Validation runs **before** anything is written to disk.
+Named volumes are allowed. Bind-mount sources that do not exist are rejected rather than created by Docker. Validation runs **before** anything is written to disk.
 
 **Manager (`manager.go`)**:
 - Workspace: `<DATA_DIR>/apps/<app_name>/docker-compose.yml` (raw submitted YAML, mode `0600`).
@@ -257,7 +259,7 @@ Named volumes are allowed. Validation runs **before** anything is written to dis
 
 ### Step 6: Go HTTP & SSE API (`internal/api`)
 
-Middleware (outermost first): request ID → `slog` access log (no bodies) → panic recovery → Host allowlist (`localhost:8080`, `127.0.0.1:8080`, `settings.<name>.local`) → Origin check (if an `Origin` header is present it must match the Host) → require `Content-Type: application/json` on mutating methods (`415` otherwise). No CORS middleware: the UI is same-origin, and the Vite dev server proxies `/api`.
+Middleware (outermost first): request ID → `slog` access log (no bodies) → panic recovery → Host allowlist (`localhost:8080`, `127.0.0.1:8080`, `appliance.local`, `settings.<name>.local`) → Origin check (if an `Origin` header is present it must match the Host) → require `Content-Type: application/json` on mutating methods (`415` otherwise). `appliance.local` remains allowlisted only while the system is unconfigured. No CORS middleware: the UI is same-origin, and the Vite dev server proxies `/api`.
 
 All request bodies use `http.MaxBytesReader` + `DisallowUnknownFields` + a `Validate()` method whose messages are safe to return. Domain packages expose `ErrNotFound`, `ErrInvalidInput`, `ErrConflict`, `ErrDockerUnavailable`; `writeServiceError` maps them to `404`, `422`, `409`, `503`, and anything else to `500 "internal error"` with details only in logs.
 
@@ -409,4 +411,4 @@ Run on the native Linux machine, with a second device on the same LAN.
 - **No authentication.** Mitigated in Phase 1 by loopback-only admin (Decision 3); remote admin must wait for auth.
 - **Multi-label mDNS names** (`settings.<name>.local`) resolve unevenly across clients (some Android and Windows setups); test on your real devices and have a fallback ready.
 - **Port 80 requires a capability** (`setcap`) or a different `HOMESTEAD_PROXY_ADDR` in development.
-- **Apps publishing host ports** are reachable on the LAN directly, bypassing the proxy. The compose policy does not yet restrict published ports.
+- **Compose `ports` entries are not accepted by the Phase 1 policy**, so applications are reachable only through the built-in Host-header proxy and assigned `.local` domains.
