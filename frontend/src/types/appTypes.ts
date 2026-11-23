@@ -21,6 +21,17 @@ export interface AppStack {
   readonly operation_in_progress: boolean;
 }
 
+/** Approved application available from the local marketplace catalog. */
+export interface MarketplaceApp {
+  readonly id: string;
+  readonly name: string;
+  readonly description: string;
+  readonly category: string;
+  readonly app_name: string;
+  readonly domain: string;
+  readonly port: number;
+}
+
 /** System configuration and reachability state returned by the API. */
 export interface SystemState {
   readonly server_name: string;

@@ -23,6 +23,7 @@ Phase 1 delivers a standalone, locally runnable **Homestead Manager** binary and
 4. Announcing `.local` hostnames via a single mDNS server, bootstrapping on `appliance.local` (with collision fallback) and hot-reloading to `<servername>.local` and `settings.<servername>.local` without a restart.
 5. Routing browsers from those hostnames to the right local port through a built-in Host-header reverse proxy (mDNS resolves names to IPs only, never ports).
 6. Providing a reactive SolidJS dashboard with a Compose deployment modal, a per-app address modal, and a delete confirmation.
+7. Listing locally approved marketplace apps and installing their validated Compose templates with one action.
 
 ### Explicitly deferred (not Phase 1)
 
@@ -224,7 +225,7 @@ Every step ends with a **gate**. Do not start the next step until the gate passe
 - any `devices`, `security_opt`, `volumes_from`, `build`, `include`, or `extends` pointing outside the app directory
 - bind-mount sources that, after `filepath.Clean` and `EvalSymlinks`, fall outside `<DATA_DIR>/apps/<app_name>/`; any mount of the Docker socket; `env_file` paths outside the app directory
 - an `app_name` failing validation
-- unknown service keys and `ports` host-published port entries
+- unknown service keys and port entries that do not bind the app's configured TCP port to `127.0.0.1`
 
 Named volumes are allowed. Bind-mount sources that do not exist are rejected rather than created by Docker. Validation runs **before** anything is written to disk.
 
@@ -419,4 +420,4 @@ Run on the native Linux machine, with a second device on the same LAN.
 - **No authentication.** Mitigated in Phase 1 by loopback-only admin (Decision 3); remote admin must wait for auth.
 - **Multi-label mDNS names** (`settings.<name>.local`) resolve unevenly across clients (some Android and Windows setups); test on your real devices and have a fallback ready.
 - **Port 80 requires a capability** (`setcap`) or a different `HOMESTEAD_PROXY_ADDR` in development.
-- **Compose `ports` entries are not accepted by the Phase 1 policy**, so applications are reachable only through the built-in Host-header proxy and assigned `.local` domains.
+- **Compose `ports` entries may only publish the configured TCP port on `127.0.0.1`**; the built-in Host-header proxy remains the LAN-facing route to an app.

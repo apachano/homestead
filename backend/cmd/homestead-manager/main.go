@@ -40,7 +40,11 @@ func main() {
 	}
 
 	manager := compose.NewManager(cfg, stateStore)
-	router := api.NewRouter(cfg, stateStore, manager)
+	router, err := api.NewRouter(cfg, stateStore, manager)
+	if err != nil {
+		slog.Error("could not load marketplace catalog", "error", err)
+		os.Exit(1)
+	}
 
 	router.Static(api.StaticFS())
 

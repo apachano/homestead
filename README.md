@@ -26,10 +26,11 @@ deny-by-default Compose policy. The socket proxy and native manager build can be
 tested locally.
 
 This is an early implementation, not yet the complete Phase 1 feature set.
-Dynamic mDNS announcements and live Docker telemetry are not implemented. App
-host-port publication is currently rejected by policy, so end-to-end application
-HTTP routing is not ready to test. See the [implementation plan](Plan.md) for
-intended behavior and remaining milestones.
+Marketplace entries are loaded from a local JSON catalog and installed through
+the same Compose validation used for manual deployments. Published app ports are
+restricted to explicit `127.0.0.1` bindings so Homestead can proxy app traffic
+without exposing container ports directly to the LAN. See the
+[implementation plan](Plan.md) for intended behavior and remaining milestones.
 
 ## Getting started
 
@@ -43,6 +44,11 @@ Useful checks:
 - `make test` runs Go race tests and frontend tests.
 - `make pre-commit` runs type-checking, linting, and tests.
 - `make deploy` starts the loopback-bound Docker socket proxy.
+
+The approved marketplace catalog is stored at
+`/etc/homestead/marketplace.json` after installation. Edit that file and restart
+the manager to change the available apps. `marketplace/catalog.json` is the
+repository's starter catalog.
 
 ## Project documentation
 

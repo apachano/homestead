@@ -74,7 +74,7 @@ func (manager *Manager) Deploy(request DeployRequest) error {
 	if err := request.Validate(); err != nil {
 		return err
 	}
-	if err := ValidatePolicy(request.AppName, request.Compose, manager.cfg.DataDir); err != nil {
+	if err := ValidatePolicy(request.AppName, request.Compose, manager.cfg.DataDir, request.Port); err != nil {
 		return err
 	}
 	lock := manager.lock(request.AppName)

@@ -12,11 +12,12 @@ import (
 
 // Config contains validated startup configuration.
 type Config struct {
-	DockerHost string
-	DataDir    string
-	APIAddr    string
-	ProxyAddr  string
-	LogLevel   string
+	DockerHost      string
+	DataDir         string
+	MarketplaceFile string
+	APIAddr         string
+	ProxyAddr       string
+	LogLevel        string
 }
 
 // Load reads environment configuration once at startup.
@@ -24,9 +25,13 @@ func Load() (Config, error) {
 	cfg := Config{
 		DockerHost: envOrDefault("HOMESTEAD_DOCKER_HOST", "tcp://127.0.0.1:2375"),
 		DataDir:    envOrDefault("HOMESTEAD_DATA_DIR", defaultDataDir()),
-		APIAddr:    envOrDefault("HOMESTEAD_API_ADDR", "127.0.0.1:8080"),
-		ProxyAddr:  envOrDefault("HOMESTEAD_PROXY_ADDR", ":80"),
-		LogLevel:   envOrDefault("HOMESTEAD_LOG_LEVEL", "info"),
+		MarketplaceFile: envOrDefault(
+			"HOMESTEAD_MARKETPLACE_FILE",
+			"/etc/homestead/marketplace.json",
+		),
+		APIAddr:   envOrDefault("HOMESTEAD_API_ADDR", "127.0.0.1:8080"),
+		ProxyAddr: envOrDefault("HOMESTEAD_PROXY_ADDR", ":80"),
+		LogLevel:  envOrDefault("HOMESTEAD_LOG_LEVEL", "info"),
 	}
 	if err := validateDockerHost(cfg.DockerHost); err != nil {
 		return Config{}, err

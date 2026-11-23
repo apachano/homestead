@@ -16,6 +16,7 @@ import (
 
 	"homestead/internal/compose"
 	"homestead/internal/config"
+	"homestead/internal/marketplace"
 	"homestead/internal/system"
 )
 
@@ -41,15 +42,20 @@ type Router struct {
 	cfg     config.Config
 	state   *system.StateStore
 	manager *compose.Manager
+	catalog marketplace.Catalog
 	mux     *http.ServeMux
 	static  http.Handler
 }
 
 // NewRouter creates the API router.
-func NewRouter(cfg config.Config, state *system.StateStore, manager *compose.Manager) *Router {
-	router := &Router{cfg: cfg, state: state, manager: manager, mux: http.NewServeMux()}
+func NewRouter(cfg config.Config, state *system.StateStore, manager *compose.Manager) (*Router, error) {
+	catalog, err := marketplace.Load(cfg.MarketplaceFile, cfg.DataDir)
+	if err != nil {
+		return nil, err
+	}
+	router := &Router{cfg: cfg, state: state, manager: manager, catalog: catalog, mux: http.NewServeMux()}
 	router.routes()
-	return router
+	return router, nil
 }
 
 // routes registers the API endpoints served by this router.
@@ -58,6 +64,8 @@ func (router *Router) routes() {
 	router.mux.HandleFunc("POST /api/system/rename", router.handleRename)
 	router.mux.HandleFunc("GET /api/apps", router.handleApps)
 	router.mux.HandleFunc("POST /api/apps", router.handleDeploy)
+	router.mux.HandleFunc("GET /api/marketplace", router.handleMarketplace)
+	router.mux.HandleFunc("POST /api/marketplace/{id}/install", router.handleMarketplaceInstall)
 	router.mux.HandleFunc("POST /api/apps/{name}/start", router.handleStart)
 	router.mux.HandleFunc("POST /api/apps/{name}/stop", router.handleStop)
 	router.mux.HandleFunc("DELETE /api/apps/{name}", router.handleDelete)
@@ -210,7 +218,7 @@ func (router *Router) handleDeploy(w http.ResponseWriter, r *http.Request) {
 		writeServiceError(w, http.StatusUnprocessableEntity, err.Error())
 		return
 	}
-	if err := compose.ValidatePolicy(request.AppName, request.Compose, router.cfg.DataDir); err != nil {
+	if err := compose.ValidatePolicy(request.AppName, request.Compose, router.cfg.DataDir, request.Port); err != nil {
 		writeServiceError(w, http.StatusUnprocessableEntity, err.Error())
 		return
 	}
@@ -223,6 +231,38 @@ func (router *Router) handleDeploy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusAccepted, map[string]string{"status": "deploying"})
+}
+
+// handleMarketplace returns the approved app listings without their Compose templates.
+func (router *Router) handleMarketplace(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, router.catalog.Apps)
+}
+
+// handleMarketplaceInstall deploys an app selected from the local approved catalog.
+func (router *Router) handleMarketplaceInstall(w http.ResponseWriter, r *http.Request) {
+	app, exists := router.catalog.Find(r.PathValue("id"))
+	if !exists {
+		writeServiceError(w, http.StatusNotFound, "marketplace app not found")
+		return
+	}
+	if _, installed := router.state.Snapshot().Apps[app.AppName]; installed {
+		writeServiceError(w, http.StatusConflict, "app is already installed")
+		return
+	}
+	request := compose.DeployRequest{
+		AppName: app.AppName,
+		Compose: app.Compose,
+		Domain:  app.Domain,
+		Port:    app.Port,
+	}
+	if err := router.manager.Deploy(request); err != nil {
+		writeManagerError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]string{
+		"status":   "deploying",
+		"app_name": app.AppName,
+	})
 }
 
 // handleStart schedules an application start operation.

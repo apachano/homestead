@@ -1,18 +1,20 @@
-import { createSignal, For, onCleanup, onMount, Show, type JSX } from 'solid-js';
+import { createSignal, For, onCleanup, onMount, Show, type Accessor, type JSX } from 'solid-js';
 
 import { ThemeProvider, useTheme } from '@/context/ThemeContext';
 import {
   deleteApp,
   deployApp,
   getApps,
+  getMarketplace,
   getSystem,
   HomesteadApiError,
+  installMarketplaceApp,
   renameServer,
   startApp,
   stopApp,
   updateDomain,
 } from '@/services/apiClient';
-import type { AppStack, AppStatus, SystemState } from '@/types/appTypes';
+import type { AppStack, AppStatus, MarketplaceApp, SystemState } from '@/types/appTypes';
 import { validateAppName, validateDomain, validatePort, validateServerName } from '@/utils/formValidators';
 import styles from './App.module.css';
 
@@ -44,6 +46,10 @@ function HomesteadApp(): JSX.Element {
     docker_reachable: true,
   });
   const [apps, setApps] = createSignal<AppStack[]>([]);
+  const [marketplace, setMarketplace] = createSignal<MarketplaceApp[]>([]);
+  const [marketplaceLoaded, setMarketplaceLoaded] = createSignal(false);
+  const [page, setPage] = createSignal<'dashboard' | 'marketplace'>('dashboard');
+  const [pendingMarketplaceInstalls, setPendingMarketplaceInstalls] = createSignal<Record<string, boolean>>({});
   const [pendingOperations, setPendingOperations] = createSignal<Record<string, PendingAppOperation>>({});
   const [deployOpen, setDeployOpen] = createSignal(false);
   const [error, setError] = createSignal('');
@@ -86,6 +92,15 @@ function HomesteadApp(): JSX.Element {
 
   onMount(() => {
     void refresh();
+    void getMarketplace()
+      .then((catalog) => {
+        setMarketplace(catalog);
+        setMarketplaceLoaded(true);
+      })
+      .catch((marketplaceError: unknown) => {
+        setMarketplaceLoaded(true);
+        setError(marketplaceError instanceof Error ? marketplaceError.message : 'Could not load marketplace');
+      });
     const interval = window.setInterval(() => void refresh(), 2000);
     onCleanup(() => window.clearInterval(interval));
   });
@@ -134,21 +149,82 @@ function HomesteadApp(): JSX.Element {
     }
   };
 
+  /** Requests installation of an approved catalog entry. */
+  const handleMarketplaceInstall = async (id: string): Promise<void> => {
+    setPendingMarketplaceInstalls((current) => ({ ...current, [id]: true }));
+    try {
+      await installMarketplaceApp(id);
+      setError('');
+      await refresh();
+    } catch (installError) {
+      setError(installError instanceof Error ? installError.message : 'Marketplace install failed');
+    } finally {
+      setPendingMarketplaceInstalls((current) => {
+        const next = { ...current };
+        delete next[id];
+        return next;
+      });
+    }
+  };
+
+  /** Refreshes app state whenever the user switches dashboard pages. */
+  const navigate = (destination: 'dashboard' | 'marketplace'): void => {
+    setPage(destination);
+    void refresh();
+  };
+
   return (
     <main class={styles.shell}>
       <header class={styles.header}>
         <div>
           <p class={styles.eyebrow}>Homestead Manager</p>
-          <h1>{system().is_configured ? system().server_name : 'Initial setup'}</h1>
+          <h1>{page() === 'marketplace' ? 'Marketplace' : system().is_configured ? system().server_name : 'Initial setup'}</h1>
         </div>
+        <nav class={styles.navigation} aria-label="Main navigation">
+          <button
+            type="button"
+            class={page() === 'dashboard' ? styles.navButtonActive : styles.navButton}
+            aria-current={page() === 'dashboard' ? 'page' : undefined}
+            onClick={() => navigate('dashboard')}
+          >
+            Dashboard
+          </button>
+          <button
+            type="button"
+            class={page() === 'marketplace' ? styles.navButtonActive : styles.navButton}
+            aria-current={page() === 'marketplace' ? 'page' : undefined}
+            onClick={() => navigate('marketplace')}
+          >
+            Marketplace
+          </button>
+        </nav>
         <div class={styles.headerActions}>
           <button type="button" class={styles.secondaryButton} onClick={() => setMode(mode() === 'dark' ? 'light' : 'dark')}>
             {mode() === 'dark' ? 'Light' : 'Dark'} theme
           </button>
-          <button type="button" class={styles.primaryButton} onClick={() => setDeployOpen(true)}>+ Deploy Stack</button>
+          <Show when={page() === 'dashboard'}>
+            <button type="button" class={styles.primaryButton} onClick={() => setDeployOpen(true)}>+ Deploy Stack</button>
+          </Show>
         </div>
       </header>
 
+      <Show when={error()}>
+        <section class={styles.errorBanner}>{error()}</section>
+      </Show>
+
+      <Show
+        when={page() === 'dashboard'}
+        fallback={
+          <MarketplacePage
+            catalog={marketplace}
+            loaded={marketplaceLoaded}
+            apps={apps}
+            dockerReachable={() => system().docker_reachable}
+            pending={pendingMarketplaceInstalls}
+            onInstall={(id) => void handleMarketplaceInstall(id)}
+          />
+        }
+      >
       <Show when={!system().docker_reachable}>
         <section class={styles.bannerDanger}>Docker is unavailable. Start the Docker socket proxy and retry.</section>
       </Show>
@@ -164,10 +240,6 @@ function HomesteadApp(): JSX.Element {
           </div>
         </section>
       </Show>
-      <Show when={error()}>
-        <section class={styles.errorBanner}>{error()}</section>
-      </Show>
-
       <section class={styles.grid}>
         <For each={apps()}>
           {(app) => {
@@ -206,6 +278,7 @@ function HomesteadApp(): JSX.Element {
       <Show when={deployOpen()}>
         <DeployModal onClose={() => setDeployOpen(false)} onDeployed={() => void refresh()} onError={setError} />
       </Show>
+      </Show>
     </main>
   );
 
@@ -234,6 +307,61 @@ function HomesteadApp(): JSX.Element {
     if (!window.confirm(`Delete ${app.app_name}? Its volumes will be deleted.`)) return;
     await handleLifecycle(deleteApp, app.app_name, 'deleting');
   }
+}
+
+/** Renders approved catalog apps and one-click install controls. */
+function MarketplacePage(props: {
+  catalog: Accessor<MarketplaceApp[]>;
+  loaded: Accessor<boolean>;
+  apps: Accessor<AppStack[]>;
+  dockerReachable: Accessor<boolean>;
+  pending: Accessor<Record<string, boolean>>;
+  onInstall: (id: string) => void;
+}): JSX.Element {
+  return (
+    <section>
+      <div class={styles.marketplaceIntro}>
+        <p class={styles.eyebrow}>Curated for Homestead</p>
+        <h2>Approved apps</h2>
+        <p>Install an app with one click. The available list is managed by this server's local catalog.</p>
+      </div>
+      <Show when={!props.dockerReachable()}>
+        <section class={styles.bannerDanger}>Docker is unavailable. Marketplace installs are disabled.</section>
+      </Show>
+      <Show when={props.loaded()} fallback={<section class={styles.empty}>Loading approved apps...</section>}>
+        <Show when={props.catalog().length > 0} fallback={<section class={styles.empty}>No approved apps are configured in the local catalog.</section>}>
+          <div class={styles.marketplaceGrid}>
+            <For each={props.catalog()}>
+              {(entry) => {
+                const isInstalling = (): boolean => props.pending()[entry.id] === true;
+                const isInstalled = (): boolean => props.apps().some((app) => app.app_name === entry.app_name);
+                return (
+                  <article class={styles.marketplaceCard} aria-busy={isInstalling()}>
+                    <div class={styles.cardHeader}>
+                      <span class={styles.category}>{entry.category}</span>
+                    </div>
+                    <h3>{entry.name}</h3>
+                    <p>{entry.description}</p>
+                    <p class={styles.marketplaceMeta}>
+                      Installs as <b>{entry.app_name}</b> at <b>{entry.domain}.local</b>
+                    </p>
+                    <button
+                      type="button"
+                      class={styles.primaryButton}
+                      disabled={isInstalling() || isInstalled() || !props.dockerReachable()}
+                      onClick={() => props.onInstall(entry.id)}
+                    >
+                      {isInstalling() ? 'Installing...' : isInstalled() ? 'Installed' : 'Install'}
+                    </button>
+                  </article>
+                );
+              }}
+            </For>
+          </div>
+        </Show>
+      </Show>
+    </section>
+  );
 }
 
 /** Callbacks required by the Compose deployment dialog. */

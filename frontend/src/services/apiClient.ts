@@ -1,4 +1,4 @@
-import type { AppStack, SystemState } from '@/types/appTypes';
+import type { AppStack, MarketplaceApp, SystemState } from '@/types/appTypes';
 
 /** Structured error details returned by the API. */
 export interface ApiError {
@@ -65,6 +65,26 @@ export async function getApps(): Promise<AppStack[]> {
   const response = await fetch('/api/apps');
   if (!response.ok) throw new Error('Could not load applications');
   return await response.json() as AppStack[];
+}
+
+/**
+ * Fetches the approved apps from the local marketplace catalog.
+ * @returns Public catalog entries without deployment templates.
+ * @throws If the API request fails.
+ */
+export async function getMarketplace(): Promise<MarketplaceApp[]> {
+  const response = await fetch('/api/marketplace');
+  if (!response.ok) throw new Error('Could not load marketplace');
+  return await response.json() as MarketplaceApp[];
+}
+
+/**
+ * Requests installation of an approved marketplace entry.
+ * @param id - Stable ID from the local marketplace catalog.
+ * @returns A promise that resolves when installation is accepted.
+ */
+export async function installMarketplaceApp(id: string): Promise<void> {
+  await mutate('POST', `/api/marketplace/${encodeURIComponent(id)}/install`);
 }
 
 /**

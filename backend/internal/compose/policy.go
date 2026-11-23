@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -12,7 +13,7 @@ import (
 // allowedServiceKeys lists Compose service keys considered by the Phase 1 policy.
 var allowedServiceKeys = map[string]bool{
 	"image": true, "command": true, "entrypoint": true, "environment": true,
-	"env_file": true, "depends_on": true, "restart": true, "ports": false,
+	"env_file": true, "depends_on": true, "restart": true, "ports": true,
 	"expose": true, "volumes": true, "networks": true, "healthcheck": true,
 	"labels": true, "container_name": true, "working_dir": true, "user": true,
 	"stop_grace_period": true, "cap_drop": true, "cap_add": true,
@@ -22,7 +23,7 @@ var allowedServiceKeys = map[string]bool{
 }
 
 // ValidatePolicy rejects unsafe Compose configuration before files are written.
-func ValidatePolicy(appName, composeYAML, dataDir string) error {
+func ValidatePolicy(appName, composeYAML, dataDir string, hostPort int) error {
 	if !appNamePattern.MatchString(appName) {
 		return fmt.Errorf("invalid app_name")
 	}
@@ -50,7 +51,10 @@ func ValidatePolicy(appName, composeYAML, dataDir string) error {
 				return fmt.Errorf("service %q uses denied key %q", serviceName, key)
 			}
 			if key == "ports" {
-				return fmt.Errorf("service %q key \"ports\" is denied: use the in-process proxy", serviceName)
+				if err := validatePublishedPorts(serviceName, value, hostPort); err != nil {
+					return err
+				}
+				continue
 			}
 			if allowed && key == "privileged" && value == true {
 				return fmt.Errorf("service %q key \"privileged\" is denied", serviceName)
@@ -61,6 +65,36 @@ func ValidatePolicy(appName, composeYAML, dataDir string) error {
 		}
 		if err := validateVolumes(serviceName, service, appDir); err != nil {
 			return err
+		}
+	}
+	return nil
+}
+
+// validatePublishedPorts permits only TCP bindings on loopback at the app's configured port.
+func validatePublishedPorts(serviceName string, value interface{}, hostPort int) error {
+	ports, ok := value.([]interface{})
+	if !ok {
+		return fmt.Errorf("service %q ports must be a list of loopback-bound mappings", serviceName)
+	}
+	for _, rawPort := range ports {
+		mapping, ok := rawPort.(string)
+		if !ok {
+			return fmt.Errorf("service %q ports must use short-form string mappings", serviceName)
+		}
+		parts := strings.Split(mapping, "/")
+		if len(parts) > 2 || (len(parts) == 2 && parts[1] != "tcp") {
+			return fmt.Errorf("service %q port mapping %q must use TCP", serviceName, mapping)
+		}
+		address := strings.Split(parts[0], ":")
+		if len(address) != 3 || address[0] != "127.0.0.1" {
+			return fmt.Errorf("service %q port mapping %q must bind to 127.0.0.1", serviceName, mapping)
+		}
+		published, publishedErr := strconv.Atoi(address[1])
+		target, targetErr := strconv.Atoi(address[2])
+		if publishedErr != nil || targetErr != nil ||
+			published < 1 || published > 65535 ||
+			target < 1 || target > 65535 || published != hostPort {
+			return fmt.Errorf("service %q port mapping %q must publish the configured host port %d", serviceName, mapping, hostPort)
 		}
 	}
 	return nil

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { deleteApp, startApp } from './apiClient';
+import { deleteApp, installMarketplaceApp, startApp } from './apiClient';
 
 describe('mutating API requests', () => {
   afterEach(() => {
@@ -13,6 +13,7 @@ describe('mutating API requests', () => {
 
     await startApp('media');
     await deleteApp('media');
+    await installMarketplaceApp('nginx-demo');
 
     expect(fetchMock).toHaveBeenNthCalledWith(
       1,
@@ -23,6 +24,11 @@ describe('mutating API requests', () => {
       2,
       '/api/apps/media',
       expect.objectContaining({ method: 'DELETE', headers: { 'Content-Type': 'application/json' } }),
+    );
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      3,
+      '/api/marketplace/nginx-demo/install',
+      expect.objectContaining({ method: 'POST', headers: { 'Content-Type': 'application/json' } }),
     );
   });
 });

@@ -413,7 +413,7 @@ Reject, at minimum:
 - Bind mounts whose source is outside `<DATA_DIR>/apps/<app_name>/`, and any mount of the Docker socket
 - an `app_name`, `domain`, or `server_name` that fails its format check (lowercase DNS-label characters only), or a `port` outside `1–65535`
 - unknown Compose service keys
-- Compose `ports` entries that publish containers on host ports
+- Compose `ports` entries that publish to anything other than the configured TCP port on `127.0.0.1`
 
 Every denied key has a test (see [Testing](#8-testing)). Policy changes are called out explicitly in the commit message.
 

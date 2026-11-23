@@ -1,0 +1,14 @@
+{
+  "apps": [
+    {
+      "id": "nginx-demo",
+      "name": "Nginx",
+      "description": "A lightweight web server with the default Nginx welcome page.",
+      "category": "Web",
+      "app_name": "nginx-demo",
+      "domain": "nginx-demo",
+      "port": 8082,
+      "compose": "services:\n  web:\n    image: nginx:alpine\n    restart: unless-stopped\n    ports:\n      - \"127.0.0.1:8082:80\"\n"
+    }
+  ]
+}

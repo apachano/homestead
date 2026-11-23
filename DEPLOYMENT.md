@@ -28,6 +28,14 @@ The service runs `/opt/homestead/homestead-manager` with persistent state in
 `/var/lib/homestead`. It listens on loopback API port `8080` and host port `80`.
 The proxy container is started by `docker compose` and remains loopback-only on
 `127.0.0.1:2375`; Docker application containers are never used to run the manager.
+Approved marketplace entries are loaded from
+`/etc/homestead/marketplace.json`. `make install` seeds this file only if it
+doesn't already exist, so local catalog edits survive future installs. Edit the
+JSON file and restart `homestead-manager` to publish catalog changes. Each entry
+contains public listing details plus its app name, `.local` domain, host port,
+and server-owned Compose template. Marketplace web apps may publish only their
+configured TCP port on `127.0.0.1`; Homestead's host proxy routes the
+corresponding `.local` hostname to that loopback port.
 
 For development without privileged port 80:
 
