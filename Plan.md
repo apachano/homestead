@@ -2,11 +2,18 @@
 
 > **Target Environment:** Native Linux development machine
 > **Stack:** Go (backend) + SolidJS / TypeScript (frontend) + `docker-socket-proxy` + `hashicorp/mdns`
-> **Conventions:** Adheres strictly to `Homestead_Manager_Style_Guide.md` (rev. 2)
+> **Conventions:** Adheres strictly to `STYLE_GUIDE.md` (rev. 2)
 
 ---
 
 ## 1. Phase 1 Objectives & Scope
+
+**Deployment boundary:** the Homestead Manager binary and web UI run directly on
+the Linux host, never inside an application container. The host process owns UDP
+port 5353 for mDNS and TCP port 80 for the reverse proxy. The only containerized
+component is `tecnativa/docker-socket-proxy`, published only on
+`127.0.0.1:2375`; the host manager communicates with Docker exclusively through
+that restricted endpoint.
 
 Phase 1 delivers a standalone, locally runnable **Homestead Manager** binary and web UI capable of:
 
@@ -16,6 +23,7 @@ Phase 1 delivers a standalone, locally runnable **Homestead Manager** binary and
 4. Announcing `.local` hostnames via a single mDNS server, bootstrapping on `appliance.local` (with collision fallback) and hot-reloading to `<servername>.local` and `settings.<servername>.local` without a restart.
 5. Routing browsers from those hostnames to the right local port through a built-in Host-header reverse proxy (mDNS resolves names to IPs only, never ports).
 6. Providing a reactive SolidJS dashboard with a Compose deployment modal, a per-app address modal, and a delete confirmation.
+7. Listing locally approved marketplace apps and installing their validated Compose templates with one action.
 
 ### Explicitly deferred (not Phase 1)
 
@@ -144,7 +152,7 @@ Test files (`*.test.ts(x)`, `*_test.go`) live beside the code they cover.
 | Variable                    | Default                                      | Notes                                                                                   |
 | --------------------------- | -------------------------------------------- | --------------------------------------------------------------------------------------- |
 | `HOMESTEAD_DOCKER_HOST`     | `tcp://127.0.0.1:2375`                       | Startup fails for `unix://` or non-loopback hosts.                                      |
-| `HOMESTEAD_DATA_DIR`        | `$XDG_STATE_HOME/homestead`                  | Created `0700`. Holds `state.json` and `apps/<app_name>/`.                              |
+| `HOMESTEAD_DATA_DIR`        | `$XDG_STATE_HOME/homestead`                  | Created or corrected to mode `0700`. Holds `state.json` and `apps/<app_name>/`.         |
 | `HOMESTEAD_API_ADDR`        | `127.0.0.1:8080`                             | Must be loopback in Phase 1.                                                            |
 | `HOMESTEAD_PROXY_ADDR`      | `:80`                                        | Needs `setcap 'cap_net_bind_service=+ep'` on the binary; use `:8081` for local dev.     |
 | `HOMESTEAD_MDNS_INTERFACE`  | _(auto)_                                     | Optional override for LAN IP selection.                                                 |
@@ -184,10 +192,11 @@ Every step ends with a **gate**. Do not start the next step until the gate passe
 
 - `config.Load()` builds a typed `Config`, applies defaults, and validates (loopback-only Docker host and API address, writable data dir).
 - `slog` JSON logger; request-ID middleware. Never log request bodies, compose contents, or environment values.
-- `state.go`: `State{ServerName, IsConfigured, Apps map[string]AppRecord}`; JSON keys `server_name`, `is_configured`, `apps`. Writes are **atomic** (write temp file, `fsync`, rename) under a mutex. `AppRecord` holds `domain`, `port`, `status`, `last_error`.
+- `state.go`: `State{ServerName, IsConfigured, Apps map[string]AppRecord}`; JSON keys `server_name`, `is_configured`, `apps`. Writes are **atomic** (write temp file, `fsync`, rename, then `fsync` the parent directory) under a mutex. Remove the temp file on every failure path. `AppRecord` holds `domain`, `port`, `status`, `last_error`.
 - Validators (shared with request `Validate()` methods):
   - `app_name`: `^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$`
   - `domain` and `server_name`: lowercase DNS label (`^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$`), rejecting reserved names (`settings`, `appliance`, the current server name) and domains already assigned to another app.
+  - `port`: integer in the range `1` through `65535`.
 
 **Gate:** table-driven tests for config validation (rejects `unix://` and non-loopback hosts), validators, and state persistence (including crash-safety: a partial temp file never replaces `state.json`).
 
@@ -216,8 +225,9 @@ Every step ends with a **gate**. Do not start the next step until the gate passe
 - any `devices`, `security_opt`, `volumes_from`, `build`, `include`, or `extends` pointing outside the app directory
 - bind-mount sources that, after `filepath.Clean` and `EvalSymlinks`, fall outside `<DATA_DIR>/apps/<app_name>/`; any mount of the Docker socket; `env_file` paths outside the app directory
 - an `app_name` failing validation
+- unknown service keys and port entries that do not bind the app's configured TCP port to `127.0.0.1`
 
-Named volumes are allowed. Validation runs **before** anything is written to disk.
+Named volumes are allowed. Bind-mount sources that do not exist are rejected rather than created by Docker. Validation runs **before** anything is written to disk.
 
 **Manager (`manager.go`)**:
 - Workspace: `<DATA_DIR>/apps/<app_name>/docker-compose.yml` (raw submitted YAML, mode `0600`).
@@ -257,7 +267,7 @@ Named volumes are allowed. Validation runs **before** anything is written to dis
 
 ### Step 6: Go HTTP & SSE API (`internal/api`)
 
-Middleware (outermost first): request ID → `slog` access log (no bodies) → panic recovery → Host allowlist (`localhost:8080`, `127.0.0.1:8080`, `settings.<name>.local`) → Origin check (if an `Origin` header is present it must match the Host) → require `Content-Type: application/json` on mutating methods (`415` otherwise). No CORS middleware: the UI is same-origin, and the Vite dev server proxies `/api`.
+Middleware (outermost first): request ID → `slog` access log (no bodies) → panic recovery → Host allowlist (`localhost:8080`, `127.0.0.1:8080`, `appliance.local`, `settings.<name>.local`) → Origin check (if an `Origin` header is present it must match the Host) → require `Content-Type: application/json` on mutating methods (`415` otherwise). `appliance.local` remains allowlisted only while the system is unconfigured. No CORS middleware: the UI is same-origin, and the Vite dev server proxies `/api`.
 
 All request bodies use `http.MaxBytesReader` + `DisallowUnknownFields` + a `Validate()` method whose messages are safe to return. Domain packages expose `ErrNotFound`, `ErrInvalidInput`, `ErrConflict`, `ErrDockerUnavailable`; `writeServiceError` maps them to `404`, `422`, `409`, `503`, and anything else to `500 "internal error"` with details only in logs.
 
@@ -265,7 +275,8 @@ All request bodies use `http.MaxBytesReader` + `DisallowUnknownFields` + a `Vali
 | :------- | :----------------------- | :------------------------------------------------------------------------------ | :---------------------------------------------------------------------------------------------------------- |
 | `GET`    | `/api/system`            | `200` → `SystemState`                                                           | Returns `server_name`, `is_configured`, active `.local` hostnames, `docker_reachable`.                      |
 | `POST`   | `/api/system/rename`     | `{ "server_name": "mycloud" }` → `200`                                          | Validates, probes, persists, hot-reloads hostnames and routes.                                              |
-| `GET`    | `/api/apps`              | `200` → `AppStack[]`                                                            | Lists stacks with `status`, `last_error`, domain, port.                                                     |
+| `GET`    | `/api/apps`              | `200` → `AppStack[]`                                                            | Lists stacks with `status`, `last_error`, domain, port, and whether a lifecycle operation still holds its lock. |
+| `GET`    | `/api/apps/{name}/logs`  | `200` → `{ "logs": "...", "truncated": false }`                               | Returns at most 200 lines per service and 1 MiB of Compose logs.                                              |
 | `POST`   | `/api/apps`              | `DeployAppRequest` → `202`                                                      | Runs policy validation synchronously (`422` on rejection), then deploys asynchronously.                     |
 | `POST`   | `/api/apps/{name}/start` | `202`                                                                           | Starts the stack. `409` if another operation is in flight.                                                  |
 | `POST`   | `/api/apps/{name}/stop`  | `202`                                                                           | Stops the stack.                                                                                            |
@@ -314,6 +325,7 @@ export interface AppStack {
   readonly port: number;
   readonly status: AppStatus;
   readonly last_error: string; // empty string when none
+  readonly operation_in_progress: boolean;
 }
 
 export interface SystemState {
@@ -347,9 +359,11 @@ export interface SystemState {
 
 - **`SettingsShellTemplate.tsx`:** node identity (`appliance.local` or `settings.<servername>.local`), SSE connection indicator, a degraded-mode banner when `docker_reachable` is false, and the primary **"+ Deploy Stack"** button.
 - **`SetupBannerModule.tsx`:** visible when `!systemState.is_configured`; inline input to name the server (validated with `formValidators`), shows rename errors (including collision).
-- **`AppGridModule.tsx`:** each stack with `StatusBadge`, `TelemetryBar`s, and **Start / Stop / mDNS Settings / Delete**. Buttons disable while the stack is transitional; `failed` stacks show `last_error`.
+- **`AppGridModule.tsx`:** app cards open `AppDetailsModal`; cards show status, address, and port.
+- **`AppDetailsModal.tsx`:** configuration tab with domain/port settings and lifecycle controls; logs tab loads a bounded recent log tail from `GET /api/apps/{name}/logs`.
+- **`AppOverviewPanel.tsx`:** validates and saves local domain and published port settings.
+- **`AppLogsPanel.tsx`:** loads and refreshes recent Compose logs with loading, error, and truncation states.
 - **`ComposeDeployModal.tsx`:** inputs for app name, `.local` subdomain, port, and a monospace textarea; displays `422` policy errors verbatim. Parent owns visibility via `<Show when={isDeployModalOpen()}>`; the modal takes `onClose` (no `isOpen` prop).
-- **`MdnsConfigModal.tsx`:** edit domain and port; submits `PATCH /api/apps/{name}/mdns`.
 - **`ConfirmDeleteModal.tsx`:** names the app and states that volumes will be deleted.
 - All modals implement the guide's dismissal and accessibility contract (close button, backdrop, Escape, `role="dialog"`, focus trap and restore).
 
@@ -409,4 +423,4 @@ Run on the native Linux machine, with a second device on the same LAN.
 - **No authentication.** Mitigated in Phase 1 by loopback-only admin (Decision 3); remote admin must wait for auth.
 - **Multi-label mDNS names** (`settings.<name>.local`) resolve unevenly across clients (some Android and Windows setups); test on your real devices and have a fallback ready.
 - **Port 80 requires a capability** (`setcap`) or a different `HOMESTEAD_PROXY_ADDR` in development.
-- **Apps publishing host ports** are reachable on the LAN directly, bypassing the proxy. The compose policy does not yet restrict published ports.
+- **Compose `ports` entries may only publish the configured TCP port on `127.0.0.1`**; the built-in Host-header proxy remains the LAN-facing route to an app.

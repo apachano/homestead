@@ -1,0 +1,41 @@
+/**
+ * Validates an application identifier used in Compose project names and URLs.
+ * @param value - Candidate application name.
+ * @returns `null` when valid, otherwise a user-facing validation message.
+ */
+export function validateAppName(value: string): string | null {
+  return /^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$/.test(value)
+    ? null
+    : 'Use a lowercase DNS label with 1-32 characters';
+}
+
+/**
+ * Validates a lowercase DNS label used as an app's local hostname.
+ * @param value - Candidate hostname label without the `.local` suffix.
+ * @returns `null` when valid, otherwise a user-facing validation message.
+ */
+export function validateDomain(value: string): string | null {
+  return /^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$/.test(value)
+    ? null
+    : 'Use a lowercase DNS label with 1-32 characters';
+}
+
+/**
+ * Validates the server hostname label shown in the setup flow.
+ * @param value - Candidate server name.
+ * @returns `null` when valid, otherwise a user-facing validation message.
+ */
+export function validateServerName(value: string): string | null {
+  return validateDomain(value);
+}
+
+/**
+ * Validates a TCP port number.
+ * @param value - Candidate integer port.
+ * @returns `null` for ports from 1 through 65535, otherwise a validation message.
+ */
+export function validatePort(value: number): string | null {
+  return Number.isInteger(value) && value >= 1 && value <= 65535
+    ? null
+    : 'Port must be between 1 and 65535';
+}

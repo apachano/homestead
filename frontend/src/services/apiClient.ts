@@ -1,0 +1,153 @@
+import type { AppLogs, AppStack, MarketplaceApp, SystemState } from '@/types/appTypes';
+
+/** Structured error details returned by the API. */
+export interface ApiError {
+  readonly code: string;
+  readonly message: string;
+}
+
+/** Error raised when a mutating API request receives an error response. */
+export class HomesteadApiError extends Error {
+  constructor(public readonly code: string, message: string) {
+    super(message);
+  }
+}
+
+/**
+ * Sends a JSON mutation and converts API errors into HomesteadApiError.
+ * @param method - HTTP mutation method.
+ * @param path - API endpoint path.
+ * @param body - Optional JSON request payload.
+ * @returns A promise that resolves when the server accepts the request.
+ * @throws HomesteadApiError when the response is not successful.
+ */
+async function mutate(method: string, path: string, body?: unknown): Promise<void> {
+  const init: RequestInit = {
+    method,
+    headers: { 'Content-Type': 'application/json' },
+  };
+  if (body !== undefined) {
+    init.body = JSON.stringify(body);
+  }
+  const response = await fetch(path, init);
+  if (!response.ok) {
+    const payload = await response.json() as { error?: ApiError };
+    throw new HomesteadApiError(payload.error?.code ?? 'HTTP_ERROR', payload.error?.message ?? response.statusText);
+  }
+}
+
+/**
+ * Fetches system configuration and Docker reachability.
+ * @returns The current system state.
+ * @throws If the API request fails.
+ */
+export async function getSystem(): Promise<SystemState> {
+  const response = await fetch('/api/system');
+  if (!response.ok) throw new Error('Could not load system state');
+  return await response.json() as SystemState;
+}
+
+/**
+ * Sets the server's hostname label.
+ * @param serverName - New lowercase DNS label.
+ * @returns A promise that resolves when the rename is accepted.
+ */
+export async function renameServer(serverName: string): Promise<void> {
+  await mutate('POST', '/api/system/rename', { server_name: serverName });
+}
+
+/**
+ * Fetches the currently managed application stacks.
+ * @returns Application summaries.
+ * @throws If the API request fails.
+ */
+export async function getApps(): Promise<AppStack[]> {
+  const response = await fetch('/api/apps');
+  if (!response.ok) throw new Error('Could not load applications');
+  return await response.json() as AppStack[];
+}
+
+/**
+ * Fetches a bounded recent log tail for one application.
+ * @param appName - Application identifier.
+ * @param signal - Optional request cancellation signal.
+ * @returns The log text and whether the server truncated the output.
+ * @throws If the API request fails.
+ */
+export async function getAppLogs(appName: string, signal?: AbortSignal): Promise<AppLogs> {
+  const request: RequestInit = {};
+  if (signal) request.signal = signal;
+  const response = await fetch(`/api/apps/${encodeURIComponent(appName)}/logs`, request);
+  if (!response.ok) throw new Error('Could not load application logs');
+  return await response.json() as AppLogs;
+}
+
+/**
+ * Fetches the approved apps from the local marketplace catalog.
+ * @returns Public catalog entries without deployment templates.
+ * @throws If the API request fails.
+ */
+export async function getMarketplace(): Promise<MarketplaceApp[]> {
+  const response = await fetch('/api/marketplace');
+  if (!response.ok) throw new Error('Could not load marketplace');
+  return await response.json() as MarketplaceApp[];
+}
+
+/**
+ * Requests installation of an approved marketplace entry.
+ * @param id - Stable ID from the local marketplace catalog.
+ * @returns A promise that resolves when installation is accepted.
+ */
+export async function installMarketplaceApp(id: string): Promise<void> {
+  await mutate('POST', `/api/marketplace/${encodeURIComponent(id)}/install`);
+}
+
+/**
+ * Submits a Compose project for deployment.
+ * @param appName - Unique application identifier.
+ * @param domain - Local hostname label for the application.
+ * @param port - Loopback port used by the application route.
+ * @param compose - Compose YAML document.
+ * @returns A promise that resolves when deployment is accepted.
+ */
+export async function deployApp(appName: string, domain: string, port: number, compose: string): Promise<void> {
+  await mutate('POST', '/api/apps', { app_name: appName, domain, port, compose });
+}
+
+/**
+ * Starts a stopped application stack.
+ * @param appName - Application identifier.
+ * @returns A promise that resolves when the operation is accepted.
+ */
+export async function startApp(appName: string): Promise<void> {
+  await mutate('POST', `/api/apps/${encodeURIComponent(appName)}/start`);
+}
+
+/**
+ * Stops a running application stack.
+ * @param appName - Application identifier.
+ * @returns A promise that resolves when the operation is accepted.
+ */
+export async function stopApp(appName: string): Promise<void> {
+  await mutate('POST', `/api/apps/${encodeURIComponent(appName)}/stop`);
+}
+
+/**
+ * Deletes an application stack and its associated volumes.
+ * @param appName - Application identifier.
+ * @returns A promise that resolves when deletion is accepted.
+ */
+export async function deleteApp(appName: string): Promise<void> {
+  await mutate('DELETE', `/api/apps/${encodeURIComponent(appName)}`);
+}
+
+/**
+ * Updates an application's local hostname and proxy port.
+ * @param appName - Application identifier.
+ * @param domain - New local hostname label.
+ * @param port - New loopback port.
+ * @returns A promise that resolves when the update completes.
+ */
+export async function updateDomain(appName: string, domain: string, port: number): Promise<void> {
+  await mutate('PATCH', `/api/apps/${encodeURIComponent(appName)}/mdns`, { domain, port });
+}

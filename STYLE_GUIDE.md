@@ -411,7 +411,9 @@ Reject, at minimum:
 - `privileged: true`, `pid: host`, `ipc: host`, `network_mode: host`
 - `cap_add` entries outside a small explicit allowlist, and any `devices` or `security_opt`
 - Bind mounts whose source is outside `<DATA_DIR>/apps/<app_name>/`, and any mount of the Docker socket
-- An `app_name` or `domain` that fails its format check (lowercase DNS-label characters only)
+- an `app_name`, `domain`, or `server_name` that fails its format check (lowercase DNS-label characters only), or a `port` outside `1–65535`
+- unknown Compose service keys
+- Compose `ports` entries that publish to anything other than the configured TCP port on `127.0.0.1`
 
 Every denied key has a test (see [Testing](#8-testing)). Policy changes are called out explicitly in the commit message.
 
@@ -531,9 +533,12 @@ export function isContainerTelemetry(data: unknown): data is ContainerTelemetry 
     isRecord(data) &&
     typeof data.id === 'string' &&
     typeof data.name === 'string' &&
+    typeof data.app_name === 'string' &&
     isContainerStatus(data.status) &&
     typeof data.cpu_percent === 'number' &&
-    typeof data.memory_bytes === 'number'
+    typeof data.memory_bytes === 'number' &&
+    typeof data.network_rx_bytes === 'number' &&
+    typeof data.network_tx_bytes === 'number'
   );
 }
 ```
@@ -580,8 +585,8 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
 ## 7. Comments & Documentation
 
 - Write comments to explain **why**, not **what**.
-- **TypeScript:** Document all exported functions, components, and interfaces with JSDoc.
-- **Go:** Every exported type, function, and package must have a standard Go doc comment starting with the identifier's name (`// MDNSRegistry manages dynamic .local service announcements...`).
+- **TypeScript:** Document exported APIs and named internal functions/components with JSDoc. Describe non-exported types when their role is not obvious from their name.
+- **Go:** Every exported type, function, and package must have a standard Go doc comment starting with the identifier's name (`// MDNSRegistry manages dynamic .local service announcements...`). Document non-exported functions and types with the same `// Name ...` comment style so `go doc` and Go IDE tooling can display their purpose.
 - Never leave `TODO` or `FIXME` comments in committed code without a linked issue or phase marker (e.g., `// TODO(Phase-2): verify Ed25519 manifest signature`).
 - Delete commented-out code before committing.
 

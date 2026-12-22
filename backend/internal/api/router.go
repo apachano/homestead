@@ -1,0 +1,483 @@
+// Package api serves the manager's HTTP API, embedded UI, and local proxy.
+package api
+
+import (
+	"embed"
+	"encoding/json"
+	"errors"
+	"io/fs"
+	"net/http"
+	"os"
+	"os/exec"
+	"regexp"
+	"strings"
+	"sync"
+	"time"
+
+	"homestead/internal/compose"
+	"homestead/internal/config"
+	"homestead/internal/marketplace"
+	"homestead/internal/system"
+)
+
+// embeddedStatic is the built frontend embedded into the manager binary.
+//
+//go:embed static
+var embeddedStatic embed.FS
+
+// StaticFS returns the embedded frontend filesystem.
+func StaticFS() fs.FS {
+	staticFS, err := fs.Sub(embeddedStatic, "static")
+	if err != nil {
+		return fs.FS(nil)
+	}
+	return staticFS
+}
+
+// serverNamePattern limits configured system names to safe DNS labels.
+var serverNamePattern = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$`)
+
+// Router serves the JSON API and embedded web application.
+type Router struct {
+	cfg     config.Config
+	state   *system.StateStore
+	manager *compose.Manager
+	catalog marketplace.Catalog
+	mux     *http.ServeMux
+	static  http.Handler
+}
+
+// NewRouter creates the API router.
+func NewRouter(cfg config.Config, state *system.StateStore, manager *compose.Manager) (*Router, error) {
+	catalog, err := marketplace.Load(cfg.MarketplaceFile, cfg.DataDir)
+	if err != nil {
+		return nil, err
+	}
+	router := &Router{cfg: cfg, state: state, manager: manager, catalog: catalog, mux: http.NewServeMux()}
+	router.routes()
+	return router, nil
+}
+
+// routes registers the API endpoints served by this router.
+func (router *Router) routes() {
+	router.mux.HandleFunc("GET /api/system", router.handleSystem)
+	router.mux.HandleFunc("POST /api/system/rename", router.handleRename)
+	router.mux.HandleFunc("GET /api/apps", router.handleApps)
+	router.mux.HandleFunc("GET /api/apps/{name}/logs", router.handleAppLogs)
+	router.mux.HandleFunc("POST /api/apps", router.handleDeploy)
+	router.mux.HandleFunc("GET /api/marketplace", router.handleMarketplace)
+	router.mux.HandleFunc("POST /api/marketplace/{id}/install", router.handleMarketplaceInstall)
+	router.mux.HandleFunc("POST /api/apps/{name}/start", router.handleStart)
+	router.mux.HandleFunc("POST /api/apps/{name}/stop", router.handleStop)
+	router.mux.HandleFunc("DELETE /api/apps/{name}", router.handleDelete)
+	router.mux.HandleFunc("PATCH /api/apps/{name}/mdns", router.handleUpdateDomain)
+	router.mux.HandleFunc("GET /api/telemetry", router.handleTelemetry)
+}
+
+// Static enables serving an embedded frontend build.
+func (router *Router) Static(staticFS fs.FS) {
+	router.static = http.FileServer(http.FS(staticFS))
+}
+
+// ServeHTTP checks request restrictions before dispatching API or static routes.
+func (router *Router) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if !router.checkRequest(w, r) {
+		return
+	}
+	if r.URL.Path == "/" || strings.HasPrefix(r.URL.Path, "/assets/") {
+		if router.static != nil {
+			router.static.ServeHTTP(w, r)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]string{"status": "Homestead Manager"})
+		return
+	}
+	router.mux.ServeHTTP(w, r)
+}
+
+// checkRequest applies the host, origin, and content-type restrictions.
+func (router *Router) checkRequest(w http.ResponseWriter, r *http.Request) bool {
+	host := r.Host
+	allowedHost := host == "localhost:8080" || host == "127.0.0.1:8080" ||
+		host == "localhost" || host == "127.0.0.1"
+	state := router.state.Snapshot()
+	if state.IsConfigured {
+		allowedHost = allowedHost || host == "settings."+state.ServerName+".local"
+	} else {
+		allowedHost = allowedHost || host == "appliance.local"
+	}
+	if !allowedHost {
+		writeServiceError(w, http.StatusForbidden, "host not allowed")
+		return false
+	}
+	if origin := r.Header.Get("Origin"); origin != "" {
+		expected := "http://" + r.Host
+		if r.TLS != nil {
+			expected = "https://" + r.Host
+		}
+		if origin != expected {
+			writeServiceError(w, http.StatusForbidden, "origin not allowed")
+			return false
+		}
+	}
+	if r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions {
+		if !strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
+			writeServiceError(w, http.StatusUnsupportedMediaType, "Content-Type must be application/json")
+			return false
+		}
+	}
+	return true
+}
+
+// systemResponse is the JSON representation returned by GET /api/system.
+type systemResponse struct {
+	ServerName      string   `json:"server_name"`
+	IsConfigured    bool     `json:"is_configured"`
+	Hostnames       []string `json:"hostnames"`
+	DockerReachable bool     `json:"docker_reachable"`
+}
+
+// handleSystem returns persistent settings and current Docker reachability.
+func (router *Router) handleSystem(w http.ResponseWriter, r *http.Request) {
+	state := router.state.Snapshot()
+	hostnames := []string{}
+	if state.IsConfigured {
+		hostnames = append(hostnames, state.ServerName+".local", "settings."+state.ServerName+".local")
+		for _, app := range state.Apps {
+			hostnames = append(hostnames, app.Domain+".local")
+		}
+	} else {
+		hostnames = append(hostnames, "appliance.local")
+	}
+	writeJSON(w, http.StatusOK, systemResponse{
+		ServerName: state.ServerName, IsConfigured: state.IsConfigured,
+		Hostnames: hostnames, DockerReachable: dockerReachable(router.cfg.DockerHost),
+	})
+}
+
+// renameRequest contains the new server label supplied to the rename endpoint.
+type renameRequest struct {
+	ServerName string `json:"server_name"`
+}
+
+// Validate ensures the requested server name is a safe DNS label.
+func (request renameRequest) Validate() error {
+	if !serverNamePattern.MatchString(request.ServerName) {
+		return errors.New("server_name must be a lowercase DNS label")
+	}
+	return nil
+}
+
+// handleRename validates and persists a new server name.
+func (router *Router) handleRename(w http.ResponseWriter, r *http.Request) {
+	request, err := decodeJSON[renameRequest](w, r)
+	if err != nil {
+		return
+	}
+	if err := request.Validate(); err != nil {
+		writeServiceError(w, http.StatusUnprocessableEntity, err.Error())
+		return
+	}
+	if err := router.state.RenameServer(request.ServerName); err != nil {
+		writeInternalError(w, err)
+		return
+	}
+	router.handleSystem(w, r)
+}
+
+// appResponse is the JSON representation of one managed application.
+type appResponse struct {
+	AppName             string `json:"app_name"`
+	Domain              string `json:"domain"`
+	Port                int    `json:"port"`
+	Status              string `json:"status"`
+	LastError           string `json:"last_error"`
+	OperationInProgress bool   `json:"operation_in_progress"`
+}
+
+// handleApps returns summaries for all persisted application stacks.
+func (router *Router) handleApps(w http.ResponseWriter, r *http.Request) {
+	state := router.state.Snapshot()
+	apps := make([]appResponse, 0, len(state.Apps))
+	for name, app := range state.Apps {
+		apps = append(apps, appResponse{
+			AppName: name, Domain: app.Domain, Port: app.Port,
+			Status: app.Status, LastError: app.LastError,
+			OperationInProgress: router.manager.IsBusy(name),
+		})
+	}
+	writeJSON(w, http.StatusOK, apps)
+}
+
+// appLogsResponse contains bounded log text and indicates whether it was truncated.
+type appLogsResponse struct {
+	Logs      string `json:"logs"`
+	Truncated bool   `json:"truncated"`
+}
+
+// handleAppLogs returns a bounded tail of an application's Compose logs.
+func (router *Router) handleAppLogs(w http.ResponseWriter, r *http.Request) {
+	logs, truncated, err := router.manager.Logs(r.Context(), r.PathValue("name"))
+	if err != nil {
+		if errors.Is(err, compose.ErrNotFound) {
+			writeManagerError(w, err)
+			return
+		}
+		writeInternalError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, appLogsResponse{Logs: logs, Truncated: truncated})
+}
+
+// handleDeploy validates a Compose request and schedules its deployment.
+func (router *Router) handleDeploy(w http.ResponseWriter, r *http.Request) {
+	request, err := decodeJSON[compose.DeployRequest](w, r)
+	if err != nil {
+		return
+	}
+	if err := request.Validate(); err != nil {
+		writeServiceError(w, http.StatusUnprocessableEntity, err.Error())
+		return
+	}
+	if err := compose.ValidatePolicy(request.AppName, request.Compose, router.cfg.DataDir, request.Port); err != nil {
+		writeServiceError(w, http.StatusUnprocessableEntity, err.Error())
+		return
+	}
+	if err := router.manager.Deploy(request); err != nil {
+		if errors.Is(err, compose.ErrConflict) {
+			writeServiceError(w, http.StatusConflict, "operation already in progress")
+			return
+		}
+		writeInternalError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]string{"status": "deploying"})
+}
+
+// handleMarketplace returns the approved app listings without their Compose templates.
+func (router *Router) handleMarketplace(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, router.catalog.Apps)
+}
+
+// handleMarketplaceInstall deploys an app selected from the local approved catalog.
+func (router *Router) handleMarketplaceInstall(w http.ResponseWriter, r *http.Request) {
+	app, exists := router.catalog.Find(r.PathValue("id"))
+	if !exists {
+		writeServiceError(w, http.StatusNotFound, "marketplace app not found")
+		return
+	}
+	if _, installed := router.state.Snapshot().Apps[app.AppName]; installed {
+		writeServiceError(w, http.StatusConflict, "app is already installed")
+		return
+	}
+	request := compose.DeployRequest{
+		AppName: app.AppName,
+		Compose: app.Compose,
+		Domain:  app.Domain,
+		Port:    app.Port,
+	}
+	if err := router.manager.Deploy(request); err != nil {
+		writeManagerError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]string{
+		"status":   "deploying",
+		"app_name": app.AppName,
+	})
+}
+
+// handleStart schedules an application start operation.
+func (router *Router) handleStart(w http.ResponseWriter, r *http.Request) {
+	router.lifecycle(w, r, router.manager.Start)
+}
+
+// handleStop schedules an application stop operation.
+func (router *Router) handleStop(w http.ResponseWriter, r *http.Request) {
+	router.lifecycle(w, r, router.manager.Stop)
+}
+
+// lifecycle applies a start or stop operation and writes its HTTP result.
+func (router *Router) lifecycle(w http.ResponseWriter, r *http.Request, operation func(string) error) {
+	name := r.PathValue("name")
+	if err := operation(name); err != nil {
+		writeManagerError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]string{"status": "accepted"})
+}
+
+// handleDelete schedules removal of an application's containers and state.
+func (router *Router) handleDelete(w http.ResponseWriter, r *http.Request) {
+	if err := router.manager.Delete(r.PathValue("name")); err != nil {
+		writeManagerError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]string{"status": "deleting"})
+}
+
+// updateDomainRequest contains an app's requested local domain and port.
+type updateDomainRequest struct {
+	Domain string `json:"domain"`
+	Port   int    `json:"port"`
+}
+
+// handleUpdateDomain validates and persists an app's route metadata.
+func (router *Router) handleUpdateDomain(w http.ResponseWriter, r *http.Request) {
+	request, err := decodeJSON[updateDomainRequest](w, r)
+	if err != nil {
+		return
+	}
+	if err := router.manager.UpdateDomain(r.PathValue("name"), request.Domain, request.Port); err != nil {
+		writeManagerError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "updated"})
+}
+
+// decodeJSON size-limits a request body and rejects unknown JSON fields.
+func decodeJSON[T any](w http.ResponseWriter, r *http.Request) (T, error) {
+	var result T
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&result); err != nil {
+		writeServiceError(w, http.StatusBadRequest, "invalid JSON payload")
+		var zero T
+		return zero, err
+	}
+	return result, nil
+}
+
+// writeJSON encodes a JSON response with the supplied HTTP status.
+func writeJSON(w http.ResponseWriter, status int, value interface{}) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(value)
+}
+
+// writeServiceError writes the standard structured error response.
+func writeServiceError(w http.ResponseWriter, status int, message string) {
+	writeJSON(w, status, map[string]interface{}{
+		"error": map[string]string{"code": http.StatusText(status), "message": message},
+	})
+}
+
+// writeInternalError hides internal details from API clients.
+func writeInternalError(w http.ResponseWriter, err error) {
+	writeServiceError(w, http.StatusInternalServerError, "internal error")
+}
+
+// writeManagerError maps known manager errors to their HTTP status codes.
+func writeManagerError(w http.ResponseWriter, err error) {
+	if errors.Is(err, compose.ErrConflict) {
+		writeServiceError(w, http.StatusConflict, "operation already in progress")
+		return
+	}
+	if errors.Is(err, compose.ErrNotFound) {
+		writeServiceError(w, http.StatusNotFound, "app not found")
+		return
+	}
+	writeServiceError(w, http.StatusUnprocessableEntity, err.Error())
+}
+
+// dockerReachable checks whether the Docker CLI can query the configured endpoint.
+func dockerReachable(dockerHost string) bool {
+	command := exec.Command("docker", "info")
+	command.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + os.Getenv("HOME"), "DOCKER_HOST=" + dockerHost}
+	return command.Run() == nil
+}
+
+// SSEBroker fans out telemetry snapshots to subscribers.
+type SSEBroker struct {
+	mutex   sync.RWMutex
+	clients map[chan []byte]struct{}
+}
+
+// NewSSEBroker creates an SSE broker.
+func NewSSEBroker() *SSEBroker {
+	return &SSEBroker{clients: make(map[chan []byte]struct{})}
+}
+
+// handleTelemetry streams periodic full container snapshots over SSE.
+func (router *Router) handleTelemetry(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		writeServiceError(w, http.StatusInternalServerError, "streaming unsupported")
+		return
+	}
+	ticker := time.NewTicker(2 * time.Second)
+	defer ticker.Stop()
+	heartbeat := time.NewTicker(15 * time.Second)
+	defer heartbeat.Stop()
+	sendSnapshot := func() {
+		payload, _ := json.Marshal(router.telemetrySnapshot())
+		_, _ = w.Write([]byte("data: " + string(payload) + "\n\n"))
+		flusher.Flush()
+	}
+	sendSnapshot()
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case <-ticker.C:
+			sendSnapshot()
+		case <-heartbeat.C:
+			_, _ = w.Write([]byte(": keepalive\n\n"))
+			flusher.Flush()
+		}
+	}
+}
+
+// containerTelemetry is the JSON representation of one container sample.
+type containerTelemetry struct {
+	ID             string  `json:"id"`
+	Name           string  `json:"name"`
+	AppName        string  `json:"app_name"`
+	Status         string  `json:"status"`
+	CPUPercent     float64 `json:"cpu_percent"`
+	MemoryBytes    uint64  `json:"memory_bytes"`
+	NetworkRxBytes uint64  `json:"network_rx_bytes"`
+	NetworkTxBytes uint64  `json:"network_tx_bytes"`
+}
+
+// dockerContainer holds the subset of `docker ps` output used for telemetry.
+type dockerContainer struct {
+	ID     string `json:"ID"`
+	Names  string `json:"Names"`
+	State  string `json:"State"`
+	Labels string `json:"Labels"`
+}
+
+// telemetrySnapshot lists Homestead containers through the configured Docker proxy.
+func (router *Router) telemetrySnapshot() []containerTelemetry {
+	command := exec.Command("docker", "ps", "--filter", "label=com.docker.compose.project", "--format", "json")
+	command.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + os.Getenv("HOME"), "DOCKER_HOST=" + router.cfg.DockerHost}
+	output, err := command.Output()
+	if err != nil {
+		return []containerTelemetry{}
+	}
+	result := []containerTelemetry{}
+	decoder := json.NewDecoder(strings.NewReader(string(output)))
+	for decoder.More() {
+		var container dockerContainer
+		if err := decoder.Decode(&container); err != nil {
+			break
+		}
+		if !strings.Contains(container.Labels, "com.docker.compose.project=homestead-") {
+			continue
+		}
+		appName := ""
+		for _, label := range strings.Split(container.Labels, ",") {
+			if strings.HasPrefix(label, "com.docker.compose.project=") {
+				appName = strings.TrimPrefix(label, "com.docker.compose.project=homestead-")
+			}
+		}
+		result = append(result, containerTelemetry{
+			ID: container.ID, Name: container.Names, AppName: appName,
+			Status: container.State, CPUPercent: 0, MemoryBytes: 0,
+		})
+	}
+	return result
+}
