@@ -63,6 +63,7 @@ func (router *Router) routes() {
 	router.mux.HandleFunc("GET /api/system", router.handleSystem)
 	router.mux.HandleFunc("POST /api/system/rename", router.handleRename)
 	router.mux.HandleFunc("GET /api/apps", router.handleApps)
+	router.mux.HandleFunc("GET /api/apps/{name}/logs", router.handleAppLogs)
 	router.mux.HandleFunc("POST /api/apps", router.handleDeploy)
 	router.mux.HandleFunc("GET /api/marketplace", router.handleMarketplace)
 	router.mux.HandleFunc("POST /api/marketplace/{id}/install", router.handleMarketplaceInstall)
@@ -206,6 +207,26 @@ func (router *Router) handleApps(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	writeJSON(w, http.StatusOK, apps)
+}
+
+// appLogsResponse contains bounded log text and indicates whether it was truncated.
+type appLogsResponse struct {
+	Logs      string `json:"logs"`
+	Truncated bool   `json:"truncated"`
+}
+
+// handleAppLogs returns a bounded tail of an application's Compose logs.
+func (router *Router) handleAppLogs(w http.ResponseWriter, r *http.Request) {
+	logs, truncated, err := router.manager.Logs(r.Context(), r.PathValue("name"))
+	if err != nil {
+		if errors.Is(err, compose.ErrNotFound) {
+			writeManagerError(w, err)
+			return
+		}
+		writeInternalError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, appLogsResponse{Logs: logs, Truncated: truncated})
 }
 
 // handleDeploy validates a Compose request and schedules its deployment.

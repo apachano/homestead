@@ -2,11 +2,10 @@
 .header { display: flex; justify-content: space-between; align-items: center; gap: var(--space-lg); margin-bottom: var(--space-lg); }
 .header h1, .card h2, .setupBanner h2 { margin: 0; }
 .eyebrow { color: var(--color-muted); margin: 0 0 var(--space-xs); text-transform: uppercase; letter-spacing: 0.08em; }
-.headerActions, .cardActions, .inlineForm { display: flex; gap: var(--space-sm); flex-wrap: wrap; }
-.primaryButton, .secondaryButton, .dangerButton { border: 1px solid var(--color-border); border-radius: 8px; padding: 10px 14px; color: var(--color-text); cursor: pointer; }
+.headerActions, .inlineForm { display: flex; gap: var(--space-sm); flex-wrap: wrap; }
+.primaryButton, .secondaryButton { border: 1px solid var(--color-border); border-radius: 8px; padding: 10px 14px; color: var(--color-text); cursor: pointer; }
 .primaryButton { background: var(--color-primary); border-color: var(--color-primary); color: #ffffff; }
 .secondaryButton { background: var(--color-panel); }
-.dangerButton { background: var(--color-danger); border-color: var(--color-danger); color: #ffffff; }
 button:disabled { background: var(--color-panel-hover); border-color: var(--color-border); color: var(--color-muted); cursor: not-allowed; }
 .setupBanner, .errorBanner, .bannerDanger, .empty { border: 1px solid var(--color-border); background: var(--color-panel); border-radius: var(--radius-card); padding: var(--space-md); margin-bottom: var(--space-md); }
 .setupBanner { display: flex; justify-content: space-between; align-items: center; gap: var(--space-md); }
@@ -15,8 +14,10 @@ button:disabled { background: var(--color-panel-hover); border-color: var(--colo
 .errorBanner { border-color: var(--color-danger); color: #fecaca; }
 .bannerDanger { border-color: var(--color-warning); }
 .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: var(--space-md); }
-.card { background: var(--color-panel); border: 1px solid var(--color-border); border-radius: var(--radius-card); padding: var(--space-md); }
+.card { background: var(--color-panel); border: 1px solid var(--color-border); border-radius: var(--radius-card); padding: var(--space-md); cursor: pointer; }
 .cardHeader { display: flex; justify-content: space-between; align-items: center; gap: var(--space-md); margin-bottom: var(--space-md); }
+.appTitleButton { border: 0; padding: 0; background: transparent; color: var(--color-text); font-size: 1.25rem; font-weight: 700; text-align: left; cursor: pointer; }
+.appTitleButton:hover { color: var(--color-primary); }
 .status, .statusRunning { border-radius: 999px; background: var(--color-warning); padding: 4px 8px; text-transform: uppercase; font-size: 12px; }
 .statusRunning { background: var(--color-running); }
 .appError { color: #fca5a5; }

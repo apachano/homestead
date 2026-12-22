@@ -21,6 +21,12 @@ export interface AppStack {
   readonly operation_in_progress: boolean;
 }
 
+/** Bounded application log output returned by the logs endpoint. */
+export interface AppLogs {
+  readonly logs: string;
+  readonly truncated: boolean;
+}
+
 /** Approved application available from the local marketplace catalog. */
 export interface MarketplaceApp {
   readonly id: string;

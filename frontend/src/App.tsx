@@ -1,6 +1,8 @@
 import { createSignal, For, onCleanup, onMount, Show, type Accessor, type JSX } from 'solid-js';
 
 import { ThemeProvider, useTheme } from '@/context/ThemeContext';
+import { StatusBadge } from '@/components/StatusBadge';
+import { AppDetailsModal } from '@/modals/AppDetailsModal';
 import {
   deleteApp,
   deployApp,
@@ -49,11 +51,23 @@ function HomesteadApp(): JSX.Element {
   const [marketplace, setMarketplace] = createSignal<MarketplaceApp[]>([]);
   const [marketplaceLoaded, setMarketplaceLoaded] = createSignal(false);
   const [page, setPage] = createSignal<'dashboard' | 'marketplace'>('dashboard');
+  const [selectedAppName, setSelectedAppName] = createSignal('');
   const [pendingMarketplaceInstalls, setPendingMarketplaceInstalls] = createSignal<Record<string, boolean>>({});
   const [pendingOperations, setPendingOperations] = createSignal<Record<string, PendingAppOperation>>({});
   const [deployOpen, setDeployOpen] = createSignal(false);
   const [error, setError] = createSignal('');
   const [serverName, setServerName] = createSignal('');
+  /** Resolves the selected app against the latest polled app state. */
+  const selectedApp = (): AppStack | undefined => apps().find((app) => app.app_name === selectedAppName());
+  /** Reports transitional state used to disable app actions and settings. */
+  const isAppBusy = (app: AppStack): boolean =>
+    pendingOperations()[app.app_name] !== undefined ||
+    app.operation_in_progress ||
+    app.status === 'deploying' || app.status === 'starting' ||
+    app.status === 'stopping' || app.status === 'deleting';
+  /** Prefers the locally pending status while the server reports an older snapshot. */
+  const displayedAppStatus = (app: AppStack): AppStatus =>
+    pendingOperations()[app.app_name]?.status ?? app.status;
 
   /** Refreshes system and application data from the API. */
   const refresh = async (): Promise<void> => {
@@ -61,6 +75,9 @@ function HomesteadApp(): JSX.Element {
       setSystem(await getSystem());
       const updatedApps = await getApps();
       setApps(updatedApps);
+      if (selectedAppName() && !updatedApps.some((app) => app.app_name === selectedAppName())) {
+        setSelectedAppName('');
+      }
       setPendingOperations((current) => {
         const next = { ...current };
         for (const [appName, operation] of Object.entries(current)) {
@@ -173,6 +190,37 @@ function HomesteadApp(): JSX.Element {
     void refresh();
   };
 
+  /** Opens details for a selected application card. */
+  const openAppDetails = (appName: string): void => {
+    setSelectedAppName(appName);
+  };
+
+  /** Saves routing settings for the app currently shown in the details dialog. */
+  const saveSelectedAppConfiguration = async (domain: string, port: number): Promise<void> => {
+    const app = selectedApp();
+    if (!app) throw new Error('Application is no longer available');
+    await updateDomain(app.app_name, domain, port);
+    await refresh();
+  };
+
+  /** Starts the app currently shown in the details dialog. */
+  const startSelectedApp = (): void => {
+    const app = selectedApp();
+    if (app) void handleLifecycle(startApp, app.app_name, 'starting');
+  };
+
+  /** Stops the app currently shown in the details dialog. */
+  const stopSelectedApp = (): void => {
+    const app = selectedApp();
+    if (app) void handleLifecycle(stopApp, app.app_name, 'stopping');
+  };
+
+  /** Confirms deletion for the app currently shown in the details dialog. */
+  const deleteSelectedApp = (): void => {
+    const app = selectedApp();
+    if (app) void confirmDelete(app);
+  };
+
   return (
     <main class={styles.shell}>
       <header class={styles.header}>
@@ -243,28 +291,29 @@ function HomesteadApp(): JSX.Element {
       <section class={styles.grid}>
         <For each={apps()}>
           {(app) => {
-            const pendingOperation = (): PendingAppOperation | undefined => pendingOperations()[app.app_name];
-            const isBusy = (): boolean => pendingOperation() !== undefined ||
-              app.operation_in_progress ||
-              app.status === 'deploying' || app.status === 'starting' ||
-              app.status === 'stopping' || app.status === 'deleting';
+            /** Opens this app's details when the card surface is clicked. */
+            const handleCardClick = (): void => openAppDetails(app.app_name);
+            /** Opens the app without triggering the card's click handler twice. */
+            const handleTitleClick = (event: MouseEvent): void => {
+              event.stopPropagation();
+              openAppDetails(app.app_name);
+            };
             return (
-              <article class={styles.card} aria-busy={isBusy()}>
+              <article class={styles.card} aria-busy={isAppBusy(app)} onClick={handleCardClick}>
                 <div class={styles.cardHeader}>
-                  <h2>{app.app_name}</h2>
-                  <span class={app.status === 'running' && !pendingOperation() ? styles.statusRunning : styles.status} aria-live="polite">
-                    {pendingOperation()?.status ?? app.status}
-                  </span>
+                  <button
+                    type="button"
+                    class={styles.appTitleButton}
+                    aria-label={`View ${app.app_name} details`}
+                    onClick={handleTitleClick}
+                  >
+                    {app.app_name}
+                  </button>
+                  <StatusBadge status={() => displayedAppStatus(app)} busy={() => isAppBusy(app)} />
                 </div>
-                <p><b>Address:</b> <a href={`http://${app.domain}.local`}>{app.domain}.local</a></p>
+                <p><b>Address:</b> {app.domain}.local</p>
                 <p><b>Port:</b> {app.port}</p>
                 <Show when={app.last_error}><p class={styles.appError}>{app.last_error}</p></Show>
-                <div class={styles.cardActions}>
-                  <button type="button" class={styles.secondaryButton} disabled={isBusy() || app.status !== 'stopped'} onClick={() => void handleLifecycle(startApp, app.app_name, 'starting')}>Start</button>
-                  <button type="button" class={styles.secondaryButton} disabled={isBusy() || app.status !== 'running'} onClick={() => void handleLifecycle(stopApp, app.app_name, 'stopping')}>Stop</button>
-                  <button type="button" class={styles.secondaryButton} disabled={isBusy()} onClick={() => void editDomain(app)}>mDNS settings</button>
-                  <button type="button" class={styles.dangerButton} disabled={isBusy()} onClick={() => void confirmDelete(app)}>Delete</button>
-                </div>
               </article>
             );
           }}
@@ -279,28 +328,22 @@ function HomesteadApp(): JSX.Element {
         <DeployModal onClose={() => setDeployOpen(false)} onDeployed={() => void refresh()} onError={setError} />
       </Show>
       </Show>
+      <Show when={selectedApp()}>
+        {(app) => (
+          <AppDetailsModal
+            app={app}
+            busy={() => isAppBusy(app())}
+            status={() => displayedAppStatus(app())}
+            onClose={() => setSelectedAppName('')}
+            onStart={startSelectedApp}
+            onStop={stopSelectedApp}
+            onDelete={deleteSelectedApp}
+            onSaveConfiguration={saveSelectedAppConfiguration}
+          />
+        )}
+      </Show>
     </main>
   );
-
-  /** Prompts for and saves an app's local hostname and port. */
-  async function editDomain(app: AppStack): Promise<void> {
-    const domain = window.prompt('Application .local domain', app.domain);
-    if (!domain) return;
-    const portText = window.prompt('Loopback port', String(app.port));
-    if (!portText) return;
-    const port = Number(portText);
-    const validation = validateDomain(domain) ?? validatePort(port);
-    if (validation) {
-      setError(validation);
-      return;
-    }
-    try {
-      await updateDomain(app.app_name, domain, port);
-      await refresh();
-    } catch (updateError) {
-      setError(updateError instanceof Error ? updateError.message : 'Could not update domain');
-    }
-  }
 
   /** Confirms destructive removal before scheduling app deletion. */
   async function confirmDelete(app: AppStack): Promise<void> {

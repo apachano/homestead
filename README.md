@@ -22,8 +22,10 @@ stored in the configured data directory on the host.
 
 The current implementation includes the dashboard, server naming and app
 management UI, a Go API, persistent state, Compose lifecycle operations, and a
-deny-by-default Compose policy. The socket proxy and native manager build can be
-tested locally.
+deny-by-default Compose policy. Selecting an app opens a details popup with
+lifecycle controls, editable local routing settings, and a separate tab for a
+bounded recent log tail. The socket proxy and native manager build can be tested
+locally.
 
 This is an early implementation, not yet the complete Phase 1 feature set.
 Marketplace entries are loaded from a local JSON catalog and installed through

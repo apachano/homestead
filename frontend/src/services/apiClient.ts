@@ -1,4 +1,4 @@
-import type { AppStack, MarketplaceApp, SystemState } from '@/types/appTypes';
+import type { AppLogs, AppStack, MarketplaceApp, SystemState } from '@/types/appTypes';
 
 /** Structured error details returned by the API. */
 export interface ApiError {
@@ -65,6 +65,21 @@ export async function getApps(): Promise<AppStack[]> {
   const response = await fetch('/api/apps');
   if (!response.ok) throw new Error('Could not load applications');
   return await response.json() as AppStack[];
+}
+
+/**
+ * Fetches a bounded recent log tail for one application.
+ * @param appName - Application identifier.
+ * @param signal - Optional request cancellation signal.
+ * @returns The log text and whether the server truncated the output.
+ * @throws If the API request fails.
+ */
+export async function getAppLogs(appName: string, signal?: AbortSignal): Promise<AppLogs> {
+  const request: RequestInit = {};
+  if (signal) request.signal = signal;
+  const response = await fetch(`/api/apps/${encodeURIComponent(appName)}/logs`, request);
+  if (!response.ok) throw new Error('Could not load application logs');
+  return await response.json() as AppLogs;
 }
 
 /**

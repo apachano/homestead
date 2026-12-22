@@ -2,6 +2,7 @@
 package compose
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -25,6 +26,11 @@ var (
 	ErrConflict = errors.New("conflict")
 	// ErrNotFound indicates that an app does not exist.
 	ErrNotFound = errors.New("not found")
+)
+
+const (
+	maxAppLogBytes = 1 << 20
+	maxAppLogLines = 200
 )
 
 // DeployRequest contains a compose deployment request.
@@ -169,6 +175,65 @@ func (manager *Manager) UpdateDomain(name, domain string, port int) error {
 	app.Domain = domain
 	app.Port = port
 	return manager.state.PutApp(name, app)
+}
+
+// Logs returns a bounded tail of an application's Compose logs.
+func (manager *Manager) Logs(ctx context.Context, name string) (string, bool, error) {
+	if !appNamePattern.MatchString(name) {
+		return "", false, ErrNotFound
+	}
+	if _, exists := manager.app(name); !exists {
+		return "", false, ErrNotFound
+	}
+
+	appDir := filepath.Join(manager.cfg.DataDir, "apps", name)
+	commandArgs := []string{
+		"compose", "-p", "homestead-" + name,
+		"-f", filepath.Join(appDir, "docker-compose.yml"),
+		"logs", "--tail", fmt.Sprint(maxAppLogLines), "--no-color",
+	}
+	commandCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	command := exec.CommandContext(commandCtx, "docker", commandArgs...)
+	command.Dir = appDir
+	command.Env = []string{
+		"PATH=" + os.Getenv("PATH"),
+		"HOME=" + os.Getenv("HOME"),
+		"DOCKER_HOST=" + manager.cfg.DockerHost,
+	}
+	output := limitedBuffer{limit: maxAppLogBytes}
+	errorOutput := limitedBuffer{limit: 64 << 10}
+	command.Stdout = &output
+	command.Stderr = &errorOutput
+	if err := command.Run(); err != nil {
+		return "", output.truncated, fmt.Errorf("docker compose logs failed: %w: %s", err, errorOutput.String())
+	}
+	return output.String(), output.truncated, nil
+}
+
+// limitedBuffer stores at most its configured byte limit while consuming all writes.
+type limitedBuffer struct {
+	bytes.Buffer
+	limit     int
+	truncated bool
+}
+
+// Write stores the portion of data that fits and reports the original write length.
+func (buffer *limitedBuffer) Write(data []byte) (int, error) {
+	writeLength := len(data)
+	remaining := buffer.limit - buffer.Len()
+	if remaining <= 0 {
+		buffer.truncated = buffer.truncated || writeLength > 0
+		return writeLength, nil
+	}
+	if len(data) > remaining {
+		buffer.truncated = true
+		data = data[:remaining]
+	}
+	if _, err := buffer.Buffer.Write(data); err != nil {
+		return 0, err
+	}
+	return writeLength, nil
 }
 
 // lifecycle schedules a serialized start or stop operation for an existing app.

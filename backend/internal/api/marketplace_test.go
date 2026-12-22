@@ -122,3 +122,52 @@ func TestMarketplaceInstallRejectsUnknownEntry(t *testing.T) {
 		t.Fatalf("unknown catalog install status = %d, want %d", response.Code, http.StatusNotFound)
 	}
 }
+
+// TestAppLogsReturnsComposeOutput verifies the logs API response shape.
+func TestAppLogsReturnsComposeOutput(t *testing.T) {
+	router, state := newMarketplaceTestRouter(t)
+	if err := state.PutApp("nginx-demo", system.AppRecord{
+		Domain: "nginx-demo", Port: 8082, Status: "running",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	appDir := filepath.Join(router.cfg.DataDir, "apps", "nginx-demo")
+	if err := os.MkdirAll(appDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	binDir := t.TempDir()
+	fakeDocker := filepath.Join(binDir, "docker")
+	if err := os.WriteFile(fakeDocker, []byte("#!/bin/sh\nprintf 'sample app logs\\n'\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	request := httptest.NewRequest(http.MethodGet, "http://localhost:8080/api/apps/nginx-demo/logs", nil)
+	response := httptest.NewRecorder()
+	router.ServeHTTP(response, request)
+
+	if response.Code != http.StatusOK {
+		t.Fatalf("logs status = %d, want %d: %s", response.Code, http.StatusOK, response.Body.String())
+	}
+	var result appLogsResponse
+	if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if result.Logs != "sample app logs\n" || result.Truncated {
+		t.Fatalf("logs response = %#v", result)
+	}
+}
+
+// TestAppLogsRejectsUnknownApps verifies logs are only available for registered apps.
+func TestAppLogsRejectsUnknownApps(t *testing.T) {
+	router, _ := newMarketplaceTestRouter(t)
+	request := httptest.NewRequest(http.MethodGet, "http://localhost:8080/api/apps/missing/logs", nil)
+	response := httptest.NewRecorder()
+
+	router.ServeHTTP(response, request)
+
+	if response.Code != http.StatusNotFound {
+		t.Fatalf("unknown app logs status = %d, want %d", response.Code, http.StatusNotFound)
+	}
+}

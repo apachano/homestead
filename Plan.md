@@ -276,6 +276,7 @@ All request bodies use `http.MaxBytesReader` + `DisallowUnknownFields` + a `Vali
 | `GET`    | `/api/system`            | `200` → `SystemState`                                                           | Returns `server_name`, `is_configured`, active `.local` hostnames, `docker_reachable`.                      |
 | `POST`   | `/api/system/rename`     | `{ "server_name": "mycloud" }` → `200`                                          | Validates, probes, persists, hot-reloads hostnames and routes.                                              |
 | `GET`    | `/api/apps`              | `200` → `AppStack[]`                                                            | Lists stacks with `status`, `last_error`, domain, port, and whether a lifecycle operation still holds its lock. |
+| `GET`    | `/api/apps/{name}/logs`  | `200` → `{ "logs": "...", "truncated": false }`                               | Returns at most 200 lines per service and 1 MiB of Compose logs.                                              |
 | `POST`   | `/api/apps`              | `DeployAppRequest` → `202`                                                      | Runs policy validation synchronously (`422` on rejection), then deploys asynchronously.                     |
 | `POST`   | `/api/apps/{name}/start` | `202`                                                                           | Starts the stack. `409` if another operation is in flight.                                                  |
 | `POST`   | `/api/apps/{name}/stop`  | `202`                                                                           | Stops the stack.                                                                                            |
@@ -358,9 +359,11 @@ export interface SystemState {
 
 - **`SettingsShellTemplate.tsx`:** node identity (`appliance.local` or `settings.<servername>.local`), SSE connection indicator, a degraded-mode banner when `docker_reachable` is false, and the primary **"+ Deploy Stack"** button.
 - **`SetupBannerModule.tsx`:** visible when `!systemState.is_configured`; inline input to name the server (validated with `formValidators`), shows rename errors (including collision).
-- **`AppGridModule.tsx`:** each stack with `StatusBadge`, `TelemetryBar`s, and **Start / Stop / mDNS Settings / Delete**. Buttons disable while the stack is transitional; `failed` stacks show `last_error`.
+- **`AppGridModule.tsx`:** app cards open `AppDetailsModal`; cards show status, address, and port.
+- **`AppDetailsModal.tsx`:** configuration tab with domain/port settings and lifecycle controls; logs tab loads a bounded recent log tail from `GET /api/apps/{name}/logs`.
+- **`AppOverviewPanel.tsx`:** validates and saves local domain and published port settings.
+- **`AppLogsPanel.tsx`:** loads and refreshes recent Compose logs with loading, error, and truncation states.
 - **`ComposeDeployModal.tsx`:** inputs for app name, `.local` subdomain, port, and a monospace textarea; displays `422` policy errors verbatim. Parent owns visibility via `<Show when={isDeployModalOpen()}>`; the modal takes `onClose` (no `isOpen` prop).
-- **`MdnsConfigModal.tsx`:** edit domain and port; submits `PATCH /api/apps/{name}/mdns`.
 - **`ConfirmDeleteModal.tsx`:** names the app and states that volumes will be deleted.
 - All modals implement the guide's dismissal and accessibility contract (close button, backdrop, Escape, `role="dialog"`, focus trap and restore).
 
