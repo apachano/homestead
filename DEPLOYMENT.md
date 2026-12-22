@@ -28,6 +28,11 @@ The service runs `/opt/homestead/homestead-manager` with persistent state in
 `/var/lib/homestead`. It listens on loopback API port `8080` and host port `80`.
 The proxy container is started by `docker compose` and remains loopback-only on
 `127.0.0.1:2375`; Docker application containers are never used to run the manager.
+The administration UI is available at `appliance.local` before setup and
+`settings.<server-name>.local` after setup, as well as the host's private LAN IP.
+These administration routes accept connections only from the server itself or
+clients on the same private subnet as a non-container host interface. They do
+not require authentication, so use them only on a trusted LAN.
 Approved marketplace entries are loaded from
 `/etc/homestead/marketplace.json`. `make install` seeds this file only if it
 doesn't already exist, so local catalog edits survive future installs. Edit the

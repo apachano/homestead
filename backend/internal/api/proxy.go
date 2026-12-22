@@ -7,7 +7,6 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"strconv"
-	"strings"
 	"time"
 
 	"homestead/internal/system"
@@ -42,12 +41,18 @@ func (proxy *Proxy) Shutdown(ctx context.Context) error {
 
 // serve selects the local admin UI, placeholder portal, or registered app route.
 func (proxy *Proxy) serve(w http.ResponseWriter, r *http.Request) {
-	host := strings.Split(r.Host, ":")[0]
+	host := requestHostname(r.Host)
 	state := proxy.state.Snapshot()
-	if host == "settings."+state.ServerName+".local" || (host == "appliance.local" && !state.IsConfigured) {
-		remoteHost, _, err := net.SplitHostPort(r.RemoteAddr)
-		if err != nil || (remoteHost != "127.0.0.1" && remoteHost != "::1") {
-			writeServiceError(w, http.StatusForbidden, "admin access is loopback-only")
+	hostIP := net.ParseIP(host)
+	adminHost := host == "settings."+state.ServerName+".local" || (host == "appliance.local" && !state.IsConfigured)
+	if adminHost || (hostIP != nil && hostIP.IsPrivate()) {
+		allowed, err := isLANAdminRequest(host, r.RemoteAddr)
+		if err != nil {
+			writeServiceError(w, http.StatusInternalServerError, "could not verify LAN access")
+			return
+		}
+		if !allowed {
+			writeServiceError(w, http.StatusForbidden, "admin access is restricted to the server's private LAN")
 			return
 		}
 		target, _ := url.Parse("http://127.0.0.1:8080")

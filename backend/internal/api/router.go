@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io/fs"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -97,14 +98,23 @@ func (router *Router) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 // checkRequest applies the host, origin, and content-type restrictions.
 func (router *Router) checkRequest(w http.ResponseWriter, r *http.Request) bool {
-	host := r.Host
-	allowedHost := host == "localhost:8080" || host == "127.0.0.1:8080" ||
-		host == "localhost" || host == "127.0.0.1"
+	host := requestHostname(r.Host)
+	allowedHost := host == "localhost" || host == "127.0.0.1"
 	state := router.state.Snapshot()
 	if state.IsConfigured {
 		allowedHost = allowedHost || host == "settings."+state.ServerName+".local"
 	} else {
 		allowedHost = allowedHost || host == "appliance.local"
+	}
+	if !allowedHost {
+		if ip := net.ParseIP(host); ip != nil && ip.IsPrivate() {
+			networks, err := localLANNetworks()
+			if err != nil {
+				writeServiceError(w, http.StatusInternalServerError, "could not verify LAN access")
+				return false
+			}
+			allowedHost = isLocalLANIP(ip, networks)
+		}
 	}
 	if !allowedHost {
 		writeServiceError(w, http.StatusForbidden, "host not allowed")
