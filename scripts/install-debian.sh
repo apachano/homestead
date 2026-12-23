@@ -56,9 +56,10 @@ sudo install -m 0644 "${REPO_ROOT}/deploy/homestead-updater.service" /etc/system
 sudo install -m 0644 "${REPO_ROOT}/deploy/homestead-manager.service" /etc/systemd/system/homestead-manager.service
 
 sudo systemctl daemon-reload
-sudo systemctl enable --now homestead-updater.socket
-# Ensure an already-warm idle updater daemon picks up the newly installed binary.
-sudo systemctl try-restart homestead-updater.service
+sudo systemctl enable homestead-updater.socket
+# Stop any warm updater daemon and restart the socket so the new unit and binary take effect.
+sudo systemctl stop homestead-updater.service || true
+sudo systemctl restart homestead-updater.socket
 sudo systemctl enable homestead-manager
 sudo systemctl restart homestead-manager
 
