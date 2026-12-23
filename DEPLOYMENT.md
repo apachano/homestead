@@ -24,11 +24,8 @@ Install as a system service (Debian versioned release layout + self-updater):
 make install-debian
 ```
 
-Or run the legacy single-binary install:
-
-```bash
-make install
-```
+`make install` is an alias for `make install-debian` so the installed layout
+always matches `deploy/homestead-manager.service`.
 
 With `make install-debian`, Homestead Manager runs from
 `/opt/homestead/current/homestead-manager` (symlinked into

@@ -65,22 +65,7 @@ uat-status:
 uat-down:
 	bash scripts/uat.sh down
 
-install: build
-	sudo id homestead >/dev/null 2>&1 || sudo useradd --system --home-dir /var/lib/homestead --shell /usr/sbin/nologin homestead
-	docker compose up -d docker-socket-proxy
-	sudo install -d -m 0755 /opt/homestead
-	sudo install -d -m 0755 /etc/homestead
-	sudo install -d -o homestead -g homestead -m 0700 /var/lib/homestead
-	sudo install -m 0755 homestead-manager /opt/homestead/homestead-manager
-	sudo install -m 0644 dev/docker-compose.proxy.yml /opt/homestead/docker-compose.proxy.yml
-	@if ! sudo test -e /etc/homestead/marketplace.json; then \
-		sudo install -m 0644 marketplace/catalog.json /etc/homestead/marketplace.json; \
-	else \
-		echo "Preserving existing /etc/homestead/marketplace.json"; \
-	fi
-	sudo install -m 0644 deploy/homestead-manager.service /etc/systemd/system/homestead-manager.service
-	sudo systemctl daemon-reload
-	sudo systemctl enable --now homestead-manager
+install: install-debian
 
 install-debian: build
 	bash scripts/install-debian.sh
