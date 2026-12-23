@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen, waitFor } from '@solidjs/testing-library';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@solidjs/testing-library';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const api = vi.hoisted(() => ({
@@ -8,12 +8,16 @@ const api = vi.hoisted(() => ({
   deployApp: vi.fn(),
   getApps: vi.fn(),
   getAppLogs: vi.fn(),
+  getContainers: vi.fn(),
   getMarketplace: vi.fn(),
   getSystem: vi.fn(),
+  importContainer: vi.fn(),
   installMarketplaceApp: vi.fn(),
   renameServer: vi.fn(),
   startApp: vi.fn(),
+  startContainer: vi.fn(),
   stopApp: vi.fn(),
+  stopContainer: vi.fn(),
   updateDomain: vi.fn(),
 }));
 
@@ -29,6 +33,7 @@ describe('application lifecycle controls', () => {
       hostnames: ['home.local'],
       docker_reachable: true,
     });
+    api.getContainers.mockResolvedValue([]);
     api.getApps.mockResolvedValue([{
       app_name: 'media',
       domain: 'media',
@@ -293,5 +298,210 @@ describe('application lifecycle controls', () => {
 
     expect(await screen.findByRole('button', { name: 'Install' })).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Installed' })).toBeNull();
+  });
+
+  it('shows containers from any origin and can stop then restart a foreign container', async () => {
+    const foreignRunningContainer = {
+      id: 'a1b2c3d4e5f6',
+      name: 'outside-web',
+      app_name: '',
+      project_name: '',
+      origin: 'foreign' as const,
+      status: 'running' as const,
+      can_import: false,
+      cpu_percent: 0,
+      memory_bytes: 0,
+      network_rx_bytes: 0,
+      network_tx_bytes: 0,
+    };
+    const foreignStoppedContainer = { ...foreignRunningContainer, status: 'exited' as const };
+    api.getContainers
+      .mockResolvedValueOnce([foreignRunningContainer])
+      .mockResolvedValueOnce([foreignStoppedContainer]);
+    api.stopContainer.mockResolvedValue(undefined);
+
+    render(() => <App />);
+    expect(await screen.findByText('outside-web')).toBeTruthy();
+    expect(screen.getByText('Foreign')).toBeTruthy();
+    await fireEvent.click(screen.getByRole('button', { name: 'Stop outside-web' }));
+
+    await waitFor(() => {
+      expect(api.stopContainer).toHaveBeenCalledWith(foreignRunningContainer.id);
+      expect(screen.getByRole('button', { name: 'Start outside-web' })).toBeTruthy();
+    });
+  });
+
+  it('offers import only for foreign containers with a Compose source', async () => {
+    api.getContainers.mockResolvedValue([
+      {
+        id: 'a1b2c3d4e5f6',
+        name: 'importable-web',
+        app_name: '',
+        project_name: 'outside',
+        origin: 'foreign',
+        status: 'running',
+        can_import: true,
+        cpu_percent: 0,
+        memory_bytes: 0,
+        network_rx_bytes: 0,
+        network_tx_bytes: 0,
+      },
+      {
+        id: 'b1c2d3e4f5a6',
+        name: 'plain-container',
+        app_name: '',
+        project_name: '',
+        origin: 'foreign',
+        status: 'running',
+        can_import: false,
+        cpu_percent: 0,
+        memory_bytes: 0,
+        network_rx_bytes: 0,
+        network_tx_bytes: 0,
+      },
+    ]);
+    api.importContainer.mockResolvedValue(undefined);
+
+    render(() => <App />);
+    await screen.findByText('importable-web');
+    expect(screen.getAllByRole('button', { name: 'Import importable-web' })).toHaveLength(1);
+    await fireEvent.click(screen.getByRole('button', { name: 'Import importable-web' }));
+
+    await waitFor(() => expect(api.importContainer).toHaveBeenCalledWith('a1b2c3d4e5f6'));
+  });
+
+  it('shows Importing on the import button and keeps lifecycle labels unchanged', async () => {
+    api.getContainers.mockResolvedValue([{
+      id: 'a1b2c3d4e5f6',
+      name: 'importable-web',
+      app_name: '',
+      project_name: 'outside',
+      origin: 'foreign',
+      status: 'running',
+      can_import: true,
+      cpu_percent: 0,
+      memory_bytes: 0,
+      network_rx_bytes: 0,
+      network_tx_bytes: 0,
+    }]);
+    api.importContainer.mockReturnValue(new Promise<void>(() => {}));
+
+    render(() => <App />);
+    await screen.findByText('importable-web');
+    await fireEvent.click(screen.getByRole('button', { name: 'Import importable-web' }));
+
+    const importButton = await screen.findByRole('button', { name: 'Importing importable-web' });
+    const lifecycleButton = screen.getByRole('button', { name: 'Stop importable-web' });
+    expect(importButton.textContent).toBe('Importing...');
+    expect(lifecycleButton.textContent).toBe('Stop');
+    expect((lifecycleButton as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('disables Stop for Homestead infrastructure containers', async () => {
+    api.getContainers.mockResolvedValue([{
+      id: 'a1b2c3d4e5f6',
+      name: 'homestead-docker-socket-proxy',
+      app_name: '',
+      project_name: 'homestead',
+      origin: 'homestead',
+      status: 'running',
+      can_import: false,
+      cpu_percent: 0,
+      memory_bytes: 0,
+      network_rx_bytes: 0,
+      network_tx_bytes: 0,
+    }]);
+
+    render(() => <App />);
+    await screen.findByText('homestead-docker-socket-proxy');
+
+    const stopButton = screen.getByRole('button', { name: 'Stop homestead-docker-socket-proxy' });
+    expect((stopButton as HTMLButtonElement).disabled).toBe(true);
+    expect(stopButton.getAttribute('title')).toBe('Homestead infrastructure containers cannot be stopped');
+  });
+
+  it('hides the container heading and inventory when there are no containers', async () => {
+    render(() => <App />);
+    await screen.findByText('No applications deployed yet.');
+
+    expect(screen.queryByRole('heading', {
+      name: 'Containers from Homestead and other Docker projects',
+    })).toBeNull();
+    expect(screen.queryByText('No Docker containers found.')).toBeNull();
+  });
+
+  it('keeps application and container cards in a stable alphabetical order', async () => {
+    api.getApps.mockResolvedValue([
+      {
+        app_name: 'zeta',
+        domain: 'zeta',
+        port: 8082,
+        status: 'running',
+        last_error: '',
+        operation_in_progress: false,
+      },
+      {
+        app_name: 'alpha',
+        domain: 'alpha',
+        port: 8083,
+        status: 'running',
+        last_error: '',
+        operation_in_progress: false,
+      },
+    ]);
+    api.getContainers.mockResolvedValue([
+      {
+        id: 'b1b2c3d4e5f6',
+        name: 'zeta-container',
+        app_name: '',
+        project_name: '',
+        origin: 'foreign',
+        status: 'running',
+        can_import: false,
+        cpu_percent: 0,
+        memory_bytes: 0,
+        network_rx_bytes: 0,
+        network_tx_bytes: 0,
+      },
+      {
+        id: 'a1b2c3d4e5f6',
+        name: 'alpha-container',
+        app_name: '',
+        project_name: '',
+        origin: 'foreign',
+        status: 'running',
+        can_import: false,
+        cpu_percent: 0,
+        memory_bytes: 0,
+        network_rx_bytes: 0,
+        network_tx_bytes: 0,
+      },
+    ]);
+
+    render(() => <App />);
+    expect(await screen.findByRole('button', { name: 'View alpha details' })).toBeTruthy();
+
+    const appNames = screen.getAllByRole('button', { name: /^View .* details$/ })
+      .map((button) => button.textContent);
+    const inventory = screen.getByRole('region', {
+      name: 'Containers from Homestead and other Docker projects',
+    });
+    const containerNames = within(inventory).getAllByRole('heading', { level: 3 })
+      .map((heading) => heading.textContent);
+
+    expect(appNames).toEqual(['alpha', 'zeta']);
+    expect(containerNames).toEqual(['alpha-container', 'zeta-container']);
+  });
+
+  it('clears a container API error after the inventory request recovers', async () => {
+    api.getContainers.mockRejectedValueOnce(
+      new Error('The running Homestead backend does not support container discovery (HTTP 404). Restart or update the backend.'),
+    ).mockResolvedValue([]);
+
+    render(() => <App />);
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain('The running Homestead backend does not support container discovery (HTTP 404).');
+
+    await waitFor(() => expect(screen.queryByRole('alert')).toBeNull(), { timeout: 4000 });
   });
 });

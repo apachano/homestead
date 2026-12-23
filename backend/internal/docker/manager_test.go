@@ -1,0 +1,472 @@
+package docker
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"homestead/internal/config"
+	"homestead/internal/system"
+)
+
+type fakeCommandRunner struct {
+	output func(context.Context, commandRequest) ([]byte, error)
+	calls  [][]string
+}
+
+func TestImportRejectsAlreadyManagedComposeProject(t *testing.T) {
+	labels, err := json.Marshal(map[string]string{"com.docker.compose.project": "outside"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager := newTestManager(t, &fakeCommandRunner{output: func(
+		_ context.Context,
+		request commandRequest,
+	) ([]byte, error) {
+		if request.arguments[0] != "inspect" {
+			t.Fatalf("unexpected Docker command: %v", request.arguments)
+		}
+		return labels, nil
+	}})
+	if err := manager.state.PutImportedProject("outside", system.ImportedProject{AppName: "outside"}); err != nil {
+		t.Fatal(err)
+	}
+
+	_, _, err = manager.Import(context.Background(), "a1b2c3d4e5f6")
+	if !errors.Is(err, ErrAlreadyManaged) {
+		t.Fatalf("Import error = %v, want ErrAlreadyManaged", err)
+	}
+}
+
+func TestImportRejectsInvalidAndOversizedComposeOutput(t *testing.T) {
+	composeFile := filepath.Join(t.TempDir(), "docker-compose.yml")
+	if err := os.WriteFile(composeFile, []byte("services:\n  web:\n    image: nginx\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	labels, err := json.Marshal(map[string]string{
+		"com.docker.compose.project":              "outside",
+		"com.docker.compose.project.config_files": composeFile,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tests := []struct {
+		name   string
+		output []byte
+		err    error
+	}{
+		{name: "invalid Compose", output: []byte("services: {}\n")},
+		{name: "output limit", err: errOutputLimit},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			manager := newTestManager(t, &fakeCommandRunner{output: func(
+				_ context.Context,
+				request commandRequest,
+			) ([]byte, error) {
+				if request.arguments[0] == "inspect" {
+					return labels, nil
+				}
+				return test.output, test.err
+			}})
+
+			_, _, err := manager.Import(context.Background(), "a1b2c3d4e5f6")
+			if !errors.Is(err, ErrInvalidCompose) {
+				t.Fatalf("Import error = %v, want ErrInvalidCompose", err)
+			}
+		})
+	}
+}
+
+func TestExecRunnerBoundsStdoutWhileStreaming(t *testing.T) {
+	output, err := (execRunner{}).Output(context.Background(), commandRequest{
+		name: "/bin/sh", arguments: []string{"-c", "head -c 100 /dev/zero"},
+		environment: []string{"PATH=/usr/bin:/bin"}, maxOutput: 16,
+	})
+	if !errors.Is(err, errOutputLimit) {
+		t.Fatalf("Output length = %d, error = %v; want errOutputLimit", len(output), err)
+	}
+	if len(output) != 0 {
+		t.Fatalf("Output returned %d bytes after exceeding its limit, want no output", len(output))
+	}
+}
+
+func (runner *fakeCommandRunner) Output(ctx context.Context, request commandRequest) ([]byte, error) {
+	runner.calls = append(runner.calls, append([]string(nil), request.arguments...))
+	return runner.output(ctx, request)
+}
+
+func TestImportSourceRejectsUnsafeComposePaths(t *testing.T) {
+	root := t.TempDir()
+	workingDirectory := filepath.Join(root, "project")
+	if err := os.Mkdir(workingDirectory, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	nonYAML := filepath.Join(workingDirectory, "compose.txt")
+	if err := os.WriteFile(nonYAML, []byte("not Compose"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	symlink := filepath.Join(workingDirectory, "compose.yml")
+	if err := os.Symlink(nonYAML, symlink); err != nil {
+		t.Fatal(err)
+	}
+	outsideDirectory := filepath.Join(root, "outside")
+	if err := os.Mkdir(outsideDirectory, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	outsideCompose := filepath.Join(outsideDirectory, "compose.yml")
+	if err := os.WriteFile(outsideCompose, []byte("services: {}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	tests := []struct {
+		name string
+		file string
+	}{
+		{name: "symlink to non-YAML target", file: symlink},
+		{name: "parent traversal", file: filepath.Join("..", "outside", "compose.yml")},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			_, _, err := importSource(map[string]string{
+				"com.docker.compose.project.config_files": test.file,
+				"com.docker.compose.project.working_dir":  workingDirectory,
+			})
+			if !errors.Is(err, ErrNotImportable) {
+				t.Fatalf("importSource error = %v, want ErrNotImportable", err)
+			}
+		})
+	}
+}
+
+func TestImportDirectoryNameStaysWithinAppNameLimit(t *testing.T) {
+	name := importDirectoryName(strings.Repeat("a", 63))
+	if len(name) > 32 {
+		t.Fatalf("import directory name length = %d, want <= 32: %q", len(name), name)
+	}
+}
+
+func TestListIncludesForeignAndStoppedContainers(t *testing.T) {
+	composeFile := filepath.Join(t.TempDir(), "docker-compose.yml")
+	if err := os.WriteFile(composeFile, []byte("services:\n  web:\n    image: nginx\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runner := &fakeCommandRunner{output: func(_ context.Context, request commandRequest) ([]byte, error) {
+		if strings.Join(request.arguments, " ") != "ps --all --format json" {
+			t.Fatalf("unexpected Docker command: %v", request.arguments)
+		}
+		containers := []dockerContainer{
+			{
+				ID: "111111111111", Names: "managed-web", State: "running",
+				Labels: "com.docker.compose.project=homestead-media",
+			},
+			{
+				ID: "222222222222", Names: "foreign-web", State: "exited",
+				Labels: "com.docker.compose.project=outside,com.docker.compose.project.config_files=" + composeFile +
+					",com.docker.compose.project.working_dir=" + filepath.Dir(composeFile),
+			},
+			{ID: "333333333333", Names: "plain-container", State: "running"},
+			{ID: "444444444444", Names: "homestead-docker-socket-proxy", State: "running", Labels: "com.docker.compose.project=homestead"},
+			{
+				ID: "555555555555", Names: "imported-web", State: "running",
+				Labels: "com.docker.compose.project=adopted,com.docker.compose.project.config_files=" + composeFile +
+					",com.docker.compose.project.working_dir=" + filepath.Dir(composeFile),
+			},
+		}
+		var output strings.Builder
+		for _, container := range containers {
+			encoded, err := json.Marshal(container)
+			if err != nil {
+				t.Fatal(err)
+			}
+			output.Write(encoded)
+			output.WriteByte('\n')
+		}
+		return []byte(output.String()), nil
+	}}
+	manager := newTestManager(t, runner)
+	if err := manager.state.PutApp("media", system.AppRecord{Status: "running"}); err != nil {
+		t.Fatal(err)
+	}
+
+	containers, err := manager.List(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(containers) != 5 {
+		t.Fatalf("got %d containers, want 5", len(containers))
+	}
+	if containers[0].Origin != "homestead" || containers[0].AppName != "media" {
+		t.Fatalf("unexpected managed container: %+v", containers[0])
+	}
+	if containers[1].Origin != "foreign" || !containers[1].CanImport || containers[1].Status != "exited" {
+		t.Fatalf("unexpected foreign Compose container: %+v", containers[1])
+	}
+	if containers[2].Origin != "foreign" || containers[2].CanImport {
+		t.Fatalf("unexpected plain container: %+v", containers[2])
+	}
+	if containers[3].Origin != "homestead" || containers[3].AppName != "" || containers[3].CanImport {
+		t.Fatalf("unexpected Homestead infrastructure container: %+v", containers[3])
+	}
+	if err := manager.state.PutImportedProject("adopted", system.ImportedProject{AppName: "adopted-app"}); err != nil {
+		t.Fatal(err)
+	}
+	containers, err = manager.List(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if containers[4].Origin != "homestead" || containers[4].AppName != "adopted-app" || containers[4].CanImport {
+		t.Fatalf("unexpected imported Homestead project: %+v", containers[4])
+	}
+}
+
+func TestListIdentifiesDockerAPIUnavailable(t *testing.T) {
+	manager := newTestManager(t, &fakeCommandRunner{output: func(
+		context.Context,
+		commandRequest,
+	) ([]byte, error) {
+		return nil, errors.New("container listing is disabled")
+	}})
+
+	_, err := manager.List(context.Background())
+	if !errors.Is(err, ErrDockerUnavailable) {
+		t.Fatalf("List error = %v, want ErrDockerUnavailable", err)
+	}
+}
+
+func TestStartAndStopUseContainerIDs(t *testing.T) {
+	runner := &fakeCommandRunner{output: func(_ context.Context, request commandRequest) ([]byte, error) {
+		if request.arguments[0] == "inspect" {
+			return []byte("null"), nil
+		}
+		return nil, nil
+	}}
+	manager := newTestManager(t, runner)
+	const containerID = "a1b2c3d4e5f6"
+
+	if err := manager.Start(context.Background(), containerID); err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.Stop(context.Background(), containerID); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(runner.calls[1], " ") != "start "+containerID {
+		t.Fatalf("unexpected start command: %v", runner.calls[1])
+	}
+	if strings.Join(runner.calls[3], " ") != "stop --time 10 "+containerID {
+		t.Fatalf("unexpected stop command: %v", runner.calls[3])
+	}
+}
+
+func TestStopProtectsHomesteadInfrastructureContainers(t *testing.T) {
+	runner := &fakeCommandRunner{output: func(_ context.Context, request commandRequest) ([]byte, error) {
+		if request.arguments[0] != "inspect" {
+			t.Fatalf("unexpected Docker command: %v", request.arguments)
+		}
+		return []byte(`{"com.docker.compose.project":"homestead"}`), nil
+	}}
+	manager := newTestManager(t, runner)
+
+	if err := manager.Stop(context.Background(), "a1b2c3d4e5f6"); !errors.Is(err, ErrProtectedContainer) {
+		t.Fatalf("Stop error = %v, want ErrProtectedContainer", err)
+	}
+	if len(runner.calls) != 1 {
+		t.Fatalf("Docker commands = %v, want inspect only", runner.calls)
+	}
+}
+
+func TestContainerLifecycleMapsMissingContainers(t *testing.T) {
+	manager := newTestManager(t, &fakeCommandRunner{output: func(
+		context.Context,
+		commandRequest,
+	) ([]byte, error) {
+		return nil, errors.New("Error: No such object: a1b2c3d4e5f6")
+	}})
+
+	err := manager.Start(context.Background(), "a1b2c3d4e5f6")
+	if !errors.Is(err, ErrContainerNotFound) {
+		t.Fatalf("Start error = %v, want ErrContainerNotFound", err)
+	}
+}
+
+func TestImportStoresAndTracksComposeProject(t *testing.T) {
+	composeFile := filepath.Join(t.TempDir(), "docker-compose.yml")
+	if err := os.WriteFile(composeFile, []byte("services:\n  web:\n    image: nginx\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	labels, err := json.Marshal(map[string]string{
+		"com.docker.compose.project":              "outside",
+		"com.docker.compose.project.config_files": composeFile,
+		"com.docker.compose.project.working_dir":  filepath.Dir(composeFile),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const normalizedCompose = "name: outside\nservices:\n  web:\n    image: nginx\n"
+	runner := &fakeCommandRunner{output: func(_ context.Context, request commandRequest) ([]byte, error) {
+		switch request.arguments[0] {
+		case "inspect":
+			return labels, nil
+		case "compose":
+			if strings.Join(request.arguments[:3], " ") != "compose --project-name outside" {
+				t.Fatalf("Compose project name was not preserved: %v", request.arguments)
+			}
+			for _, argument := range []string{"--no-interpolate", "--no-env-resolution"} {
+				if !strings.Contains(strings.Join(request.arguments, " "), argument) {
+					t.Errorf("Compose config command omitted %q: %v", argument, request.arguments)
+				}
+			}
+			if request.maxOutput != maxComposeBytes {
+				t.Errorf("Compose output limit = %d, want %d", request.maxOutput, maxComposeBytes)
+			}
+			return []byte(normalizedCompose), nil
+		default:
+			t.Fatalf("unexpected Docker command: %v", request.arguments)
+			return nil, nil
+		}
+	}}
+	manager := newTestManager(t, runner)
+
+	project, projectName, err := manager.Import(context.Background(), "a1b2c3d4e5f6")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if projectName != "outside" {
+		t.Fatalf("project name = %q, want outside", projectName)
+	}
+	composePath := filepath.Join(manager.cfg.DataDir, "imports", project.AppName, "docker-compose.yml")
+	storedCompose, err := os.ReadFile(composePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(storedCompose) != normalizedCompose {
+		t.Fatalf("stored Compose = %q, want %q", storedCompose, normalizedCompose)
+	}
+	fileInfo, err := os.Stat(composePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fileInfo.Mode().Perm() != 0o600 {
+		t.Fatalf("Compose permissions = %o, want 600", fileInfo.Mode().Perm())
+	}
+	if manager.state.Snapshot().ImportedProjects[projectName] != project {
+		t.Fatalf("project was not persisted: %+v", manager.state.Snapshot().ImportedProjects)
+	}
+}
+
+func TestImportRejectsContainersWithoutComposeSource(t *testing.T) {
+	labels, err := json.Marshal(map[string]string{"com.docker.compose.project": "outside"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager := newTestManager(t, &fakeCommandRunner{output: func(
+		_ context.Context,
+		request commandRequest,
+	) ([]byte, error) {
+		if request.arguments[0] != "inspect" {
+			t.Fatalf("unexpected Docker command: %v", request.arguments)
+		}
+		return labels, nil
+	}})
+
+	_, _, err = manager.Import(context.Background(), "a1b2c3d4e5f6")
+	if !errors.Is(err, ErrNotImportable) {
+		t.Fatalf("Import error = %v, want ErrNotImportable", err)
+	}
+}
+
+func TestImportKeepsDockerFailuresDistinctFromInvalidCompose(t *testing.T) {
+	composeFile := filepath.Join(t.TempDir(), "docker-compose.yml")
+	if err := os.WriteFile(composeFile, []byte("services:\n  web:\n    image: nginx\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	labels, err := json.Marshal(map[string]string{
+		"com.docker.compose.project":              "outside",
+		"com.docker.compose.project.config_files": composeFile,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager := newTestManager(t, &fakeCommandRunner{output: func(
+		_ context.Context,
+		request commandRequest,
+	) ([]byte, error) {
+		if request.arguments[0] == "inspect" {
+			return labels, nil
+		}
+		return nil, errors.New("Docker is unavailable")
+	}})
+
+	_, _, err = manager.Import(context.Background(), "a1b2c3d4e5f6")
+	if err == nil || errors.Is(err, ErrInvalidCompose) {
+		t.Fatalf("Import error = %v, want a Docker command failure", err)
+	}
+}
+
+func TestParseLabelsPreservesMultipleComposeFiles(t *testing.T) {
+	labels := parseLabels(
+		"com.docker.compose.project=outside," +
+			"com.docker.compose.project.config_files=/srv/compose/base.yml,/srv/compose/override.yml," +
+			"com.docker.compose.project.working_dir=/srv/compose",
+	)
+	if got, want := labels["com.docker.compose.project.config_files"], "/srv/compose/base.yml,/srv/compose/override.yml"; got != want {
+		t.Fatalf("config_files = %q, want %q", got, want)
+	}
+}
+
+func TestListDoesNotOfferImportForInvalidComposeSource(t *testing.T) {
+	composeFile := filepath.Join(t.TempDir(), "docker-compose.yml")
+	if err := os.WriteFile(composeFile, []byte("services: {}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runner := &fakeCommandRunner{output: func(_ context.Context, _ commandRequest) ([]byte, error) {
+		labels := "com.docker.compose.project=outside,com.docker.compose.project.config_files=" + composeFile
+		encoded, err := json.Marshal(dockerContainer{
+			ID: "222222222222", Names: "invalid-compose", State: "running", Labels: labels,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return encoded, nil
+	}}
+	manager := newTestManager(t, runner)
+
+	containers, err := manager.List(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(containers) != 1 || containers[0].CanImport {
+		t.Fatalf("invalid Compose source should not be importable: %+v", containers)
+	}
+}
+
+func TestStartRejectsInvalidContainerID(t *testing.T) {
+	manager := newTestManager(t, &fakeCommandRunner{output: func(
+		context.Context,
+		commandRequest,
+	) ([]byte, error) {
+		t.Fatal("Docker command ran for an invalid ID")
+		return nil, nil
+	}})
+
+	if err := manager.Start(context.Background(), "not-an-id"); !errors.Is(err, ErrInvalidContainerID) {
+		t.Fatalf("Start error = %v, want ErrInvalidContainerID", err)
+	}
+}
+
+func newTestManager(t *testing.T, runner commandRunner) *Manager {
+	t.Helper()
+	root := t.TempDir()
+	state, err := system.NewStateStore(filepath.Join(root, "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &Manager{
+		cfg:   config.Config{DockerHost: "tcp://127.0.0.1:2375", DataDir: filepath.Join(root, "data")},
+		state: state, runner: runner,
+	}
+}

@@ -1,4 +1,6 @@
 import type { AppLogs, AppStack, MarketplaceApp, SystemState } from '@/types/appTypes';
+import { isContainerTelemetry, type ContainerTelemetry } from '@/types/containerTypes';
+import { isRecord } from '@/utils/typeGuards';
 
 /** Structured error details returned by the API. */
 export interface ApiError {
@@ -31,8 +33,19 @@ async function mutate(method: string, path: string, body?: unknown): Promise<voi
   }
   const response = await fetch(path, init);
   if (!response.ok) {
-    const payload = await response.json() as { error?: ApiError };
-    throw new HomesteadApiError(payload.error?.code ?? 'HTTP_ERROR', payload.error?.message ?? response.statusText);
+    const responseBody = await response.text();
+    let payload: unknown;
+    try {
+      payload = JSON.parse(responseBody);
+    } catch (parseError) {
+      if (!(parseError instanceof SyntaxError)) throw parseError;
+    }
+    const details = isRecord(payload) && isRecord(payload.error) ? payload.error : undefined;
+    const code = typeof details?.code === 'string' ? details.code : 'HTTP_ERROR';
+    const message = typeof details?.message === 'string'
+      ? details.message
+      : response.statusText || `HTTP ${response.status}`;
+    throw new HomesteadApiError(code, message);
   }
 }
 
@@ -65,6 +78,33 @@ export async function getApps(): Promise<AppStack[]> {
   const response = await fetch('/api/apps');
   if (!response.ok) throw new Error('Could not load applications');
   return await response.json() as AppStack[];
+}
+
+/**
+ * Fetches running and stopped Docker containers from every origin.
+ * @returns Discovered container summaries.
+ * @throws If the API request fails.
+ */
+export async function getContainers(): Promise<ContainerTelemetry[]> {
+  const response = await fetch('/api/containers');
+  if (response.status === 404) {
+    throw new Error('The running Homestead backend does not support container discovery (HTTP 404). Restart or update the backend.');
+  }
+  if (response.status === 503) {
+    throw new Error('Docker container listing is unavailable. Check that the Docker socket proxy is running and allows container listing.');
+  }
+  if (!response.ok) throw new Error(`Could not load Docker containers (HTTP ${response.status})`);
+  let payload: unknown;
+  try {
+    payload = await response.json();
+  } catch (parseError) {
+    if (!(parseError instanceof SyntaxError)) throw parseError;
+    throw new Error('Container API returned invalid JSON');
+  }
+  if (!Array.isArray(payload) || !payload.every(isContainerTelemetry)) {
+    throw new Error('Container API returned invalid container telemetry');
+  }
+  return payload;
 }
 
 /**
@@ -130,6 +170,33 @@ export async function startApp(appName: string): Promise<void> {
  */
 export async function stopApp(appName: string): Promise<void> {
   await mutate('POST', `/api/apps/${encodeURIComponent(appName)}/stop`);
+}
+
+/**
+ * Starts a Docker container by ID.
+ * @param containerID - Docker container ID.
+ * @returns A promise that resolves when the start is accepted.
+ */
+export async function startContainer(containerID: string): Promise<void> {
+  await mutate('POST', `/api/containers/${encodeURIComponent(containerID)}/start`);
+}
+
+/**
+ * Stops a Docker container by ID.
+ * @param containerID - Docker container ID.
+ * @returns A promise that resolves when the stop is accepted.
+ */
+export async function stopContainer(containerID: string): Promise<void> {
+  await mutate('POST', `/api/containers/${encodeURIComponent(containerID)}/stop`);
+}
+
+/**
+ * Imports an existing Compose project into Homestead's local state.
+ * @param containerID - Docker container ID identifying the Compose project.
+ * @returns A promise that resolves when the Compose file is stored.
+ */
+export async function importContainer(containerID: string): Promise<void> {
+  await mutate('POST', `/api/containers/${encodeURIComponent(containerID)}/import`);
 }
 
 /**

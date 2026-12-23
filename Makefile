@@ -1,4 +1,4 @@
-.PHONY: help dev build test lint type-check pre-commit dev-logs deploy install clean
+.PHONY: help dev build test lint type-check pre-commit dev-logs deploy install clean uat-up uat-status uat-down
 
 help:
 	@echo "make dev          Start backend and frontend development servers"
@@ -8,6 +8,9 @@ help:
 	@echo "make type-check   Run frontend TypeScript checks"
 	@echo "make pre-commit   Run formatting, type-check, and tests"
 	@echo "make deploy       Start the loopback Docker socket proxy"
+	@echo "make uat-up       Start named Homestead and foreign UAT containers"
+	@echo "make uat-status   Show the UAT containers in Homestead's inventory"
+	@echo "make uat-down     Stop and remove the named UAT containers"
 	@echo "make install      Install the native binary and systemd service"
 	@echo "make dev-logs     Tail development Docker logs"
 
@@ -45,6 +48,15 @@ dev-logs:
 
 deploy:
 	docker compose up -d docker-socket-proxy
+
+uat-up:
+	bash scripts/uat.sh up
+
+uat-status:
+	bash scripts/uat.sh status
+
+uat-down:
+	bash scripts/uat.sh down
 
 install: build
 	sudo id homestead >/dev/null 2>&1 || sudo useradd --system --home-dir /var/lib/homestead --shell /usr/sbin/nologin homestead

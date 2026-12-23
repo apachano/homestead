@@ -2,6 +2,7 @@
 package api
 
 import (
+	"context"
 	"embed"
 	"encoding/json"
 	"errors"
@@ -19,6 +20,7 @@ import (
 
 	"homestead/internal/compose"
 	"homestead/internal/config"
+	"homestead/internal/docker"
 	"homestead/internal/marketplace"
 	"homestead/internal/system"
 )
@@ -45,10 +47,19 @@ type Router struct {
 	cfg       config.Config
 	state     *system.StateStore
 	manager   *compose.Manager
+	docker    containerManager
 	catalog   marketplace.Catalog
 	mux       *http.ServeMux
 	static    http.Handler
 	lanAccess *LANAccess
+}
+
+// containerManager is the API-facing subset of Docker container operations.
+type containerManager interface {
+	List(context.Context) ([]docker.Container, error)
+	Start(context.Context, string) error
+	Stop(context.Context, string) error
+	Import(context.Context, string) (system.ImportedProject, string, error)
 }
 
 // NewRouter creates the API router.
@@ -62,7 +73,8 @@ func NewRouter(cfg config.Config, state *system.StateStore, manager *compose.Man
 		lanAccessChecker = access[0]
 	}
 	router := &Router{
-		cfg: cfg, state: state, manager: manager, catalog: catalog,
+		cfg: cfg, state: state, manager: manager,
+		docker: docker.NewManager(cfg, state), catalog: catalog,
 		mux: http.NewServeMux(), lanAccess: lanAccessChecker,
 	}
 	router.routes()
@@ -74,6 +86,10 @@ func (router *Router) routes() {
 	router.mux.HandleFunc("GET /api/system", router.handleSystem)
 	router.mux.HandleFunc("POST /api/system/rename", router.handleRename)
 	router.mux.HandleFunc("GET /api/apps", router.handleApps)
+	router.mux.HandleFunc("GET /api/containers", router.handleContainers)
+	router.mux.HandleFunc("POST /api/containers/{id}/start", router.handleStartContainer)
+	router.mux.HandleFunc("POST /api/containers/{id}/stop", router.handleStopContainer)
+	router.mux.HandleFunc("POST /api/containers/{id}/import", router.handleImportContainer)
 	router.mux.HandleFunc("GET /api/apps/{name}/logs", router.handleAppLogs)
 	router.mux.HandleFunc("POST /api/apps", router.handleDeploy)
 	router.mux.HandleFunc("GET /api/marketplace", router.handleMarketplace)
@@ -312,6 +328,89 @@ func (router *Router) handleApps(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, apps)
 }
 
+// handleContainers returns all discovered Docker containers and their origin.
+func (router *Router) handleContainers(w http.ResponseWriter, r *http.Request) {
+	containers, err := router.docker.List(r.Context())
+	if err != nil {
+		slog.Error("could not list Docker containers", "error", err)
+		if errors.Is(err, docker.ErrDockerUnavailable) {
+			writeServiceError(
+				w,
+				http.StatusServiceUnavailable,
+				"Docker container listing is unavailable. Check that the socket proxy is running and allows container listing.",
+			)
+			return
+		}
+		writeInternalError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, containers)
+}
+
+// handleStartContainer starts any discovered container by its Docker ID.
+func (router *Router) handleStartContainer(w http.ResponseWriter, r *http.Request) {
+	router.containerLifecycle(w, r, router.docker.Start)
+}
+
+// handleStopContainer stops any discovered container by its Docker ID.
+func (router *Router) handleStopContainer(w http.ResponseWriter, r *http.Request) {
+	router.containerLifecycle(w, r, router.docker.Stop)
+}
+
+// containerLifecycle applies a container lifecycle operation and writes its HTTP response.
+func (router *Router) containerLifecycle(
+	w http.ResponseWriter,
+	r *http.Request,
+	operation func(context.Context, string) error,
+) {
+	id := r.PathValue("id")
+	if err := operation(r.Context(), id); err != nil {
+		switch {
+		case errors.Is(err, docker.ErrInvalidContainerID):
+			writeServiceError(w, http.StatusBadRequest, "invalid container ID")
+		case errors.Is(err, docker.ErrContainerNotFound):
+			writeServiceError(w, http.StatusNotFound, "container not found")
+		case errors.Is(err, docker.ErrProtectedContainer):
+			writeServiceError(w, http.StatusConflict, "Homestead infrastructure containers cannot be stopped")
+		case errors.Is(err, docker.ErrDockerUnavailable):
+			writeServiceError(w, http.StatusServiceUnavailable, "Docker container operation is unavailable")
+		default:
+			slog.Error("Docker container operation failed", "container_id", id, "error", err)
+			writeInternalError(w, err)
+		}
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]string{"status": "accepted"})
+}
+
+// handleImportContainer stores an existing, valid Compose project in Homestead.
+func (router *Router) handleImportContainer(w http.ResponseWriter, r *http.Request) {
+	project, projectName, err := router.docker.Import(r.Context(), r.PathValue("id"))
+	if err != nil {
+		switch {
+		case errors.Is(err, docker.ErrInvalidContainerID):
+			writeServiceError(w, http.StatusBadRequest, "invalid container ID")
+		case errors.Is(err, docker.ErrNotImportable):
+			writeServiceError(w, http.StatusUnprocessableEntity, "container has no accessible Compose file")
+		case errors.Is(err, docker.ErrAlreadyManaged):
+			writeServiceError(w, http.StatusConflict, "Compose project is already managed")
+		case errors.Is(err, docker.ErrContainerNotFound):
+			writeServiceError(w, http.StatusNotFound, "container not found")
+		case errors.Is(err, docker.ErrInvalidCompose):
+			writeServiceError(w, http.StatusUnprocessableEntity, "Compose project is not valid")
+		case errors.Is(err, docker.ErrDockerUnavailable):
+			writeServiceError(w, http.StatusServiceUnavailable, "Docker container import is unavailable")
+		default:
+			slog.Error("could not import Docker Compose project", "container_id", r.PathValue("id"), "error", err)
+			writeInternalError(w, err)
+		}
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]string{
+		"status": "imported", "project_name": projectName, "app_name": project.AppName,
+	})
+}
+
 // appLogsResponse contains bounded log text and indicates whether it was truncated.
 type appLogsResponse struct {
 	Logs      string `json:"logs"`
@@ -516,8 +615,19 @@ func (router *Router) handleTelemetry(w http.ResponseWriter, r *http.Request) {
 	heartbeat := time.NewTicker(15 * time.Second)
 	defer heartbeat.Stop()
 	sendSnapshot := func() {
-		payload, _ := json.Marshal(router.telemetrySnapshot())
-		_, _ = w.Write([]byte("data: " + string(payload) + "\n\n"))
+		snapshot, err := router.telemetrySnapshot(r.Context())
+		if err != nil {
+			slog.Error("could not read Docker telemetry snapshot", "error", err)
+			return
+		}
+		payload, err := json.Marshal(snapshot)
+		if err != nil {
+			slog.Error("could not encode Docker telemetry snapshot", "error", err)
+			return
+		}
+		if _, err := w.Write([]byte("data: " + string(payload) + "\n\n")); err != nil {
+			return
+		}
 		flusher.Flush()
 	}
 	sendSnapshot()
@@ -534,54 +644,7 @@ func (router *Router) handleTelemetry(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// containerTelemetry is the JSON representation of one container sample.
-type containerTelemetry struct {
-	ID             string  `json:"id"`
-	Name           string  `json:"name"`
-	AppName        string  `json:"app_name"`
-	Status         string  `json:"status"`
-	CPUPercent     float64 `json:"cpu_percent"`
-	MemoryBytes    uint64  `json:"memory_bytes"`
-	NetworkRxBytes uint64  `json:"network_rx_bytes"`
-	NetworkTxBytes uint64  `json:"network_tx_bytes"`
-}
-
-// dockerContainer holds the subset of `docker ps` output used for telemetry.
-type dockerContainer struct {
-	ID     string `json:"ID"`
-	Names  string `json:"Names"`
-	State  string `json:"State"`
-	Labels string `json:"Labels"`
-}
-
-// telemetrySnapshot lists Homestead containers through the configured Docker proxy.
-func (router *Router) telemetrySnapshot() []containerTelemetry {
-	command := exec.Command("docker", "ps", "--filter", "label=com.docker.compose.project", "--format", "json")
-	command.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + os.Getenv("HOME"), "DOCKER_HOST=" + router.cfg.DockerHost}
-	output, err := command.Output()
-	if err != nil {
-		return []containerTelemetry{}
-	}
-	result := []containerTelemetry{}
-	decoder := json.NewDecoder(strings.NewReader(string(output)))
-	for decoder.More() {
-		var container dockerContainer
-		if err := decoder.Decode(&container); err != nil {
-			break
-		}
-		if !strings.Contains(container.Labels, "com.docker.compose.project=homestead-") {
-			continue
-		}
-		appName := ""
-		for _, label := range strings.Split(container.Labels, ",") {
-			if strings.HasPrefix(label, "com.docker.compose.project=") {
-				appName = strings.TrimPrefix(label, "com.docker.compose.project=homestead-")
-			}
-		}
-		result = append(result, containerTelemetry{
-			ID: container.ID, Name: container.Names, AppName: appName,
-			Status: container.State, CPUPercent: 0, MemoryBytes: 0,
-		})
-	}
-	return result
+// telemetrySnapshot streams the same origin-inclusive set exposed by the REST API.
+func (router *Router) telemetrySnapshot(ctx context.Context) ([]docker.Container, error) {
+	return router.docker.List(ctx)
 }

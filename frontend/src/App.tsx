@@ -1,22 +1,28 @@
 import { createSignal, For, onCleanup, onMount, Show, type Accessor, type JSX } from 'solid-js';
 
 import { ThemeProvider, useTheme } from '@/context/ThemeContext';
+import { ContainerInventory } from '@/components/ContainerInventory';
 import { StatusBadge } from '@/components/StatusBadge';
 import { AppDetailsModal } from '@/modals/AppDetailsModal';
 import {
   deleteApp,
   deployApp,
   getApps,
+  getContainers,
   getMarketplace,
   getSystem,
   HomesteadApiError,
+  importContainer,
   installMarketplaceApp,
   renameServer,
   startApp,
+  startContainer,
   stopApp,
+  stopContainer,
   updateDomain,
 } from '@/services/apiClient';
 import type { AppStack, AppStatus, MarketplaceApp, SystemState } from '@/types/appTypes';
+import type { ContainerOperation, ContainerTelemetry } from '@/types/containerTypes';
 import { validateAppName, validateDomain, validatePort, validateServerName } from '@/utils/formValidators';
 import styles from './App.module.css';
 
@@ -48,14 +54,18 @@ function HomesteadApp(): JSX.Element {
     docker_reachable: true,
   });
   const [apps, setApps] = createSignal<AppStack[]>([]);
+  const [containers, setContainers] = createSignal<ContainerTelemetry[]>([]);
   const [marketplace, setMarketplace] = createSignal<MarketplaceApp[]>([]);
   const [marketplaceLoaded, setMarketplaceLoaded] = createSignal(false);
   const [page, setPage] = createSignal<'dashboard' | 'marketplace'>('dashboard');
   const [selectedAppName, setSelectedAppName] = createSignal('');
   const [pendingMarketplaceInstalls, setPendingMarketplaceInstalls] = createSignal<Record<string, boolean>>({});
   const [pendingOperations, setPendingOperations] = createSignal<Record<string, PendingAppOperation>>({});
+  const [pendingContainerOperations, setPendingContainerOperations] =
+    createSignal<Record<string, ContainerOperation>>({});
   const [deployOpen, setDeployOpen] = createSignal(false);
   const [error, setError] = createSignal('');
+  const [containerError, setContainerError] = createSignal('');
   const [serverName, setServerName] = createSignal('');
   /** Resolves the selected app against the latest polled app state. */
   const selectedApp = (): AppStack | undefined => apps().find((app) => app.app_name === selectedAppName());
@@ -69,12 +79,36 @@ function HomesteadApp(): JSX.Element {
   const displayedAppStatus = (app: AppStack): AppStatus =>
     pendingOperations()[app.app_name]?.status ?? app.status;
 
+  let refreshInProgress = false;
+  let refreshRequested = false;
   /** Refreshes system and application data from the API. */
   const refresh = async (): Promise<void> => {
+    if (refreshInProgress) {
+      refreshRequested = true;
+      return;
+    }
+    refreshInProgress = true;
     try {
-      setSystem(await getSystem());
+      const updatedSystem = await getSystem();
+      setSystem(updatedSystem);
       const updatedApps = await getApps();
       setApps(updatedApps);
+      if (updatedSystem.docker_reachable) {
+        try {
+          setContainers(await getContainers());
+          setContainerError('');
+        } catch (containerRefreshError) {
+          setContainers([]);
+          setContainerError(
+            containerRefreshError instanceof Error
+              ? containerRefreshError.message
+              : 'Could not load Docker containers',
+          );
+        }
+      } else {
+        setContainers([]);
+        setContainerError('');
+      }
       if (selectedAppName() && !updatedApps.some((app) => app.app_name === selectedAppName())) {
         setSelectedAppName('');
       }
@@ -104,6 +138,12 @@ function HomesteadApp(): JSX.Element {
       });
     } catch (refreshError) {
       setError(refreshError instanceof Error ? refreshError.message : 'Could not connect');
+    } finally {
+      refreshInProgress = false;
+      if (refreshRequested) {
+        refreshRequested = false;
+        void refresh();
+      }
     }
   };
 
@@ -163,6 +203,29 @@ function HomesteadApp(): JSX.Element {
         return;
       }
       setError(operationError instanceof Error ? operationError.message : 'Operation failed');
+    }
+  };
+
+  /** Starts, stops, or imports a discovered Docker container. */
+  const handleContainerOperation = async (
+    containerID: string,
+    operation: ContainerOperation,
+  ): Promise<void> => {
+    setPendingContainerOperations((current) => ({ ...current, [containerID]: operation }));
+    try {
+      if (operation === 'starting') await startContainer(containerID);
+      else if (operation === 'stopping') await stopContainer(containerID);
+      else await importContainer(containerID);
+      setError('');
+      await refresh();
+    } catch (operationError) {
+      setError(operationError instanceof Error ? operationError.message : 'Container operation failed');
+    } finally {
+      setPendingContainerOperations((current) => {
+        const next = { ...current };
+        delete next[containerID];
+        return next;
+      });
     }
   };
 
@@ -259,6 +322,9 @@ function HomesteadApp(): JSX.Element {
       <Show when={error()}>
         <section class={styles.errorBanner}>{error()}</section>
       </Show>
+      <Show when={containerError()}>
+        <section class={styles.errorBanner} role="alert">{containerError()}</section>
+      </Show>
 
       <Show
         when={page() === 'dashboard'}
@@ -289,7 +355,7 @@ function HomesteadApp(): JSX.Element {
         </section>
       </Show>
       <section class={styles.grid}>
-        <For each={apps()}>
+        <For each={[...apps()].sort((left, right) => left.app_name.localeCompare(right.app_name))}>
           {(app) => {
             /** Opens this app's details when the card surface is clicked. */
             const handleCardClick = (): void => openAppDetails(app.app_name);
@@ -299,7 +365,7 @@ function HomesteadApp(): JSX.Element {
               openAppDetails(app.app_name);
             };
             return (
-              <article class={styles.card} aria-busy={isAppBusy(app)} onClick={handleCardClick}>
+              <article class={`${styles.card} ${styles.clickableCard}`} aria-busy={isAppBusy(app)} onClick={handleCardClick}>
                 <div class={styles.cardHeader}>
                   <button
                     type="button"
@@ -323,6 +389,15 @@ function HomesteadApp(): JSX.Element {
       <Show when={apps().length === 0}>
         <section class={styles.empty}>No applications deployed yet.</section>
       </Show>
+
+      <ContainerInventory
+        containers={containers}
+        pending={pendingContainerOperations}
+        dockerReachable={() => system().docker_reachable}
+        onStart={(containerID) => void handleContainerOperation(containerID, 'starting')}
+        onStop={(containerID) => void handleContainerOperation(containerID, 'stopping')}
+        onImport={(containerID) => void handleContainerOperation(containerID, 'importing')}
+      />
 
       <Show when={deployOpen()}>
         <DeployModal onClose={() => setDeployOpen(false)} onDeployed={() => void refresh()} onError={setError} />

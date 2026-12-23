@@ -1,0 +1,97 @@
+import { For, Show, type Accessor, type JSX } from 'solid-js';
+
+import appStyles from '@/App.module.css';
+import type { ContainerOperation, ContainerTelemetry } from '@/types/containerTypes';
+
+import styles from './ContainerInventory.module.css';
+
+/** Container discovery results and actions used by the dashboard inventory. */
+interface ContainerInventoryProps {
+  readonly containers: Accessor<ContainerTelemetry[]>;
+  readonly pending: Accessor<Record<string, ContainerOperation>>;
+  readonly dockerReachable: Accessor<boolean>;
+  readonly onStart: (containerID: string) => void;
+  readonly onStop: (containerID: string) => void;
+  readonly onImport: (containerID: string) => void;
+}
+
+/**
+ * Shows all Docker containers and exposes direct lifecycle and import actions.
+ * @param props - Container data, operation state, and action handlers.
+ * @returns The container inventory section, or nothing when there are no containers.
+ */
+export function ContainerInventory(props: ContainerInventoryProps): JSX.Element {
+  return (
+    <Show when={props.containers().length > 0}>
+      <section class={styles.section} aria-labelledby="container-inventory-title">
+        <header class={styles.header}>
+          <h2 id="container-inventory-title">Containers from Homestead and other Docker projects</h2>
+        </header>
+        <div class={appStyles.grid}>
+          <For each={[...props.containers()].sort((left, right) =>
+            left.name.localeCompare(right.name) || left.id.localeCompare(right.id),
+          )}>
+            {(container) => {
+              const operation = (): ContainerOperation | undefined => props.pending()[container.id];
+              const isBusy = (): boolean => operation() !== undefined;
+              const isActive = (): boolean => container.status === 'running' || container.status === 'paused';
+              const isProtectedInfrastructure = (): boolean =>
+                container.origin === 'homestead' && !container.app_name && container.project_name === 'homestead';
+              const stopIsProtected = (): boolean => isActive() && isProtectedInfrastructure();
+              const canStartOrStop = (): boolean =>
+                container.status !== 'restarting' && container.status !== 'removing';
+              const statusText = (): string => {
+                if (operation() === 'starting') return 'Starting...';
+                if (operation() === 'stopping') return 'Stopping...';
+                return isActive() ? 'Stop' : 'Start';
+              };
+              const handleLifecycle = (): void => {
+                if (isActive()) props.onStop(container.id);
+                else props.onStart(container.id);
+              };
+              return (
+                <article class={`${appStyles.card} ${styles.containerCard}`} aria-busy={isBusy()}>
+                  <div class={`${appStyles.cardHeader} ${styles.containerCardHeader}`}>
+                    <h3>{container.name}</h3>
+                    <span class={container.status === 'running' ? appStyles.statusRunning : appStyles.status}>
+                      {container.status}
+                    </span>
+                  </div>
+                  <p>
+                    Origin: <strong>{container.origin === 'foreign' ? 'Foreign' : 'Homestead managed'}</strong>
+                  </p>
+                  <Show when={container.project_name}>
+                    <p>Compose project: {container.project_name}</p>
+                  </Show>
+                  <div class={styles.actions}>
+                    <button
+                      type="button"
+                      class={appStyles.secondaryButton}
+                      aria-label={`${isActive() ? 'Stop' : 'Start'} ${container.name}`}
+                      title={stopIsProtected() ? 'Homestead infrastructure containers cannot be stopped' : undefined}
+                      disabled={isBusy() || !props.dockerReachable() || !canStartOrStop() || stopIsProtected()}
+                      onClick={handleLifecycle}
+                    >
+                      {statusText()}
+                    </button>
+                    <Show when={container.origin === 'foreign' && container.can_import}>
+                      <button
+                        type="button"
+                        class={appStyles.secondaryButton}
+                        aria-label={`${operation() === 'importing' ? 'Importing' : 'Import'} ${container.name}`}
+                        disabled={isBusy() || !props.dockerReachable()}
+                        onClick={() => props.onImport(container.id)}
+                      >
+                        {operation() === 'importing' ? 'Importing...' : 'Import'}
+                      </button>
+                    </Show>
+                  </div>
+                </article>
+              );
+            }}
+          </For>
+        </div>
+      </section>
+    </Show>
+  );
+}

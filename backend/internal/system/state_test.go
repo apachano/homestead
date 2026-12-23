@@ -19,6 +19,9 @@ func TestStateStorePersistsAndUpdates(t *testing.T) {
 	if err := store.PutApp("nginx", AppRecord{Domain: "portal", Port: 8080, Status: "running"}); err != nil {
 		t.Fatal(err)
 	}
+	if err := store.PutImportedProject("media-stack", ImportedProject{AppName: "media-stack-ab12cd34"}); err != nil {
+		t.Fatal(err)
+	}
 
 	reloaded, err := NewStateStore(path)
 	if err != nil {
@@ -30,6 +33,9 @@ func TestStateStorePersistsAndUpdates(t *testing.T) {
 	}
 	if app := state.Apps["nginx"]; app.Domain != "portal" || app.Port != 8080 {
 		t.Fatalf("unexpected app: %+v", app)
+	}
+	if imported := state.ImportedProjects["media-stack"]; imported.AppName != "media-stack-ab12cd34" {
+		t.Fatalf("unexpected imported project: %+v", imported)
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {

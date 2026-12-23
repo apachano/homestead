@@ -25,11 +25,17 @@ type AppRecord struct {
 	LastError string `json:"last_error"`
 }
 
+// ImportedProject records a Compose project adopted from an existing container.
+type ImportedProject struct {
+	AppName string `json:"app_name"`
+}
+
 // State is the persisted Homestead state.
 type State struct {
-	ServerName   string               `json:"server_name"`
-	IsConfigured bool                 `json:"is_configured"`
-	Apps         map[string]AppRecord `json:"apps"`
+	ServerName       string                     `json:"server_name"`
+	IsConfigured     bool                       `json:"is_configured"`
+	Apps             map[string]AppRecord       `json:"apps"`
+	ImportedProjects map[string]ImportedProject `json:"imported_projects"`
 }
 
 // StateStore provides synchronized, atomic state persistence.
@@ -44,7 +50,8 @@ func NewStateStore(path string) (*StateStore, error) {
 	store := &StateStore{
 		path: path,
 		state: State{
-			Apps: make(map[string]AppRecord),
+			Apps:             make(map[string]AppRecord),
+			ImportedProjects: make(map[string]ImportedProject),
 		},
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
@@ -66,6 +73,9 @@ func NewStateStore(path string) (*StateStore, error) {
 	if store.state.Apps == nil {
 		store.state.Apps = make(map[string]AppRecord)
 	}
+	if store.state.ImportedProjects == nil {
+		store.state.ImportedProjects = make(map[string]ImportedProject)
+	}
 	return store, nil
 }
 
@@ -74,12 +84,16 @@ func (store *StateStore) Snapshot() State {
 	store.mutex.RLock()
 	defer store.mutex.RUnlock()
 	result := State{
-		ServerName:   store.state.ServerName,
-		IsConfigured: store.state.IsConfigured,
-		Apps:         make(map[string]AppRecord, len(store.state.Apps)),
+		ServerName:       store.state.ServerName,
+		IsConfigured:     store.state.IsConfigured,
+		Apps:             make(map[string]AppRecord, len(store.state.Apps)),
+		ImportedProjects: make(map[string]ImportedProject, len(store.state.ImportedProjects)),
 	}
 	for name, app := range store.state.Apps {
 		result.Apps[name] = app
+	}
+	for projectName, project := range store.state.ImportedProjects {
+		result.ImportedProjects[projectName] = project
 	}
 	return result
 }
@@ -110,6 +124,24 @@ func (store *StateStore) DeleteApp(name string) error {
 	}
 	delete(store.state.Apps, name)
 	return store.saveLocked(store.state)
+}
+
+// PutImportedProject stores the Homestead ownership record for a Compose project.
+func (store *StateStore) PutImportedProject(projectName string, project ImportedProject) error {
+	store.mutex.Lock()
+	defer store.mutex.Unlock()
+	if store.state.ImportedProjects == nil {
+		store.state.ImportedProjects = make(map[string]ImportedProject)
+	}
+	if _, exists := store.state.ImportedProjects[projectName]; exists {
+		return ErrConflict
+	}
+	store.state.ImportedProjects[projectName] = project
+	if err := store.saveLocked(store.state); err != nil {
+		delete(store.state.ImportedProjects, projectName)
+		return err
+	}
+	return nil
 }
 
 // Save atomically replaces the state file.
