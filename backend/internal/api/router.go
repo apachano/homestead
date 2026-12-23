@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"homestead/internal/buildinfo"
 	"homestead/internal/compose"
 	"homestead/internal/config"
 	"homestead/internal/docker"
@@ -52,6 +53,9 @@ type Router struct {
 	mux       *http.ServeMux
 	static    http.Handler
 	lanAccess *LANAccess
+	updater   UpdaterClient
+	checker   UpdateChecker
+	updates   *updateBroker
 }
 
 // containerManager is the API-facing subset of Docker container operations.
@@ -76,15 +80,28 @@ func NewRouter(cfg config.Config, state *system.StateStore, manager *compose.Man
 		cfg: cfg, state: state, manager: manager,
 		docker: docker.NewManager(cfg, state), catalog: catalog,
 		mux: http.NewServeMux(), lanAccess: lanAccessChecker,
+		updates: newUpdateBroker(),
 	}
 	router.routes()
 	return router, nil
 }
 
+// ConfigureUpdates attaches the privileged updater client and background manifest checker.
+func (router *Router) ConfigureUpdates(client UpdaterClient, checker UpdateChecker) {
+	router.updater = client
+	router.checker = checker
+}
+
 // routes registers the API endpoints served by this router.
 func (router *Router) routes() {
+	router.mux.HandleFunc("GET /api/health", router.handleHealth)
 	router.mux.HandleFunc("GET /api/system", router.handleSystem)
 	router.mux.HandleFunc("POST /api/system/rename", router.handleRename)
+	router.mux.HandleFunc("GET /api/updates/status", router.handleUpdateStatus)
+	router.mux.HandleFunc("POST /api/updates/check", router.handleUpdateCheck)
+	router.mux.HandleFunc("POST /api/updates/apply", router.handleUpdateApply)
+	router.mux.HandleFunc("POST /api/updates/rollback", router.handleUpdateRollback)
+	router.mux.HandleFunc("GET /api/updates/events", router.handleUpdateEvents)
 	router.mux.HandleFunc("GET /api/apps", router.handleApps)
 	router.mux.HandleFunc("GET /api/containers", router.handleContainers)
 	router.mux.HandleFunc("POST /api/containers/{id}/start", router.handleStartContainer)
@@ -254,11 +271,16 @@ type systemResponse struct {
 	IsConfigured    bool     `json:"is_configured"`
 	Hostnames       []string `json:"hostnames"`
 	DockerReachable bool     `json:"docker_reachable"`
+	Version         string   `json:"version"`
+	Commit          string   `json:"commit"`
+	BuildTime       string   `json:"build_time"`
+	UpdateChannel   string   `json:"update_channel"`
 }
 
 // handleSystem returns persistent settings and current Docker reachability.
 func (router *Router) handleSystem(w http.ResponseWriter, r *http.Request) {
 	state := router.state.Snapshot()
+	info := buildinfo.Current()
 	hostnames := []string{}
 	if state.IsConfigured {
 		hostnames = append(hostnames, state.ServerName+".local", "settings."+state.ServerName+".local")
@@ -271,6 +293,8 @@ func (router *Router) handleSystem(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, systemResponse{
 		ServerName: state.ServerName, IsConfigured: state.IsConfigured,
 		Hostnames: hostnames, DockerReachable: dockerReachable(router.cfg.DockerHost),
+		Version: info.Version, Commit: info.Commit, BuildTime: info.BuildTime,
+		UpdateChannel: router.cfg.UpdateChannel,
 	})
 }
 

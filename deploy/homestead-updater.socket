@@ -1,0 +1,12 @@
+[Unit]
+Description=Homestead Manager Privileged Updater Socket
+
+[Socket]
+ListenStream=/run/homestead-updater/updater.sock
+SocketUser=root
+SocketGroup=homestead
+SocketMode=0660
+Accept=no
+
+[Install]
+WantedBy=sockets.target

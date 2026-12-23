@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -291,6 +292,22 @@ func (manager *Manager) IsBusy(name string) bool {
 	}
 	lock.Unlock()
 	return false
+}
+
+// ActiveOperations returns sorted app names whose lifecycle locks are currently held.
+func (manager *Manager) ActiveOperations() []string {
+	manager.lockMux.Lock()
+	defer manager.lockMux.Unlock()
+	active := make([]string, 0)
+	for name, lock := range manager.locks {
+		if !lock.TryLock() {
+			active = append(active, name)
+			continue
+		}
+		lock.Unlock()
+	}
+	sort.Strings(active)
+	return active
 }
 
 // run executes Docker Compose with only the environment required to reach Docker.

@@ -1,5 +1,6 @@
 import type { AppLogs, AppStack, MarketplaceApp, SystemState } from '@/types/appTypes';
 import { isContainerTelemetry, type ContainerTelemetry } from '@/types/containerTypes';
+import type { UpdateStatus } from '@/types/updateTypes';
 import { isRecord } from '@/utils/typeGuards';
 
 /** Structured error details returned by the API. */
@@ -217,4 +218,49 @@ export async function deleteApp(appName: string): Promise<void> {
  */
 export async function updateDomain(appName: string, domain: string, port: number): Promise<void> {
   await mutate('PATCH', `/api/apps/${encodeURIComponent(appName)}/mdns`, { domain, port });
+}
+
+/**
+ * Fetches current version, available release, and updater status.
+ * @returns The latest update status snapshot.
+ * @throws If the API request fails.
+ */
+export async function getUpdateStatus(): Promise<UpdateStatus> {
+  const response = await fetch('/api/updates/status');
+  if (!response.ok) throw new Error('Could not load update status');
+  return await response.json() as UpdateStatus;
+}
+
+/**
+ * Requests an immediate signed release manifest check.
+ * @returns Updated status snapshot after checking.
+ * @throws If the check request fails.
+ */
+export async function checkForUpdates(): Promise<UpdateStatus> {
+  const response = await fetch('/api/updates/check', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+  });
+  if (!response.ok) {
+    const payload = await response.json() as { error?: ApiError };
+    throw new HomesteadApiError(payload.error?.code ?? 'HTTP_ERROR', payload.error?.message ?? response.statusText);
+  }
+  return await response.json() as UpdateStatus;
+}
+
+/**
+ * Triggers a signed manager update to the specified version.
+ * @param version - Target semantic version matching the verified manifest.
+ * @returns A promise that resolves when the update is accepted.
+ */
+export async function applyUpdate(version: string): Promise<void> {
+  await mutate('POST', '/api/updates/apply', { version });
+}
+
+/**
+ * Triggers a rollback to the previously installed release.
+ * @returns A promise that resolves when the rollback is accepted.
+ */
+export async function rollbackUpdate(): Promise<void> {
+  await mutate('POST', '/api/updates/rollback');
 }

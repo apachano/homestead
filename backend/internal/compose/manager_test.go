@@ -87,3 +87,22 @@ func TestIsBusyReflectsPerAppLock(t *testing.T) {
 		t.Fatal("unlocked app should not be busy")
 	}
 }
+
+// TestActiveOperationsReturnsSortedLockedApps verifies busy locks are listed deterministically.
+func TestActiveOperationsReturnsSortedLockedApps(t *testing.T) {
+	manager := NewManager(config.Config{}, nil)
+	if got := manager.ActiveOperations(); len(got) != 0 {
+		t.Fatalf("expected no active operations, got %v", got)
+	}
+	lockZ := manager.lock("zeta")
+	lockA := manager.lock("alpha")
+	lockZ.Lock()
+	lockA.Lock()
+	defer lockZ.Unlock()
+	defer lockA.Unlock()
+
+	got := manager.ActiveOperations()
+	if len(got) != 2 || got[0] != "alpha" || got[1] != "zeta" {
+		t.Fatalf("ActiveOperations() = %v, want [alpha zeta]", got)
+	}
+}

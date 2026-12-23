@@ -8,19 +8,45 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"time"
 )
+
+const (
+	// DefaultUpdateManifestURL points to the public GitHub Releases manifest for stable updates.
+	DefaultUpdateManifestURL = "https://github.com/apachano/homestead/releases/latest/download/manager-release.json"
+	// DefaultBetaUpdateManifestURL points to the rolling GitHub prerelease manifest for beta updates.
+	DefaultBetaUpdateManifestURL = "https://github.com/apachano/homestead/releases/download/beta/manager-release-beta.json"
+	// DefaultUpdateCheckInterval is how often the manager polls for new releases.
+	DefaultUpdateCheckInterval = 6 * time.Hour
+	// DefaultUpdaterSocket is the socket-activated Unix path for homestead-updater.
+	DefaultUpdaterSocket = "/run/homestead-updater/updater.sock"
+)
+
+// DefaultManifestURLForChannel returns the default signed manifest URL for the given update channel.
+func DefaultManifestURLForChannel(channel string) string {
+	if channel == "beta" {
+		return DefaultBetaUpdateManifestURL
+	}
+	return DefaultUpdateManifestURL
+}
 
 // Config contains validated startup configuration.
 type Config struct {
-	DockerHost      string
-	DataDir         string
-	MarketplaceFile string
-	APIAddr         string
-	ProxyAddr       string
-	LogLevel        string
-	AdminInterfaces []string
-	AdminSubnets    []netip.Prefix
+	DockerHost          string
+	DataDir             string
+	MarketplaceFile     string
+	APIAddr             string
+	ProxyAddr           string
+	LogLevel            string
+	AdminInterfaces     []string
+	AdminSubnets        []netip.Prefix
+	UpdateEnabled       bool
+	UpdateChannel       string
+	UpdateManifestURL   string
+	UpdateCheckInterval time.Duration
+	UpdaterSocket       string
 }
 
 // Load reads environment configuration once at startup.
@@ -32,9 +58,15 @@ func Load() (Config, error) {
 			"HOMESTEAD_MARKETPLACE_FILE",
 			"/etc/homestead/marketplace.json",
 		),
-		APIAddr:   envOrDefault("HOMESTEAD_API_ADDR", "127.0.0.1:8080"),
-		ProxyAddr: envOrDefault("HOMESTEAD_PROXY_ADDR", ":80"),
-		LogLevel:  envOrDefault("HOMESTEAD_LOG_LEVEL", "info"),
+		APIAddr:           envOrDefault("HOMESTEAD_API_ADDR", "127.0.0.1:8080"),
+		ProxyAddr:         envOrDefault("HOMESTEAD_PROXY_ADDR", ":80"),
+		LogLevel:          envOrDefault("HOMESTEAD_LOG_LEVEL", "info"),
+		UpdateChannel:     envOrDefault("HOMESTEAD_UPDATE_CHANNEL", "stable"),
+		UpdateManifestURL: os.Getenv("HOMESTEAD_UPDATE_MANIFEST_URL"),
+		UpdaterSocket:     envOrDefault("HOMESTEAD_UPDATER_SOCKET", DefaultUpdaterSocket),
+	}
+	if err := loadUpdateConfig(&cfg); err != nil {
+		return Config{}, err
 	}
 	cfg.AdminInterfaces = parseAdminInterfaces(os.Getenv("HOMESTEAD_ADMIN_INTERFACE"))
 	adminSubnets, err := parseAdminSubnets(os.Getenv("HOMESTEAD_ADMIN_SUBNETS"))
@@ -138,4 +170,53 @@ func parseAdminSubnets(raw string) ([]netip.Prefix, error) {
 		return nil, nil
 	}
 	return prefixes, nil
+}
+
+// loadUpdateConfig parses and validates self-update settings.
+func loadUpdateConfig(cfg *Config) error {
+	enabled, err := parseBoolDefault(os.Getenv("HOMESTEAD_UPDATE_ENABLED"), true)
+	if err != nil {
+		return fmt.Errorf("invalid HOMESTEAD_UPDATE_ENABLED: %w", err)
+	}
+	cfg.UpdateEnabled = enabled
+	if cfg.UpdateChannel != "stable" && cfg.UpdateChannel != "beta" {
+		return fmt.Errorf("invalid HOMESTEAD_UPDATE_CHANNEL %q: must be stable or beta", cfg.UpdateChannel)
+	}
+	if strings.TrimSpace(cfg.UpdateManifestURL) == "" {
+		cfg.UpdateManifestURL = DefaultManifestURLForChannel(cfg.UpdateChannel)
+	}
+	interval, err := parseDurationDefault(os.Getenv("HOMESTEAD_UPDATE_CHECK_INTERVAL"), DefaultUpdateCheckInterval)
+	if err != nil {
+		return fmt.Errorf("invalid HOMESTEAD_UPDATE_CHECK_INTERVAL: %w", err)
+	}
+	if interval < time.Minute {
+		return fmt.Errorf("HOMESTEAD_UPDATE_CHECK_INTERVAL must be at least 1m")
+	}
+	cfg.UpdateCheckInterval = interval
+	if strings.TrimSpace(cfg.UpdateManifestURL) != "" {
+		parsed, err := url.Parse(cfg.UpdateManifestURL)
+		if err != nil || parsed.Scheme != "https" || parsed.Host == "" {
+			return fmt.Errorf("HOMESTEAD_UPDATE_MANIFEST_URL must be a valid https URL")
+		}
+	}
+	if strings.TrimSpace(cfg.UpdaterSocket) == "" {
+		return fmt.Errorf("HOMESTEAD_UPDATER_SOCKET cannot be empty")
+	}
+	return nil
+}
+
+// parseBoolDefault parses a boolean environment value or returns the default when empty.
+func parseBoolDefault(raw string, fallback bool) (bool, error) {
+	if strings.TrimSpace(raw) == "" {
+		return fallback, nil
+	}
+	return strconv.ParseBool(strings.TrimSpace(raw))
+}
+
+// parseDurationDefault parses a duration environment value or returns the default when empty.
+func parseDurationDefault(raw string, fallback time.Duration) (time.Duration, error) {
+	if strings.TrimSpace(raw) == "" {
+		return fallback, nil
+	}
+	return time.ParseDuration(strings.TrimSpace(raw))
 }

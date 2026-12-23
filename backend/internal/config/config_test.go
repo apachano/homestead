@@ -4,6 +4,7 @@ import (
 	"net/netip"
 	"reflect"
 	"testing"
+	"time"
 )
 
 // TestParseAdminInterfaces covers comma-separated interface allowlist parsing.
@@ -61,6 +62,72 @@ func TestParseAdminSubnets(t *testing.T) {
 			}
 			if !reflect.DeepEqual(got, test.want) {
 				t.Fatalf("parseAdminSubnets(%q) = %v, want %v", test.raw, got, test.want)
+			}
+		})
+	}
+}
+
+// TestLoadUpdateConfig verifies defaults and rejection of unsafe update settings.
+func TestLoadUpdateConfig(t *testing.T) {
+	tests := []struct {
+		name    string
+		env     map[string]string
+		wantErr bool
+		check   func(*testing.T, Config)
+	}{
+		{
+			name: "defaults",
+			check: func(t *testing.T, cfg Config) {
+				if !cfg.UpdateEnabled || cfg.UpdateChannel != "stable" || cfg.UpdateCheckInterval != 6*time.Hour || cfg.UpdateManifestURL != DefaultUpdateManifestURL {
+					t.Fatalf("unexpected defaults: %+v", cfg)
+				}
+			},
+		},
+		{
+			name: "beta channel and disabled",
+			env: map[string]string{
+				"HOMESTEAD_UPDATE_ENABLED":        "false",
+				"HOMESTEAD_UPDATE_CHANNEL":        "beta",
+				"HOMESTEAD_UPDATE_CHECK_INTERVAL": "15m",
+			},
+			check: func(t *testing.T, cfg Config) {
+				if cfg.UpdateEnabled || cfg.UpdateChannel != "beta" || cfg.UpdateCheckInterval != 15*time.Minute || cfg.UpdateManifestURL != DefaultBetaUpdateManifestURL {
+					t.Fatalf("unexpected config: %+v", cfg)
+				}
+			},
+		},
+		{
+			name:    "invalid channel",
+			env:     map[string]string{"HOMESTEAD_UPDATE_CHANNEL": "nightly"},
+			wantErr: true,
+		},
+		{
+			name:    "non-https manifest URL",
+			env:     map[string]string{"HOMESTEAD_UPDATE_MANIFEST_URL": "http://example.com/manifest.json"},
+			wantErr: true,
+		},
+		{
+			name:    "interval too short",
+			env:     map[string]string{"HOMESTEAD_UPDATE_CHECK_INTERVAL": "10s"},
+			wantErr: true,
+		},
+		{
+			name:    "invalid enabled bool",
+			env:     map[string]string{"HOMESTEAD_UPDATE_ENABLED": "maybe"},
+			wantErr: true,
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			for key, value := range test.env {
+				t.Setenv(key, value)
+			}
+			cfg, err := Load()
+			if (err != nil) != test.wantErr {
+				t.Fatalf("Load() error = %v, wantErr %t", err, test.wantErr)
+			}
+			if !test.wantErr && test.check != nil {
+				test.check(t, cfg)
 			}
 		})
 	}

@@ -3,7 +3,9 @@ import { createSignal, For, onCleanup, onMount, Show, type Accessor, type JSX } 
 import { ThemeProvider, useTheme } from '@/context/ThemeContext';
 import { ContainerInventory } from '@/components/ContainerInventory';
 import { StatusBadge } from '@/components/StatusBadge';
+import { UpdateBanner } from '@/components/UpdateBanner';
 import { AppDetailsModal } from '@/modals/AppDetailsModal';
+import { UpdateModal } from '@/modals/UpdateModal';
 import {
   deleteApp,
   deployApp,
@@ -11,6 +13,7 @@ import {
   getContainers,
   getMarketplace,
   getSystem,
+  getUpdateStatus,
   HomesteadApiError,
   importContainer,
   installMarketplaceApp,
@@ -23,8 +26,20 @@ import {
 } from '@/services/apiClient';
 import type { AppStack, AppStatus, MarketplaceApp, SystemState } from '@/types/appTypes';
 import type { ContainerOperation, ContainerTelemetry } from '@/types/containerTypes';
+import type { UpdateStatus } from '@/types/updateTypes';
 import { validateAppName, validateDomain, validatePort, validateServerName } from '@/utils/formValidators';
 import styles from './App.module.css';
+
+const DISMISSED_UPDATE_KEY = 'homestead.dismissedUpdateVersion';
+
+/** Reads the last dismissed update version from localStorage safely. */
+function readDismissedUpdateVersion(): string {
+  try {
+    return window.localStorage.getItem(DISMISSED_UPDATE_KEY) ?? '';
+  } catch {
+    return '';
+  }
+}
 
 /** Locally displayed lifecycle state while the API operation settles. */
 interface PendingAppOperation {
@@ -64,6 +79,9 @@ function HomesteadApp(): JSX.Element {
   const [pendingContainerOperations, setPendingContainerOperations] =
     createSignal<Record<string, ContainerOperation>>({});
   const [deployOpen, setDeployOpen] = createSignal(false);
+  const [updateModalOpen, setUpdateModalOpen] = createSignal(false);
+  const [updateStatus, setUpdateStatus] = createSignal<UpdateStatus | undefined>(undefined);
+  const [dismissedUpdateVersion, setDismissedUpdateVersion] = createSignal(readDismissedUpdateVersion());
   const [error, setError] = createSignal('');
   const [containerError, setContainerError] = createSignal('');
   const [serverName, setServerName] = createSignal('');
@@ -147,8 +165,26 @@ function HomesteadApp(): JSX.Element {
     }
   };
 
+  const refreshUpdates = async (): Promise<void> => {
+    try {
+      setUpdateStatus(await getUpdateStatus());
+    } catch {
+      // Keep the dashboard usable even when update status is temporarily unavailable.
+    }
+  };
+
+  const handleDismissUpdate = (version: string): void => {
+    setDismissedUpdateVersion(version);
+    try {
+      window.localStorage.setItem(DISMISSED_UPDATE_KEY, version);
+    } catch {
+      // Ignore storage errors in restricted browsing modes.
+    }
+  };
+
   onMount(() => {
     void refresh();
+    void refreshUpdates();
     void getMarketplace()
       .then((catalog) => {
         setMarketplace(catalog);
@@ -159,7 +195,11 @@ function HomesteadApp(): JSX.Element {
         setError(marketplaceError instanceof Error ? marketplaceError.message : 'Could not load marketplace');
       });
     const interval = window.setInterval(() => void refresh(), 2000);
-    onCleanup(() => window.clearInterval(interval));
+    const updateInterval = window.setInterval(() => void refreshUpdates(), 30000);
+    onCleanup(() => {
+      window.clearInterval(interval);
+      window.clearInterval(updateInterval);
+    });
   });
 
   /** Validates and submits the initial server name. */
@@ -310,6 +350,11 @@ function HomesteadApp(): JSX.Element {
           </button>
         </nav>
         <div class={styles.headerActions}>
+          <button type="button" class={styles.secondaryButton} onClick={() => setUpdateModalOpen(true)}>
+            {updateStatus()?.available_update
+              ? `Update v${updateStatus()?.available_update?.version}`
+              : 'Updates'}
+          </button>
           <button type="button" class={styles.secondaryButton} onClick={() => setMode(mode() === 'dark' ? 'light' : 'dark')}>
             {mode() === 'dark' ? 'Light' : 'Dark'} theme
           </button>
@@ -318,6 +363,13 @@ function HomesteadApp(): JSX.Element {
           </Show>
         </div>
       </header>
+
+      <UpdateBanner
+        status={updateStatus}
+        dismissedVersion={dismissedUpdateVersion}
+        onOpenModal={() => setUpdateModalOpen(true)}
+        onDismiss={handleDismissUpdate}
+      />
 
       <Show when={error()}>
         <section class={styles.errorBanner}>{error()}</section>
@@ -402,6 +454,17 @@ function HomesteadApp(): JSX.Element {
       <Show when={deployOpen()}>
         <DeployModal onClose={() => setDeployOpen(false)} onDeployed={() => void refresh()} onError={setError} />
       </Show>
+      </Show>
+      <Show when={updateModalOpen()}>
+        <UpdateModal
+          status={updateStatus}
+          onStatusChange={setUpdateStatus}
+          onUpdated={() => {
+            void refresh();
+            void refreshUpdates();
+          }}
+          onClose={() => setUpdateModalOpen(false)}
+        />
       </Show>
       <Show when={selectedApp()}>
         {(app) => (

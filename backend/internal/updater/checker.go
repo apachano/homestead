@@ -1,0 +1,222 @@
+package updater
+
+import (
+	"context"
+	"crypto/ed25519"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"runtime"
+	"sync"
+	"time"
+)
+
+// HTTPFetcher downloads bytes from an HTTPS URL with a size limit.
+type HTTPFetcher interface {
+	Fetch(ctx context.Context, rawURL string, maxBytes int64) ([]byte, error)
+}
+
+// DefaultFetcher fetches release metadata over HTTPS while validating redirect hosts.
+type DefaultFetcher struct {
+	Client *http.Client
+}
+
+// NewDefaultFetcher returns an HTTPS client enforcing the release host allowlist.
+func NewDefaultFetcher() *DefaultFetcher {
+	return &DefaultFetcher{
+		Client: &http.Client{
+			Timeout: 30 * time.Second,
+			CheckRedirect: func(req *http.Request, via []*http.Request) error {
+				if len(via) >= 5 {
+					return fmt.Errorf("too many redirects")
+				}
+				return ValidateDownloadURL(req.URL.String())
+			},
+		},
+	}
+}
+
+// Fetch downloads up to maxBytes from an allowlisted HTTPS URL.
+func (fetcher *DefaultFetcher) Fetch(ctx context.Context, rawURL string, maxBytes int64) ([]byte, error) {
+	if err := ValidateDownloadURL(rawURL); err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := fetcher.Client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("unexpected HTTP status %d fetching %s", resp.StatusCode, rawURL)
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > maxBytes {
+		return nil, fmt.Errorf("response from %s exceeds %d bytes", rawURL, maxBytes)
+	}
+	return data, nil
+}
+
+// CheckerOptions configures the periodic release manifest checker.
+type CheckerOptions struct {
+	CurrentVersion string
+	Channel        string
+	ManifestURL    string
+	Interval       time.Duration
+	TrustedKeys    []ed25519.PublicKey
+	Fetcher        HTTPFetcher
+	Platform       string
+	Now            func() time.Time
+}
+
+// Checker periodically fetches and caches verified update metadata.
+type Checker struct {
+	opts   CheckerOptions
+	mutex  sync.RWMutex
+	cached cachedCheck
+}
+
+type cachedCheck struct {
+	available     *AvailableUpdate
+	lastCheckedAt *time.Time
+	checkError    string
+}
+
+// NewChecker constructs a release checker with safe defaults.
+func NewChecker(opts CheckerOptions) *Checker {
+	if opts.Fetcher == nil {
+		opts.Fetcher = NewDefaultFetcher()
+	}
+	if opts.Platform == "" {
+		opts.Platform = runtime.GOOS + "/" + runtime.GOARCH
+	}
+	if opts.Now == nil {
+		opts.Now = func() time.Time { return time.Now().UTC() }
+	}
+	return &Checker{opts: opts}
+}
+
+// Run polls immediately and then on the configured interval until ctx is canceled.
+func (checker *Checker) Run(ctx context.Context) {
+	if checker.opts.ManifestURL == "" || checker.opts.Interval <= 0 {
+		return
+	}
+	if _, err := checker.CheckNow(ctx); err != nil {
+		slog.Warn("initial update check failed", "error", err)
+	}
+	ticker := time.NewTicker(checker.opts.Interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if _, err := checker.CheckNow(ctx); err != nil {
+				slog.Warn("scheduled update check failed", "error", err)
+			}
+		}
+	}
+}
+
+// CheckNow fetches, verifies, and caches whether a newer compatible release exists.
+func (checker *Checker) CheckNow(ctx context.Context) (*AvailableUpdate, error) {
+	now := checker.opts.Now()
+	keys := checker.opts.TrustedKeys
+	if len(keys) == 0 {
+		loaded, err := TrustedPublicKeys()
+		if err != nil {
+			checker.storeResult(nil, now, err.Error())
+			return nil, err
+		}
+		keys = loaded
+	}
+	rawManifest, err := checker.opts.Fetcher.Fetch(ctx, checker.opts.ManifestURL, MaxManifestBytes)
+	if err != nil {
+		checker.storeResult(nil, now, err.Error())
+		return nil, err
+	}
+	rawSig, err := checker.opts.Fetcher.Fetch(ctx, checker.opts.ManifestURL+".sig", 4096)
+	if err != nil {
+		checker.storeResult(nil, now, err.Error())
+		return nil, err
+	}
+	manifest, err := ParseAndVerifyManifest(VerifyOptions{
+		RawManifest: rawManifest,
+		Signature:   string(rawSig),
+		TrustedKeys: keys,
+		Channel:     checker.opts.Channel,
+		Now:         now,
+	})
+	if err != nil {
+		checker.storeResult(nil, now, err.Error())
+		return nil, err
+	}
+	available, err := selectAvailableUpdate(manifest, checker.opts.CurrentVersion, checker.opts.Platform)
+	if err != nil {
+		checker.storeResult(nil, now, err.Error())
+		return nil, err
+	}
+	checker.storeResult(available, now, "")
+	return available, nil
+}
+
+// CachedStatus returns the latest cached update check results.
+func (checker *Checker) CachedStatus() (*AvailableUpdate, *time.Time, string) {
+	checker.mutex.RLock()
+	defer checker.mutex.RUnlock()
+	var updateCopy *AvailableUpdate
+	if checker.cached.available != nil {
+		copied := *checker.cached.available
+		updateCopy = &copied
+	}
+	var timeCopy *time.Time
+	if checker.cached.lastCheckedAt != nil {
+		copied := *checker.cached.lastCheckedAt
+		timeCopy = &copied
+	}
+	return updateCopy, timeCopy, checker.cached.checkError
+}
+
+// storeResult updates the cached check state safely under lock.
+func (checker *Checker) storeResult(available *AvailableUpdate, checkedAt time.Time, errMsg string) {
+	checker.mutex.Lock()
+	defer checker.mutex.Unlock()
+	checker.cached = cachedCheck{
+		available:     available,
+		lastCheckedAt: &checkedAt,
+		checkError:    errMsg,
+	}
+}
+
+// selectAvailableUpdate compares manifest version against the running version.
+func selectAvailableUpdate(manifest Manifest, currentVersion string, platform string) (*AvailableUpdate, error) {
+	artifact, ok := manifest.Artifacts[platform]
+	if !ok {
+		return nil, fmt.Errorf("manifest has no artifact for %s", platform)
+	}
+	isNewer := currentVersion == "" || currentVersion == "dev"
+	if !isNewer {
+		cmp, err := CompareVersions(manifest.Version, currentVersion)
+		if err != nil {
+			return nil, fmt.Errorf("compare versions: %w", err)
+		}
+		isNewer = cmp > 0
+	}
+	if !isNewer {
+		return nil, nil
+	}
+	return &AvailableUpdate{
+		Version:      manifest.Version,
+		ReleaseNotes: manifest.ReleaseNotes,
+		ReleasedAt:   manifest.ReleasedAt,
+		DownloadSize: artifact.Size,
+		Channel:      manifest.Channel,
+	}, nil
+}
