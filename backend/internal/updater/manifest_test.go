@@ -195,3 +195,19 @@ func TestTrustedPublicKeysDecodesEmbeddedKey(t *testing.T) {
 		t.Fatalf("unexpected trusted keys: count=%d", len(keys))
 	}
 }
+
+func TestValidateDownloadURL(t *testing.T) {
+	allowed := []string{
+		"https://github.com/apachano/homestead/releases/download/beta/manager-release-beta.json",
+		"https://release-assets.githubusercontent.com/github-production-release-asset/123/asset",
+		"https://objects.githubusercontent.com/github-production-release-asset/123/asset",
+	}
+	for _, rawURL := range allowed {
+		if err := ValidateDownloadURL(rawURL); err != nil {
+			t.Fatalf("expected %s to be allowed, got %v", rawURL, err)
+		}
+	}
+	if err := ValidateDownloadURL("https://evil.example/asset"); !errors.Is(err, ErrDisallowedHost) {
+		t.Fatalf("expected ErrDisallowedHost, got %v", err)
+	}
+}
