@@ -40,7 +40,8 @@ func main() {
 	}
 
 	manager := compose.NewManager(cfg, stateStore)
-	router, err := api.NewRouter(cfg, stateStore, manager)
+	lanAccess := api.NewLANAccess(cfg, nil)
+	router, err := api.NewRouter(cfg, stateStore, manager, lanAccess)
 	if err != nil {
 		slog.Error("could not load marketplace catalog", "error", err)
 		os.Exit(1)
@@ -60,7 +61,11 @@ func main() {
 		}
 	}()
 
-	proxy := api.NewProxy(cfg.ProxyAddr, stateStore)
+	proxy, err := api.NewProxy(cfg.ProxyAddr, stateStore, lanAccess)
+	if err != nil {
+		slog.Error("could not configure proxy", "error", err)
+		os.Exit(1)
+	}
 	go func() {
 		slog.Info("Homestead proxy listening", "address", cfg.ProxyAddr)
 		if err := proxy.ListenAndServe(); err != nil && err != http.ErrServerClosed {

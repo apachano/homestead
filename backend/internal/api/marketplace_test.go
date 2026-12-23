@@ -45,6 +45,8 @@ func newMarketplaceTestRouter(t *testing.T) (*Router, *system.StateStore) {
 		DataDir:         dataDir,
 		MarketplaceFile: catalogPath,
 		DockerHost:      "tcp://127.0.0.1:2375",
+		APIAddr:         "127.0.0.1:8080",
+		ProxyAddr:       ":80",
 	}
 	manager := compose.NewManager(cfg, state)
 	router, err := NewRouter(cfg, state, manager)

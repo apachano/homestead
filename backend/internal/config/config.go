@@ -4,6 +4,7 @@ package config
 import (
 	"fmt"
 	"net"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -18,6 +19,8 @@ type Config struct {
 	APIAddr         string
 	ProxyAddr       string
 	LogLevel        string
+	AdminInterfaces []string
+	AdminSubnets    []netip.Prefix
 }
 
 // Load reads environment configuration once at startup.
@@ -33,6 +36,12 @@ func Load() (Config, error) {
 		ProxyAddr: envOrDefault("HOMESTEAD_PROXY_ADDR", ":80"),
 		LogLevel:  envOrDefault("HOMESTEAD_LOG_LEVEL", "info"),
 	}
+	cfg.AdminInterfaces = parseAdminInterfaces(os.Getenv("HOMESTEAD_ADMIN_INTERFACE"))
+	adminSubnets, err := parseAdminSubnets(os.Getenv("HOMESTEAD_ADMIN_SUBNETS"))
+	if err != nil {
+		return Config{}, err
+	}
+	cfg.AdminSubnets = adminSubnets
 	if err := validateDockerHost(cfg.DockerHost); err != nil {
 		return Config{}, err
 	}
@@ -94,4 +103,39 @@ func envOrDefault(name string, fallback string) string {
 		return value
 	}
 	return fallback
+}
+
+// parseAdminInterfaces parses the comma-separated interface allowlist.
+func parseAdminInterfaces(raw string) []string {
+	var interfaces []string
+	for _, name := range strings.Split(raw, ",") {
+		name = strings.TrimSpace(name)
+		if name != "" {
+			interfaces = append(interfaces, name)
+		}
+	}
+	return interfaces
+}
+
+// parseAdminSubnets parses and validates the comma-separated subnet allowlist.
+func parseAdminSubnets(raw string) ([]netip.Prefix, error) {
+	if strings.TrimSpace(raw) == "" {
+		return nil, nil
+	}
+	var prefixes []netip.Prefix
+	for _, value := range strings.Split(raw, ",") {
+		value = strings.TrimSpace(value)
+		if value == "" {
+			continue
+		}
+		prefix, err := netip.ParsePrefix(value)
+		if err != nil {
+			return nil, fmt.Errorf("invalid HOMESTEAD_ADMIN_SUBNETS prefix %q: %w", value, err)
+		}
+		prefixes = append(prefixes, prefix.Masked())
+	}
+	if len(prefixes) == 0 {
+		return nil, nil
+	}
+	return prefixes, nil
 }

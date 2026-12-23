@@ -2,7 +2,7 @@ package api
 
 import (
 	"context"
-	"net"
+	"fmt"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
@@ -14,19 +14,32 @@ import (
 
 // Proxy routes .local domains to loopback application ports.
 type Proxy struct {
-	server *http.Server
-	state  *system.StateStore
+	server     *http.Server
+	state      *system.StateStore
+	lanAccess  *LANAccess
+	adminProxy *httputil.ReverseProxy
 }
 
 // NewProxy creates the reverse proxy server.
-func NewProxy(address string, state *system.StateStore) *Proxy {
-	proxy := &Proxy{state: state}
+func NewProxy(address string, state *system.StateStore, access *LANAccess) (*Proxy, error) {
+	if access == nil {
+		return nil, fmt.Errorf("LAN access checker cannot be nil")
+	}
+	target, err := url.Parse("http://127.0.0.1:8080")
+	if err != nil {
+		return nil, fmt.Errorf("parse admin proxy target: %w", err)
+	}
+	proxy := &Proxy{
+		state:      state,
+		lanAccess:  access,
+		adminProxy: httputil.NewSingleHostReverseProxy(target),
+	}
 	proxy.server = &http.Server{
 		Addr:              address,
 		Handler:           http.HandlerFunc(proxy.serve),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
-	return proxy
+	return proxy, nil
 }
 
 // ListenAndServe starts the proxy listener.
@@ -43,20 +56,24 @@ func (proxy *Proxy) Shutdown(ctx context.Context) error {
 func (proxy *Proxy) serve(w http.ResponseWriter, r *http.Request) {
 	host := requestHostname(r.Host)
 	state := proxy.state.Snapshot()
-	hostIP := net.ParseIP(host)
+	hostIP, hostIsIP := parseRequestIP(host)
 	adminHost := host == "settings."+state.ServerName+".local" || (host == "appliance.local" && !state.IsConfigured)
-	if adminHost || (hostIP != nil && hostIP.IsPrivate()) {
-		allowed, err := isLANAdminRequest(host, r.RemoteAddr)
+	if adminHost || hostIsIP {
+		networks, err := proxy.lanAccess.networks()
 		if err != nil {
-			writeServiceError(w, http.StatusInternalServerError, "could not verify LAN access")
+			writeInternalError(w, err)
 			return
 		}
+		if hostIsIP && !isLocalLANIP(hostIP, networks) {
+			writeServiceError(w, http.StatusNotFound, "unknown host")
+			return
+		}
+		allowed := allowLANAdminRequest(host, r.RemoteAddr, adminHost, networks)
 		if !allowed {
 			writeServiceError(w, http.StatusForbidden, "admin access is restricted to the server's private LAN")
 			return
 		}
-		target, _ := url.Parse("http://127.0.0.1:8080")
-		httputil.NewSingleHostReverseProxy(target).ServeHTTP(w, r)
+		proxy.adminProxy.ServeHTTP(w, r)
 		return
 	}
 	if state.IsConfigured && host == state.ServerName+".local" {
