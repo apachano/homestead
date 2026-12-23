@@ -19,7 +19,7 @@ type Config struct {
 	APIAddr         string
 	ProxyAddr       string
 	LogLevel        string
-	AdminInterface  []string
+	AdminInterfaces []string
 	AdminSubnets    []netip.Prefix
 }
 
@@ -36,7 +36,7 @@ func Load() (Config, error) {
 		ProxyAddr: envOrDefault("HOMESTEAD_PROXY_ADDR", ":80"),
 		LogLevel:  envOrDefault("HOMESTEAD_LOG_LEVEL", "info"),
 	}
-	cfg.AdminInterface = parseAdminInterfaces(os.Getenv("HOMESTEAD_ADMIN_INTERFACE"))
+	cfg.AdminInterfaces = parseAdminInterfaces(os.Getenv("HOMESTEAD_ADMIN_INTERFACE"))
 	adminSubnets, err := parseAdminSubnets(os.Getenv("HOMESTEAD_ADMIN_SUBNETS"))
 	if err != nil {
 		return Config{}, err

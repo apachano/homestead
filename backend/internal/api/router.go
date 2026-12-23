@@ -48,11 +48,11 @@ type Router struct {
 	catalog   marketplace.Catalog
 	mux       *http.ServeMux
 	static    http.Handler
-	lanAccess *lanAccess
+	lanAccess *LANAccess
 }
 
 // NewRouter creates the API router.
-func NewRouter(cfg config.Config, state *system.StateStore, manager *compose.Manager, access ...*lanAccess) (*Router, error) {
+func NewRouter(cfg config.Config, state *system.StateStore, manager *compose.Manager, access ...*LANAccess) (*Router, error) {
 	catalog, err := marketplace.Load(cfg.MarketplaceFile, cfg.DataDir)
 	if err != nil {
 		return nil, err
@@ -121,7 +121,7 @@ func (router *Router) checkRequest(w http.ResponseWriter, r *http.Request) bool 
 		allowedHost = allowedHost || host == "appliance.local"
 	}
 	if !allowedHost {
-		if ip, ok := parseRequestIP(host); ok && ip.IsPrivate() {
+		if ip, ok := parseRequestIP(host); ok {
 			networks, err := router.lanAccess.networks()
 			if err != nil {
 				writeInternalError(w, err)
@@ -177,7 +177,8 @@ func (router *Router) isAllowedRequestPort(r *http.Request) bool {
 	}
 	apiPort := listenerPort(router.cfg.APIAddr)
 	proxyPort := listenerPort(router.cfg.ProxyAddr)
-	return port == apiPort || port == proxyPort
+	return port != "" &&
+		((apiPort != "" && port == apiPort) || (proxyPort != "" && port == proxyPort))
 }
 
 // listenerPort extracts the port component from a listener address.
@@ -192,7 +193,8 @@ func listenerPort(address string) string {
 // isAllowedOrigin compares origin scheme and effective port with the request host.
 func (router *Router) isAllowedOrigin(origin string, r *http.Request) bool {
 	parsed, err := url.Parse(origin)
-	if err != nil || parsed.Host == "" {
+	if err != nil || parsed.Host == "" ||
+		parsed.User != nil || parsed.Path != "" || parsed.RawQuery != "" || parsed.Fragment != "" {
 		return false
 	}
 	scheme := "http"

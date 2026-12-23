@@ -17,8 +17,8 @@ type lanNetwork struct {
 	network netip.Prefix
 }
 
-// lanAccess caches LAN interface discovery for a short TTL.
-type lanAccess struct {
+// LANAccess caches LAN interface discovery for a short TTL.
+type LANAccess struct {
 	mutex     sync.RWMutex
 	snapshot  []lanNetwork
 	expiresAt time.Time
@@ -27,20 +27,20 @@ type lanAccess struct {
 }
 
 // NewLANAccess creates a shared LAN access checker with a five-second cache.
-func NewLANAccess(cfg config.Config, lookup func() ([]lanNetwork, error)) *lanAccess {
+func NewLANAccess(cfg config.Config, lookup func() ([]lanNetwork, error)) *LANAccess {
 	if lookup == nil {
 		lookup = func() ([]lanNetwork, error) {
 			return discoverLANNetworks(cfg)
 		}
 	}
-	return &lanAccess{
+	return &LANAccess{
 		ttl:    5 * time.Second,
 		lookup: lookup,
 	}
 }
 
 // networks returns a cached LAN network snapshot or refreshes the cache.
-func (access *lanAccess) networks() ([]lanNetwork, error) {
+func (access *LANAccess) networks() ([]lanNetwork, error) {
 	now := time.Now()
 	access.mutex.RLock()
 	if now.Before(access.expiresAt) {
@@ -65,30 +65,35 @@ func (access *lanAccess) networks() ([]lanNetwork, error) {
 }
 
 // isLANAdminRequest determines whether a host is explicitly allowed for administration.
-func (access *lanAccess) isLANAdminRequest(host string, remoteAddr string, adminHost bool) (bool, error) {
-	remoteIP := requestIP(remoteAddr)
-	hostIP, hostIsIP := parseRequestIP(host)
-	if hostIsIP && !hostIP.IsValid() {
-		return false, nil
-	}
-
+func (access *LANAccess) isLANAdminRequest(host string, remoteAddr string, adminHost bool) (bool, error) {
 	networks, err := access.networks()
 	if err != nil {
 		return false, err
 	}
+	return allowLANAdminRequest(host, remoteAddr, adminHost, networks), nil
+}
+
+// allowLANAdminRequest checks an admin request against a discovered network snapshot.
+func allowLANAdminRequest(host string, remoteAddr string, adminHost bool, networks []lanNetwork) bool {
+	remoteIP := requestIP(remoteAddr)
+	hostIP, hostIsIP := parseRequestIP(host)
+	if hostIsIP && !hostIP.IsValid() {
+		return false
+	}
+
 	if adminHost {
 		if hostIsIP {
-			return isLANPeer(hostIP, remoteIP, networks), nil
+			return isLANPeer(hostIP, remoteIP, networks)
 		}
 		if remoteIP.IsValid() && remoteIP.IsLoopback() {
-			return true, nil
+			return true
 		}
-		return isLANPeer(netip.Addr{}, remoteIP, networks), nil
+		return isLANPeer(netip.Addr{}, remoteIP, networks)
 	}
 	if hostIsIP {
-		return isLANPeer(hostIP, remoteIP, networks), nil
+		return isLANPeer(hostIP, remoteIP, networks)
 	}
-	return false, nil
+	return false
 }
 
 // requestHostname returns a normalized request hostname without accepting malformed brackets.
@@ -143,11 +148,6 @@ func parseRequestIP(host string) (netip.Addr, bool) {
 	return addr.WithZone("").Unmap(), true
 }
 
-// localLANNetworks discovers LAN networks using the zero-config policy.
-func localLANNetworks() ([]lanNetwork, error) {
-	return discoverLANNetworks(config.Config{})
-}
-
 // discoverLANNetworks discovers addresses permitted by startup configuration.
 func discoverLANNetworks(cfg config.Config) ([]lanNetwork, error) {
 	interfaces, err := net.Interfaces()
@@ -160,10 +160,10 @@ func discoverLANNetworks(cfg config.Config) ([]lanNetwork, error) {
 		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
 			continue
 		}
-		if len(cfg.AdminInterface) > 0 && !interfaceAllowed(iface.Name, cfg.AdminInterface) {
+		if len(cfg.AdminInterfaces) > 0 && !interfaceAllowed(iface.Name, cfg.AdminInterfaces) {
 			continue
 		}
-		if len(cfg.AdminInterface) == 0 && len(cfg.AdminSubnets) == 0 && isContainerInterface(iface.Name) {
+		if len(cfg.AdminInterfaces) == 0 && len(cfg.AdminSubnets) == 0 && isContainerInterface(iface.Name) {
 			continue
 		}
 
@@ -177,34 +177,37 @@ func discoverLANNetworks(cfg config.Config) ([]lanNetwork, error) {
 				continue
 			}
 			addr := prefix.Addr().WithZone("").Unmap()
-			prefix = prefix.Masked()
-			if len(cfg.AdminSubnets) > 0 {
-				if !prefixAllowed(addr, cfg.AdminSubnets) {
-					continue
-				}
-			} else if !addr.Is4() || !addr.IsPrivate() {
-				continue
-			}
-			networks = append(networks, lanNetwork{ip: addr, network: prefix})
+			networks = append(networks, allowedNetworksForAddress(addr, prefix, cfg)...)
 		}
 	}
 	return networks, nil
+}
+
+// allowedNetworksForAddress returns the configured networks that permit an interface address.
+func allowedNetworksForAddress(addr netip.Addr, ifacePrefix netip.Prefix, cfg config.Config) []lanNetwork {
+	addr = addr.WithZone("").Unmap()
+	if !addr.IsValid() || addr.IsUnspecified() {
+		return nil
+	}
+	if len(cfg.AdminSubnets) > 0 {
+		var networks []lanNetwork
+		for _, allowed := range cfg.AdminSubnets {
+			if allowed.Contains(addr) {
+				networks = append(networks, lanNetwork{ip: addr, network: allowed.Masked()})
+			}
+		}
+		return networks
+	}
+	if !addr.Is4() || !addr.IsPrivate() {
+		return nil
+	}
+	return []lanNetwork{{ip: addr, network: ifacePrefix.Masked()}}
 }
 
 // interfaceAllowed reports whether an interface name is in the allowlist.
 func interfaceAllowed(name string, allowlist []string) bool {
 	for _, allowed := range allowlist {
 		if name == allowed {
-			return true
-		}
-	}
-	return false
-}
-
-// prefixAllowed reports whether an address belongs to an allowed prefix.
-func prefixAllowed(addr netip.Addr, prefixes []netip.Prefix) bool {
-	for _, prefix := range prefixes {
-		if prefix.Contains(addr) {
 			return true
 		}
 	}
@@ -243,12 +246,6 @@ func isLocalLANIP(ip netip.Addr, networks []lanNetwork) bool {
 	if !ip.IsValid() || ip.IsUnspecified() {
 		return false
 	}
-	if ip.Is4() && !ip.IsPrivate() {
-		return false
-	}
-	if ip.Is6() && !ip.IsPrivate() {
-		return false
-	}
 	for _, network := range networks {
 		if network.ip == ip {
 			return true
@@ -264,17 +261,11 @@ func isLANPeer(hostIP, remoteIP netip.Addr, networks []lanNetwork) bool {
 	if !remoteIP.IsValid() || remoteIP.IsUnspecified() {
 		return false
 	}
-	if hostIP.IsValid() && !isLocalLANIP(hostIP, networks) {
+	if hostIP.IsUnspecified() || (hostIP.IsValid() && !isLocalLANIP(hostIP, networks)) {
 		return false
 	}
 	if remoteIP.IsLoopback() {
 		return true
-	}
-	if remoteIP.Is4() && !remoteIP.IsPrivate() {
-		return false
-	}
-	if remoteIP.Is6() && !remoteIP.IsPrivate() {
-		return false
 	}
 	for _, network := range networks {
 		if hostIP.IsValid() && network.ip != hostIP {

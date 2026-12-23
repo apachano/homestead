@@ -4,7 +4,9 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
 	"net/netip"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
@@ -22,13 +24,20 @@ func fakeLANNetworks() []lanNetwork {
 }
 
 // newFakeLANAccess creates a LAN access checker backed by deterministic networks.
-func newFakeLANAccess(t *testing.T) *lanAccess {
+func newFakeLANAccess(t *testing.T) *LANAccess {
+	t.Helper()
+	return newFakeLANAccessWithNetworks(t, fakeLANNetworks())
+}
+
+// newFakeLANAccessWithNetworks creates a checker backed by the supplied network snapshot.
+func newFakeLANAccessWithNetworks(t *testing.T, networks []lanNetwork) *LANAccess {
 	t.Helper()
 	return NewLANAccess(config.Config{}, func() ([]lanNetwork, error) {
-		return fakeLANNetworks(), nil
+		return networks, nil
 	})
 }
 
+// TestProxyServeLANAdminHosts covers admin proxy access from allowed and denied peers.
 func TestProxyServeLANAdminHosts(t *testing.T) {
 	tests := []struct {
 		name       string
@@ -37,12 +46,12 @@ func TestProxyServeLANAdminHosts(t *testing.T) {
 		remote     string
 		wantStatus int
 	}{
-		{name: "loopback appliance", host: "appliance.local", remote: "127.0.0.1:1234", wantStatus: http.StatusBadGateway},
+		{name: "loopback appliance", host: "appliance.local", remote: "127.0.0.1:1234", wantStatus: http.StatusOK},
 		{name: "loopback configured appliance", configured: true, host: "appliance.local", remote: "127.0.0.1:1234", wantStatus: http.StatusNotFound},
-		{name: "loopback settings", configured: true, host: "settings.homestead.local", remote: "127.0.0.1:1234", wantStatus: http.StatusBadGateway},
-		{name: "LAN peer appliance", host: "appliance.local", remote: "192.168.1.20:1234", wantStatus: http.StatusBadGateway},
-		{name: "LAN peer settings", configured: true, host: "settings.homestead.local", remote: "192.168.1.20:1234", wantStatus: http.StatusBadGateway},
-		{name: "LAN peer server IP", host: "192.168.1.138", remote: "192.168.1.20:1234", wantStatus: http.StatusBadGateway},
+		{name: "loopback settings", configured: true, host: "settings.homestead.local", remote: "127.0.0.1:1234", wantStatus: http.StatusOK},
+		{name: "LAN peer appliance", host: "appliance.local", remote: "192.168.1.20:1234", wantStatus: http.StatusOK},
+		{name: "LAN peer settings", configured: true, host: "settings.homestead.local", remote: "192.168.1.20:1234", wantStatus: http.StatusOK},
+		{name: "LAN peer server IP", host: "192.168.1.138", remote: "192.168.1.20:1234", wantStatus: http.StatusOK},
 		{name: "off subnet appliance", host: "appliance.local", remote: "192.168.2.20:1234", wantStatus: http.StatusForbidden},
 		{name: "off subnet settings", configured: true, host: "settings.homestead.local", remote: "192.168.2.20:1234", wantStatus: http.StatusForbidden},
 		{name: "off subnet server IP", host: "192.168.1.138", remote: "192.168.2.20:1234", wantStatus: http.StatusForbidden},
@@ -50,10 +59,18 @@ func TestProxyServeLANAdminHosts(t *testing.T) {
 		{name: "public IP", host: "203.0.113.5", remote: "192.168.1.20:1234", wantStatus: http.StatusNotFound},
 		{name: "spoofed forwarded IP", host: "appliance.local", remote: "192.168.2.20:1234", wantStatus: http.StatusForbidden},
 	}
+	adminServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer adminServer.Close()
+	adminTarget, err := url.Parse(adminServer.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			router, state := newMarketplaceTestRouter(t)
+			_, state := newMarketplaceTestRouter(t)
 			if test.configured {
 				if err := state.RenameServer("homestead"); err != nil {
 					t.Fatal(err)
@@ -64,6 +81,7 @@ func TestProxyServeLANAdminHosts(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			proxy.adminProxy = httputil.NewSingleHostReverseProxy(adminTarget)
 			request := httptest.NewRequest(http.MethodGet, "http://"+test.host+"/", nil)
 			request.Host = test.host
 			request.RemoteAddr = test.remote
@@ -78,11 +96,11 @@ func TestProxyServeLANAdminHosts(t *testing.T) {
 			if test.name == "unassigned private IP" && !strings.Contains(response.Body.String(), "unknown host") {
 				t.Fatalf("response = %q, want unknown host", response.Body.String())
 			}
-			_ = router
 		})
 	}
 }
 
+// TestProxyServeLookupFailure returns a fixed internal error when LAN discovery fails.
 func TestProxyServeLookupFailure(t *testing.T) {
 	_, state := newMarketplaceTestRouter(t)
 	access := NewLANAccess(config.Config{}, func() ([]lanNetwork, error) {
@@ -105,6 +123,7 @@ func TestProxyServeLookupFailure(t *testing.T) {
 	}
 }
 
+// TestRouterCheckRequest covers allowed hosts, listener ports, and origin checks.
 func TestRouterCheckRequest(t *testing.T) {
 	tests := []struct {
 		name       string
@@ -152,6 +171,7 @@ func TestRouterCheckRequest(t *testing.T) {
 	}
 }
 
+// TestRouterLookupFailure returns a fixed internal error when LAN discovery fails.
 func TestRouterLookupFailure(t *testing.T) {
 	router, _ := newMarketplaceTestRouter(t)
 	router.lanAccess = NewLANAccess(config.Config{}, func() ([]lanNetwork, error) {
@@ -171,6 +191,7 @@ func TestRouterLookupFailure(t *testing.T) {
 	}
 }
 
+// TestRequestHostname covers port stripping and valid IPv6 bracket handling.
 func TestRequestHostname(t *testing.T) {
 	tests := []struct {
 		host string
@@ -195,6 +216,7 @@ func TestRequestHostname(t *testing.T) {
 	}
 }
 
+// TestRequestIP covers socket addresses, zones, and malformed IP input.
 func TestRequestIP(t *testing.T) {
 	tests := []struct {
 		address string
@@ -222,6 +244,7 @@ func TestRequestIP(t *testing.T) {
 	}
 }
 
+// TestLANAddressHelpers covers assigned-address and same-subnet peer checks.
 func TestLANAddressHelpers(t *testing.T) {
 	networks := fakeLANNetworks()
 	tests := []struct {
@@ -261,6 +284,7 @@ func TestLANAddressHelpers(t *testing.T) {
 	}
 }
 
+// TestContainerInterfaces covers excluded virtual interfaces and allowed bridges.
 func TestContainerInterfaces(t *testing.T) {
 	excluded := []string{
 		"lxdbr0", "incusbr0", "nerdctl0", "calico1", "cali123", "cilium_net",
@@ -280,6 +304,7 @@ func TestContainerInterfaces(t *testing.T) {
 	}
 }
 
+// TestLANAccessTTLCache covers cache reuse, expiry, and concurrent reads.
 func TestLANAccessTTLCache(t *testing.T) {
 	var lookupCalls int
 	var mutex sync.Mutex
@@ -323,4 +348,192 @@ func TestLANAccessTTLCache(t *testing.T) {
 		}()
 	}
 	wait.Wait()
+}
+
+// TestAllowedNetworksForAddress covers explicit prefix enforcement and default filtering.
+func TestAllowedNetworksForAddress(t *testing.T) {
+	tests := []struct {
+		name       string
+		address    netip.Addr
+		iface      netip.Prefix
+		subnets    []netip.Prefix
+		wantPrefix []netip.Prefix
+	}{
+		{
+			name:       "narrower configured subnet",
+			address:    netip.MustParseAddr("192.168.1.138"),
+			iface:      netip.MustParsePrefix("192.168.1.138/24"),
+			subnets:    []netip.Prefix{netip.MustParsePrefix("192.168.1.128/26")},
+			wantPrefix: []netip.Prefix{netip.MustParsePrefix("192.168.1.128/26")},
+		},
+		{
+			name:       "non RFC1918 configured subnet on host route",
+			address:    netip.MustParseAddr("100.64.0.10"),
+			iface:      netip.MustParsePrefix("100.64.0.10/32"),
+			subnets:    []netip.Prefix{netip.MustParsePrefix("100.64.0.0/10")},
+			wantPrefix: []netip.Prefix{netip.MustParsePrefix("100.64.0.0/10")},
+		},
+		{
+			name:    "multiple matching configured subnets",
+			address: netip.MustParseAddr("192.168.1.138"),
+			iface:   netip.MustParsePrefix("192.168.1.138/24"),
+			subnets: []netip.Prefix{
+				netip.MustParsePrefix("192.168.1.0/24"),
+				netip.MustParsePrefix("192.168.1.128/26"),
+			},
+			wantPrefix: []netip.Prefix{
+				netip.MustParsePrefix("192.168.1.0/24"),
+				netip.MustParsePrefix("192.168.1.128/26"),
+			},
+		},
+		{
+			name:    "default rejects IPv6 ULA",
+			address: netip.MustParseAddr("fd00::1"),
+			iface:   netip.MustParsePrefix("fd00::1/64"),
+		},
+		{
+			name:    "default rejects non-private IPv4",
+			address: netip.MustParseAddr("100.64.0.10"),
+			iface:   netip.MustParsePrefix("100.64.0.10/32"),
+		},
+		{
+			name:       "default permits private IPv4",
+			address:    netip.MustParseAddr("192.168.1.138"),
+			iface:      netip.MustParsePrefix("192.168.1.138/24"),
+			wantPrefix: []netip.Prefix{netip.MustParsePrefix("192.168.1.0/24")},
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			cfg := config.Config{AdminSubnets: test.subnets}
+			networks := allowedNetworksForAddress(test.address, test.iface, cfg)
+			if len(networks) != len(test.wantPrefix) {
+				t.Fatalf("got %d networks, want %d: %v", len(networks), len(test.wantPrefix), networks)
+			}
+			for i, wantPrefix := range test.wantPrefix {
+				if networks[i].ip != test.address || networks[i].network != wantPrefix {
+					t.Errorf("network[%d] = %+v, want address %v and prefix %v", i, networks[i], test.address, wantPrefix)
+				}
+			}
+			if test.name == "narrower configured subnet" {
+				if isLANPeer(netip.Addr{}, netip.MustParseAddr("192.168.1.10"), networks) {
+					t.Fatal("peer outside configured /26 was allowed")
+				}
+				if !isLANPeer(netip.Addr{}, netip.MustParseAddr("192.168.1.150"), networks) {
+					t.Fatal("peer inside configured /26 was rejected")
+				}
+			}
+			if test.name == "non RFC1918 configured subnet on host route" &&
+				!isLANPeer(netip.Addr{}, netip.MustParseAddr("100.64.0.20"), networks) {
+				t.Fatal("peer inside configured CGNAT subnet was rejected")
+			}
+		})
+	}
+}
+
+// TestExplicitNonPrivateSubnetProxyAndRouter covers configured CGNAT access end to end.
+func TestExplicitNonPrivateSubnetProxyAndRouter(t *testing.T) {
+	networks := []lanNetwork{{
+		ip:      netip.MustParseAddr("100.64.0.10"),
+		network: netip.MustParsePrefix("100.64.0.0/10"),
+	}}
+	access := newFakeLANAccessWithNetworks(t, networks)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+	target, err := url.Parse(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, state := newMarketplaceTestRouter(t)
+	proxy, err := NewProxy(":80", state, access)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy.adminProxy = httputil.NewSingleHostReverseProxy(target)
+
+	for _, test := range []struct {
+		host string
+		want int
+	}{
+		{host: "100.64.0.10", want: http.StatusOK},
+		{host: "100.64.0.11", want: http.StatusNotFound},
+	} {
+		request := httptest.NewRequest(http.MethodGet, "http://"+test.host+"/", nil)
+		request.Host = test.host
+		request.RemoteAddr = "100.64.0.20:1234"
+		response := httptest.NewRecorder()
+		proxy.serve(response, request)
+		if response.Code != test.want {
+			t.Errorf("Proxy.serve host %q status = %d, want %d", test.host, response.Code, test.want)
+		}
+	}
+
+	router, _ := newMarketplaceTestRouter(t)
+	router.lanAccess = access
+	for _, test := range []struct {
+		host string
+		want bool
+	}{
+		{host: "100.64.0.10", want: true},
+		{host: "100.64.0.11", want: false},
+	} {
+		request := httptest.NewRequest(http.MethodGet, "http://"+test.host+"/api/system", nil)
+		request.Host = test.host
+		response := httptest.NewRecorder()
+		if got := router.checkRequest(response, request); got != test.want {
+			t.Errorf("Router.checkRequest host %q = %t, want %t", test.host, got, test.want)
+		}
+	}
+}
+
+// TestLANAdminRequestRequiresExplicitAdminHostFlag rejects arbitrary loopback hostnames.
+func TestLANAdminRequestRequiresExplicitAdminHostFlag(t *testing.T) {
+	access := newFakeLANAccess(t)
+	allowed, err := access.isLANAdminRequest("appliance.local", "127.0.0.1:1234", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if allowed {
+		t.Fatal("non-admin hostname from loopback was allowed")
+	}
+}
+
+// TestIsAllowedRequestPortRejectsEmptyPort rejects an empty trailing port.
+func TestIsAllowedRequestPortRejectsEmptyPort(t *testing.T) {
+	router, _ := newMarketplaceTestRouter(t)
+	router.cfg.APIAddr = ""
+	router.cfg.ProxyAddr = ""
+	request := httptest.NewRequest(http.MethodGet, "http://localhost/", nil)
+	request.Host = "localhost:"
+	if router.isAllowedRequestPort(request) {
+		t.Fatal("empty trailing port was allowed")
+	}
+}
+
+// TestIsAllowedOriginRejectsNonOriginComponents rejects URL parts not allowed in Origin.
+func TestIsAllowedOriginRejectsNonOriginComponents(t *testing.T) {
+	router, _ := newMarketplaceTestRouter(t)
+	request := httptest.NewRequest(http.MethodGet, "http://192.168.1.138/", nil)
+	request.Host = "192.168.1.138"
+	for _, origin := range []string{
+		"http://evil@192.168.1.138",
+		"http://192.168.1.138/path",
+		"http://192.168.1.138?a=1",
+		"http://192.168.1.138#frag",
+	} {
+		t.Run(origin, func(t *testing.T) {
+			if router.isAllowedOrigin(origin, request) {
+				t.Fatalf("origin %q was allowed", origin)
+			}
+		})
+	}
+}
+
+// TestNewProxyRejectsNilLANAccess prevents constructing an unusable proxy.
+func TestNewProxyRejectsNilLANAccess(t *testing.T) {
+	if _, err := NewProxy(":80", nil, nil); err == nil {
+		t.Fatal("NewProxy accepted a nil LAN access checker")
+	}
 }
