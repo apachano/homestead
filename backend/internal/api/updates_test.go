@@ -42,18 +42,25 @@ type fakeUpdateChecker struct {
 	available *updater.AvailableUpdate
 	checkedAt time.Time
 	errMsg    string
+	channel   string
+	url       string
 }
 
-func (f fakeUpdateChecker) CheckNow(context.Context) (*updater.AvailableUpdate, error) {
+func (f *fakeUpdateChecker) CheckNow(context.Context) (*updater.AvailableUpdate, error) {
 	return f.available, nil
 }
 
-func (f fakeUpdateChecker) CachedStatus() (*updater.AvailableUpdate, *time.Time, string) {
+func (f *fakeUpdateChecker) CachedStatus() (*updater.AvailableUpdate, *time.Time, string) {
 	if f.checkedAt.IsZero() {
 		return f.available, nil, f.errMsg
 	}
 	ts := f.checkedAt
 	return f.available, &ts, f.errMsg
+}
+
+func (f *fakeUpdateChecker) SetChannel(channel string, manifestURL string) {
+	f.channel = channel
+	f.url = manifestURL
 }
 
 func newTestRouterWithUpdates(t *testing.T, client UpdaterClient, checker UpdateChecker) (*Router, *compose.Manager) {
@@ -128,7 +135,7 @@ func TestHandleUpdateStatusAndApply(t *testing.T) {
 		},
 		called: called,
 	}
-	checker := fakeUpdateChecker{
+	checker := &fakeUpdateChecker{
 		available: &updater.AvailableUpdate{Version: "0.2.0", ReleaseNotes: "notes", DownloadSize: 1234, Channel: "stable"},
 		checkedAt: time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC),
 	}
@@ -206,4 +213,60 @@ func TestHandleUpdateApplyValidationAndBusyConflict(t *testing.T) {
 
 func writeExecutable(path string, script string) error {
 	return os.WriteFile(path, []byte(script), 0o700)
+}
+
+func TestHandleUpdateChannelSwitchAndValidation(t *testing.T) {
+	called := make(chan updater.Request, 1)
+	client := &fakeUpdaterClient{
+		status: updater.StatusSnapshot{CurrentVersion: "0.0.0", UpdaterAvailable: true},
+		called: called,
+	}
+	checker := &fakeUpdateChecker{}
+	router, _ := newTestRouterWithUpdates(t, client, checker)
+
+	badReq := httptest.NewRequest(http.MethodPatch, "/api/updates/channel", bytes.NewBufferString(`{"channel":"nightly"}`))
+	badReq.Host = "127.0.0.1:8080"
+	badReq.Header.Set("Content-Type", "application/json")
+	badRec := httptest.NewRecorder()
+	router.ServeHTTP(badRec, badReq)
+	if badRec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("invalid channel HTTP = %d, want 422", badRec.Code)
+	}
+
+	okReq := httptest.NewRequest(http.MethodPatch, "/api/updates/channel", bytes.NewBufferString(`{"channel":"beta"}`))
+	okReq.Host = "127.0.0.1:8080"
+	okReq.Header.Set("Content-Type", "application/json")
+	okRec := httptest.NewRecorder()
+	router.ServeHTTP(okRec, okReq)
+	if okRec.Code != http.StatusOK {
+		t.Fatalf("switch channel HTTP = %d, body = %s", okRec.Code, okRec.Body.String())
+	}
+	var status updateStatusResponse
+	if err := json.Unmarshal(okRec.Body.Bytes(), &status); err != nil {
+		t.Fatal(err)
+	}
+	if status.UpdateChannel != "beta" || checker.channel != "beta" || checker.url != config.DefaultBetaUpdateManifestURL {
+		t.Fatalf("unexpected channel switch result: status=%+v checker=%+v", status, checker)
+	}
+	if router.state.Snapshot().UpdateChannel != "beta" {
+		t.Fatalf("expected persisted update_channel beta, got %q", router.state.Snapshot().UpdateChannel)
+	}
+
+	// Apply forwards the persisted channel to homestead-updater.
+	applyReq := httptest.NewRequest(http.MethodPost, "/api/updates/apply", bytes.NewBufferString(`{"version":"0.1.0-beta.1"}`))
+	applyReq.Host = "127.0.0.1:8080"
+	applyReq.Header.Set("Content-Type", "application/json")
+	applyRec := httptest.NewRecorder()
+	router.ServeHTTP(applyRec, applyReq)
+	if applyRec.Code != http.StatusAccepted {
+		t.Fatalf("apply HTTP = %d, body = %s", applyRec.Code, applyRec.Body.String())
+	}
+	select {
+	case req := <-called:
+		if req.Channel != "beta" {
+			t.Fatalf("expected apply channel beta, got %q", req.Channel)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for updater request")
+	}
 }

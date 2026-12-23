@@ -38,6 +38,7 @@ type State struct {
 	SchemaVersion    int                        `json:"schema_version"`
 	ServerName       string                     `json:"server_name"`
 	IsConfigured     bool                       `json:"is_configured"`
+	UpdateChannel    string                     `json:"update_channel,omitempty"`
 	Apps             map[string]AppRecord       `json:"apps"`
 	ImportedProjects map[string]ImportedProject `json:"imported_projects"`
 }
@@ -95,6 +96,7 @@ func (store *StateStore) Snapshot() State {
 		SchemaVersion:    store.state.SchemaVersion,
 		ServerName:       store.state.ServerName,
 		IsConfigured:     store.state.IsConfigured,
+		UpdateChannel:    store.state.UpdateChannel,
 		Apps:             make(map[string]AppRecord, len(store.state.Apps)),
 		ImportedProjects: make(map[string]ImportedProject, len(store.state.ImportedProjects)),
 	}
@@ -113,6 +115,14 @@ func (store *StateStore) RenameServer(name string) error {
 	defer store.mutex.Unlock()
 	store.state.ServerName = name
 	store.state.IsConfigured = true
+	return store.saveLocked(store.state)
+}
+
+// SetUpdateChannel persists the selected manager update channel.
+func (store *StateStore) SetUpdateChannel(channel string) error {
+	store.mutex.Lock()
+	defer store.mutex.Unlock()
+	store.state.UpdateChannel = channel
 	return store.saveLocked(store.state)
 }
 

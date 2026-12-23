@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"homestead/internal/buildinfo"
+	"homestead/internal/config"
 	"homestead/internal/updater"
 )
 
@@ -23,6 +24,7 @@ type UpdaterClient interface {
 type UpdateChecker interface {
 	CheckNow(ctx context.Context) (*updater.AvailableUpdate, error)
 	CachedStatus() (*updater.AvailableUpdate, *time.Time, string)
+	SetChannel(channel string, manifestURL string)
 }
 
 // updateBroker fans out progress events to connected SSE clients safely.
@@ -129,6 +131,29 @@ type applyUpdateRequest struct {
 	Version string `json:"version"`
 }
 
+// updateChannelRequest specifies the release channel selected via PATCH /api/updates/channel.
+type updateChannelRequest struct {
+	Channel string `json:"channel"`
+}
+
+// activeUpdateChannel returns the persisted channel when valid, otherwise startup config.
+func (router *Router) activeUpdateChannel() string {
+	if saved := router.state.Snapshot().UpdateChannel; saved == "stable" || saved == "beta" {
+		return saved
+	}
+	return router.cfg.UpdateChannel
+}
+
+// manifestURLForChannel resolves the default manifest URL unless a custom mirror is configured.
+func (router *Router) manifestURLForChannel(channel string) string {
+	if router.cfg.UpdateManifestURL == "" ||
+		router.cfg.UpdateManifestURL == config.DefaultUpdateManifestURL ||
+		router.cfg.UpdateManifestURL == config.DefaultBetaUpdateManifestURL {
+		return config.DefaultManifestURLForChannel(channel)
+	}
+	return router.cfg.UpdateManifestURL
+}
+
 // handleHealth reports local readiness, build version, Docker reachability, and active ops.
 func (router *Router) handleHealth(w http.ResponseWriter, _ *http.Request) {
 	info := buildinfo.Current()
@@ -148,7 +173,7 @@ func (router *Router) handleUpdateStatus(w http.ResponseWriter, r *http.Request)
 	info := buildinfo.Current()
 	response := updateStatusResponse{
 		CurrentVersion:   info.Version,
-		UpdateChannel:    router.cfg.UpdateChannel,
+		UpdateChannel:    router.activeUpdateChannel(),
 		UpdatesEnabled:   router.cfg.UpdateEnabled,
 		ActiveOperations: router.manager.ActiveOperations(),
 		InProgress:       router.updates.isRunning(),
@@ -191,6 +216,37 @@ func (router *Router) handleUpdateCheck(w http.ResponseWriter, r *http.Request) 
 	router.handleUpdateStatus(w, r)
 }
 
+// handleUpdateChannel persists a new update channel and triggers an immediate check.
+func (router *Router) handleUpdateChannel(w http.ResponseWriter, r *http.Request) {
+	if !router.cfg.UpdateEnabled {
+		writeServiceError(w, http.StatusConflict, "updates are disabled on this server")
+		return
+	}
+	if router.updates.isRunning() {
+		writeServiceError(w, http.StatusConflict, "cannot change update channel while an update is in progress")
+		return
+	}
+	request, err := decodeJSON[updateChannelRequest](w, r)
+	if err != nil {
+		return
+	}
+	if request.Channel != "stable" && request.Channel != "beta" {
+		writeServiceError(w, http.StatusUnprocessableEntity, "channel must be stable or beta")
+		return
+	}
+	if err := router.state.SetUpdateChannel(request.Channel); err != nil {
+		writeInternalError(w, err)
+		return
+	}
+	if router.checker != nil {
+		router.checker.SetChannel(request.Channel, router.manifestURLForChannel(request.Channel))
+		if _, err := router.checker.CheckNow(r.Context()); err != nil {
+			slog.Warn("update check after channel change failed", "channel", request.Channel, "error", err)
+		}
+	}
+	router.handleUpdateStatus(w, r)
+}
+
 // handleUpdateApply initiates a signed manager update via homestead-updater.
 func (router *Router) handleUpdateApply(w http.ResponseWriter, r *http.Request) {
 	if !router.cfg.UpdateEnabled {
@@ -209,7 +265,11 @@ func (router *Router) handleUpdateApply(w http.ResponseWriter, r *http.Request) 
 		writeServiceError(w, http.StatusUnprocessableEntity, "invalid version format")
 		return
 	}
-	router.startUpdaterAction(w, updater.Request{Action: "apply", Version: request.Version})
+	router.startUpdaterAction(w, updater.Request{
+		Action:  "apply",
+		Version: request.Version,
+		Channel: router.activeUpdateChannel(),
+	})
 }
 
 // handleUpdateRollback initiates a rollback to the previous verified release.

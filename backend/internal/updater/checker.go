@@ -128,7 +128,7 @@ func (checker *Checker) Run(ctx context.Context) {
 // CheckNow fetches, verifies, and caches whether a newer compatible release exists.
 func (checker *Checker) CheckNow(ctx context.Context) (*AvailableUpdate, error) {
 	now := checker.opts.Now()
-	keys := checker.opts.TrustedKeys
+	channel, manifestURL, currentVersion, platform, keys := checker.snapshotConfig()
 	if len(keys) == 0 {
 		loaded, err := TrustedPublicKeys()
 		if err != nil {
@@ -137,12 +137,12 @@ func (checker *Checker) CheckNow(ctx context.Context) (*AvailableUpdate, error) 
 		}
 		keys = loaded
 	}
-	rawManifest, err := checker.opts.Fetcher.Fetch(ctx, checker.opts.ManifestURL, MaxManifestBytes)
+	rawManifest, err := checker.opts.Fetcher.Fetch(ctx, manifestURL, MaxManifestBytes)
 	if err != nil {
 		checker.storeResult(nil, now, err.Error())
 		return nil, err
 	}
-	rawSig, err := checker.opts.Fetcher.Fetch(ctx, checker.opts.ManifestURL+".sig", 4096)
+	rawSig, err := checker.opts.Fetcher.Fetch(ctx, manifestURL+".sig", 4096)
 	if err != nil {
 		checker.storeResult(nil, now, err.Error())
 		return nil, err
@@ -151,20 +151,39 @@ func (checker *Checker) CheckNow(ctx context.Context) (*AvailableUpdate, error) 
 		RawManifest: rawManifest,
 		Signature:   string(rawSig),
 		TrustedKeys: keys,
-		Channel:     checker.opts.Channel,
+		Channel:     channel,
 		Now:         now,
 	})
 	if err != nil {
 		checker.storeResult(nil, now, err.Error())
 		return nil, err
 	}
-	available, err := selectAvailableUpdate(manifest, checker.opts.CurrentVersion, checker.opts.Platform)
+	available, err := selectAvailableUpdate(manifest, currentVersion, platform)
 	if err != nil {
 		checker.storeResult(nil, now, err.Error())
 		return nil, err
 	}
 	checker.storeResult(available, now, "")
 	return available, nil
+}
+
+// SetChannel switches the active release channel and clears stale cached results.
+func (checker *Checker) SetChannel(channel string, manifestURL string) {
+	checker.mutex.Lock()
+	defer checker.mutex.Unlock()
+	if checker.opts.Channel == channel && checker.opts.ManifestURL == manifestURL {
+		return
+	}
+	checker.opts.Channel = channel
+	checker.opts.ManifestURL = manifestURL
+	checker.cached = cachedCheck{}
+}
+
+// snapshotConfig reads mutable checker configuration under lock.
+func (checker *Checker) snapshotConfig() (string, string, string, string, []ed25519.PublicKey) {
+	checker.mutex.RLock()
+	defer checker.mutex.RUnlock()
+	return checker.opts.Channel, checker.opts.ManifestURL, checker.opts.CurrentVersion, checker.opts.Platform, checker.opts.TrustedKeys
 }
 
 // CachedStatus returns the latest cached update check results.

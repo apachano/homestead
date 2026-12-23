@@ -215,13 +215,13 @@ func handleConn(conn net.Conn, engine *updater.Engine) error {
 		status := engine.Status()
 		return sendResponse(conn, updater.Response{Type: "status", Status: &status})
 	case "check":
-		status, err := engine.Check(ctx)
+		status, err := engine.CheckForChannel(ctx, req.Channel)
 		if err != nil {
 			return sendResponse(conn, updater.Response{Type: "error", Status: &status, Error: err.Error()})
 		}
 		return sendResponse(conn, updater.Response{Type: "status", Status: &status})
 	case "apply":
-		status, err := engine.Apply(ctx, req.Version, emit)
+		status, err := engine.ApplyForChannel(ctx, req.Version, req.Channel, emit)
 		if err != nil {
 			return sendResponse(conn, updater.Response{Type: "error", Status: &status, Error: err.Error()})
 		}

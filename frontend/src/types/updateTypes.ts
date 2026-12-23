@@ -1,5 +1,20 @@
 import { isRecord } from '@/utils/typeGuards';
 
+/** Supported release channels for Homestead Manager updates. */
+export const UPDATE_CHANNELS = ['stable', 'beta'] as const;
+
+/** Union of supported release channels. */
+export type UpdateChannel = (typeof UPDATE_CHANNELS)[number];
+
+/**
+ * Narrows an unknown string to a valid UpdateChannel.
+ * @param value - Candidate channel value.
+ * @returns True when value is one of UPDATE_CHANNELS.
+ */
+export function isUpdateChannel(value: unknown): value is UpdateChannel {
+  return typeof value === 'string' && (UPDATE_CHANNELS as readonly string[]).includes(value);
+}
+
 /** Lifecycle stages emitted by homestead-updater during updates and rollbacks. */
 export const UPDATE_STAGES = [
   'checking',

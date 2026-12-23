@@ -65,10 +65,18 @@ func main() {
 	updaterClient := updater.NewSocketClient(cfg.UpdaterSocket)
 	var checker *updater.Checker
 	if cfg.UpdateEnabled {
+		activeChannel := cfg.UpdateChannel
+		manifestURL := cfg.UpdateManifestURL
+		if saved := stateStore.Snapshot().UpdateChannel; saved == "stable" || saved == "beta" {
+			activeChannel = saved
+			if manifestURL == config.DefaultUpdateManifestURL || manifestURL == config.DefaultBetaUpdateManifestURL {
+				manifestURL = config.DefaultManifestURLForChannel(saved)
+			}
+		}
 		checker = updater.NewChecker(updater.CheckerOptions{
 			CurrentVersion: buildinfo.Version,
-			Channel:        cfg.UpdateChannel,
-			ManifestURL:    cfg.UpdateManifestURL,
+			Channel:        activeChannel,
+			ManifestURL:    manifestURL,
 			Interval:       cfg.UpdateCheckInterval,
 		})
 		go checker.Run(ctx)

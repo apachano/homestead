@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"homestead/internal/buildinfo"
+	"homestead/internal/config"
 )
 
 const (
@@ -215,10 +216,20 @@ func (engine *Engine) Status() StatusSnapshot {
 
 // Check fetches and verifies the release manifest for the configured channel.
 func (engine *Engine) Check(ctx context.Context) (StatusSnapshot, error) {
+	return engine.CheckForChannel(ctx, "")
+}
+
+// CheckForChannel fetches and verifies the manifest for an optional channel override.
+func (engine *Engine) CheckForChannel(ctx context.Context, requestedChannel string) (StatusSnapshot, error) {
 	snap := engine.Status()
 	now := engine.now()
 	snap.LastCheckedAt = &now
-	manifest, err := engine.fetchVerifiedManifest(ctx)
+	channel, manifestURL, err := engine.resolveChannelAndURL(requestedChannel)
+	if err != nil {
+		snap.CheckError = err.Error()
+		return snap, err
+	}
+	manifest, err := engine.fetchVerifiedManifest(ctx, channel, manifestURL)
 	if err != nil {
 		snap.CheckError = err.Error()
 		return snap, err
@@ -234,14 +245,23 @@ func (engine *Engine) Check(ctx context.Context) (StatusSnapshot, error) {
 
 // Apply verifies, backs up, stages, activates, and health-checks targetVersion with auto-rollback.
 func (engine *Engine) Apply(ctx context.Context, targetVersion string, emit func(ProgressEvent)) (StatusSnapshot, error) {
+	return engine.ApplyForChannel(ctx, targetVersion, "", emit)
+}
+
+// ApplyForChannel applies targetVersion from the requested channel ("stable" or "beta").
+func (engine *Engine) ApplyForChannel(ctx context.Context, targetVersion string, requestedChannel string, emit func(ProgressEvent)) (StatusSnapshot, error) {
 	unlock, err := engine.acquireLock()
 	if err != nil {
 		return engine.Status(), err
 	}
 	defer unlock()
 
+	channel, manifestURL, err := engine.resolveChannelAndURL(requestedChannel)
+	if err != nil {
+		return engine.failBeforeSwap(targetVersion, err, emit)
+	}
 	engine.emitEvent(emit, StageChecking, "Verifying release manifest", targetVersion)
-	manifest, err := engine.fetchVerifiedManifest(ctx)
+	manifest, err := engine.fetchVerifiedManifest(ctx, channel, manifestURL)
 	if err != nil {
 		return engine.failBeforeSwap(targetVersion, err, emit)
 	}
@@ -491,9 +511,25 @@ func (engine *Engine) createPreUpdateBackup(oldVersion string, newVersion string
 	return path, nil
 }
 
+// resolveChannelAndURL validates an optional channel override and maps built-in URLs safely.
+func (engine *Engine) resolveChannelAndURL(requested string) (string, string, error) {
+	channel := strings.TrimSpace(requested)
+	if channel == "" {
+		channel = engine.cfg.Channel
+	}
+	if channel != "stable" && channel != "beta" {
+		return "", "", fmt.Errorf("invalid update channel %q: must be stable or beta", channel)
+	}
+	manifestURL := engine.cfg.ManifestURL
+	if manifestURL == "" || manifestURL == config.DefaultUpdateManifestURL || manifestURL == config.DefaultBetaUpdateManifestURL {
+		manifestURL = config.DefaultManifestURLForChannel(channel)
+	}
+	return channel, manifestURL, nil
+}
+
 // fetchVerifiedManifest downloads and Ed25519-verifies the channel manifest.
-func (engine *Engine) fetchVerifiedManifest(ctx context.Context) (Manifest, error) {
-	if engine.cfg.ManifestURL == "" {
+func (engine *Engine) fetchVerifiedManifest(ctx context.Context, channel string, manifestURL string) (Manifest, error) {
+	if manifestURL == "" {
 		return Manifest{}, errors.New("manifest URL is not configured")
 	}
 	keys := engine.cfg.TrustedKeys
@@ -504,11 +540,11 @@ func (engine *Engine) fetchVerifiedManifest(ctx context.Context) (Manifest, erro
 		}
 		keys = loaded
 	}
-	rawManifest, err := engine.fetcher.Fetch(ctx, engine.cfg.ManifestURL, MaxManifestBytes)
+	rawManifest, err := engine.fetcher.Fetch(ctx, manifestURL, MaxManifestBytes)
 	if err != nil {
 		return Manifest{}, err
 	}
-	rawSig, err := engine.fetcher.Fetch(ctx, engine.cfg.ManifestURL+".sig", 4096)
+	rawSig, err := engine.fetcher.Fetch(ctx, manifestURL+".sig", 4096)
 	if err != nil {
 		return Manifest{}, err
 	}
@@ -516,7 +552,7 @@ func (engine *Engine) fetchVerifiedManifest(ctx context.Context) (Manifest, erro
 		RawManifest: rawManifest,
 		Signature:   string(rawSig),
 		TrustedKeys: keys,
-		Channel:     engine.cfg.Channel,
+		Channel:     channel,
 		Now:         engine.now(),
 	})
 }

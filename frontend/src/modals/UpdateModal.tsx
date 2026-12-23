@@ -1,9 +1,16 @@
-import { createSignal, onCleanup, Show, type Accessor, type JSX } from 'solid-js';
+import { createSignal, For, onCleanup, Show, type Accessor, type JSX } from 'solid-js';
 
 import { useFocusTrap } from '@/hooks/useFocusTrap';
 import { useUpdateStream } from '@/hooks/useUpdateStream';
-import { applyUpdate, checkForUpdates, getSystem, getUpdateStatus, rollbackUpdate } from '@/services/apiClient';
-import type { UpdateStatus } from '@/types/updateTypes';
+import {
+  applyUpdate,
+  checkForUpdates,
+  getSystem,
+  getUpdateStatus,
+  rollbackUpdate,
+  setUpdateChannel,
+} from '@/services/apiClient';
+import { isUpdateChannel, UPDATE_CHANNELS, type UpdateStatus } from '@/types/updateTypes';
 import styles from './UpdateModal.module.css';
 
 const RECONNECT_POLL_MS = 1000;
@@ -25,6 +32,7 @@ interface UpdateModalProps {
 export function UpdateModal(props: UpdateModalProps): JSX.Element {
   const [isWorking, setIsWorking] = createSignal(false);
   const [isChecking, setIsChecking] = createSignal(false);
+  const [isChangingChannel, setIsChangingChannel] = createSignal(false);
   const [localMessage, setLocalMessage] = createSignal('');
   const [errorMessage, setErrorMessage] = createSignal('');
   const streamEvent = useUpdateStream();
@@ -68,6 +76,22 @@ export function UpdateModal(props: UpdateModalProps): JSX.Element {
         pollUntilVersion(targetVersion, attempt + 1);
       })();
     }, RECONNECT_POLL_MS);
+  };
+
+  const handleChannelChange = async (event: Event & { currentTarget: HTMLSelectElement }): Promise<void> => {
+    const selected = event.currentTarget.value;
+    if (!isUpdateChannel(selected)) return;
+    if (selected === props.status()?.update_channel) return;
+    setIsChangingChannel(true);
+    setErrorMessage('');
+    try {
+      props.onStatusChange(await setUpdateChannel(selected));
+      setLocalMessage(`Switched to ${selected} channel.`);
+    } catch (channelError) {
+      setErrorMessage(channelError instanceof Error ? channelError.message : 'Could not switch update channel');
+    } finally {
+      setIsChangingChannel(false);
+    }
   };
 
   const handleCheck = async (): Promise<void> => {
@@ -140,12 +164,24 @@ export function UpdateModal(props: UpdateModalProps): JSX.Element {
           </button>
         </header>
 
-        <p class={styles.meta}>
-          Channel: <b>{props.status()?.update_channel ?? 'stable'}</b>
+        <div class={styles.meta}>
+          <label for="update-channel-select">Channel:</label>
+          <select
+            id="update-channel-select"
+            aria-label="Update channel"
+            class={styles.channelSelect}
+            value={props.status()?.update_channel ?? 'stable'}
+            disabled={isWorking() || isChecking() || isChangingChannel() || props.status()?.updates_enabled === false}
+            onChange={(event) => void handleChannelChange(event)}
+          >
+            <For each={UPDATE_CHANNELS}>
+              {(channel) => <option value={channel}>{channel}</option>}
+            </For>
+          </select>
           <Show when={props.status()?.previous_version}>
-            {(prev) => <> • Previous release: <b>v{prev()}</b></>}
+            {(prev) => <span>• Previous release: <b>v{prev()}</b></span>}
           </Show>
-        </p>
+        </div>
 
         <Show when={props.status()?.available_update}>
           {(update) => (
