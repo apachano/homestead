@@ -22,10 +22,12 @@ stored in the configured data directory on the host.
 
 The current implementation includes the dashboard, server naming and app
 management UI, a Go API, persistent state, Compose lifecycle operations, and a
-deny-by-default Compose policy. Selecting an app opens a details popup with
-lifecycle controls, editable local routing settings, and a separate tab for a
-bounded recent log tail. The socket proxy and native manager build can be tested
-locally.
+deny-by-default Compose policy. The dashboard also discovers running and
+stopped Docker containers from any origin; foreign containers can be started or
+stopped directly, and existing Compose projects can be explicitly imported.
+Selecting a Homestead app opens a details popup with lifecycle controls,
+editable local routing settings, and a separate tab for a bounded recent log
+tail. The socket proxy and native manager build can be tested locally.
 
 This is an early implementation, not yet the complete Phase 1 feature set.
 Marketplace entries are loaded from a local JSON catalog and installed through
@@ -46,6 +48,16 @@ Useful checks:
 - `make test` runs Go race tests and frontend tests.
 - `make pre-commit` runs type-checking, linting, and tests.
 - `make deploy` starts the loopback-bound Docker socket proxy.
+- `make uat-up` creates two Homestead-managed examples, a valid external Compose
+  project, and an external container without Compose metadata.
+- `make uat-status` lists those examples in the container inventory;
+  `make uat-down` removes them.
+
+The UAT commands require the manager and Docker socket proxy to be running.
+They use `alpine:3.20` and only create resources named `uat-*` or
+`homestead-uat-*`. If you import the compatible UAT project, its saved
+Homestead import record is intentionally retained after `make uat-down`; each
+`make uat-up` uses a fresh Compose project name for repeatable import checks.
 
 The approved marketplace catalog is stored at
 `/etc/homestead/marketplace.json` after installation. Edit that file and restart

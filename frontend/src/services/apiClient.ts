@@ -1,4 +1,5 @@
 import type { AppLogs, AppStack, MarketplaceApp, SystemState } from '@/types/appTypes';
+import type { ContainerTelemetry } from '@/types/containerTypes';
 
 /** Structured error details returned by the API. */
 export interface ApiError {
@@ -68,6 +69,23 @@ export async function getApps(): Promise<AppStack[]> {
 }
 
 /**
+ * Fetches running and stopped Docker containers from every origin.
+ * @returns Discovered container summaries.
+ * @throws If the API request fails.
+ */
+export async function getContainers(): Promise<ContainerTelemetry[]> {
+  const response = await fetch('/api/containers');
+  if (response.status === 404) {
+    throw new Error('The running Homestead backend does not support container discovery (HTTP 404). Restart or update the backend.');
+  }
+  if (response.status === 503) {
+    throw new Error('Docker container listing is unavailable. Check that the Docker socket proxy is running and allows container listing.');
+  }
+  if (!response.ok) throw new Error(`Could not load Docker containers (HTTP ${response.status})`);
+  return await response.json() as ContainerTelemetry[];
+}
+
+/**
  * Fetches a bounded recent log tail for one application.
  * @param appName - Application identifier.
  * @param signal - Optional request cancellation signal.
@@ -130,6 +148,33 @@ export async function startApp(appName: string): Promise<void> {
  */
 export async function stopApp(appName: string): Promise<void> {
   await mutate('POST', `/api/apps/${encodeURIComponent(appName)}/stop`);
+}
+
+/**
+ * Starts a Docker container by ID.
+ * @param containerID - Docker container ID.
+ * @returns A promise that resolves when the start is accepted.
+ */
+export async function startContainer(containerID: string): Promise<void> {
+  await mutate('POST', `/api/containers/${encodeURIComponent(containerID)}/start`);
+}
+
+/**
+ * Stops a Docker container by ID.
+ * @param containerID - Docker container ID.
+ * @returns A promise that resolves when the stop is accepted.
+ */
+export async function stopContainer(containerID: string): Promise<void> {
+  await mutate('POST', `/api/containers/${encodeURIComponent(containerID)}/stop`);
+}
+
+/**
+ * Imports an existing Compose project into Homestead's local state.
+ * @param containerID - Docker container ID identifying the Compose project.
+ * @returns A promise that resolves when the Compose file is stored.
+ */
+export async function importContainer(containerID: string): Promise<void> {
+  await mutate('POST', `/api/containers/${encodeURIComponent(containerID)}/import`);
 }
 
 /**

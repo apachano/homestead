@@ -1,0 +1,32 @@
+.section {
+  margin-top: var(--space-xl);
+}
+
+.header {
+  margin-bottom: var(--space-md);
+}
+
+.header h2 {
+  margin: 0;
+}
+
+.containerCard {
+  display: grid;
+  gap: var(--space-sm);
+}
+
+.containerCardHeader {
+  margin-bottom: 0;
+  gap: var(--space-sm);
+}
+
+.containerCard p {
+  margin: 0;
+  color: var(--color-muted);
+}
+
+.actions {
+  display: flex;
+  gap: var(--space-sm);
+  flex-wrap: wrap;
+}

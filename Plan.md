@@ -54,7 +54,11 @@ homestead-manager/
 ├── .github/workflows/ci.yml            # tsc, eslint, prettier, vitest, golangci-lint, go test -race
 ├── .gitignore                          # dist/, bin/, backend/internal/api/static/*, .dev-data/
 ├── dev/
-│   └── docker-compose.proxy.yml        # Local docker-socket-proxy sandbox (pinned image)
+│   ├── docker-compose.proxy.yml        # Local docker-socket-proxy sandbox (pinned image)
+│   └── uat/
+│       └── compatible.compose.yml      # Valid external Compose project for UAT/import checks
+├── scripts/
+│   └── uat.sh                          # Start, inspect, and clean up named UAT resources
 ├── backend/
 │   ├── go.mod                          # go 1.22+ (method+path mux patterns, r.PathValue)
 │   ├── go.sum
@@ -81,8 +85,7 @@ homestead-manager/
 │       │   ├── policy.go               # Deny-by-default compose validation
 │       │   └── *_test.go               # One test case per denied key
 │       ├── docker/
-│       │   ├── client.go               # SDK wrapper pointed at the configured proxy host
-│       │   ├── telemetry.go            # Collector: label filter, CPU delta, bounded worker pool
+│       │   ├── manager.go              # All-origin container discovery, lifecycle, and import
 │       │   └── *_test.go
 │       ├── mdns/
 │       │   ├── registry.go             # Thread-safe Zone implementation
@@ -206,13 +209,15 @@ Every step ends with a **gate**. Do not start the next step until the gate passe
 
 - Client built from `Config.DockerHost` with `client.WithAPIVersionNegotiation()`. A failed ping puts the manager in **degraded mode**: startup continues, `docker_reachable=false`, retries every 5s, and compose operations return `503 docker_unavailable`.
 - Collector on a 2-second ticker:
-  - `ContainerList` filtered to label `com.docker.compose.project` with prefix `homestead-` (never expose unrelated host containers or the proxy itself).
+  - List all Docker containers, including stopped containers, without filtering by Compose project or origin.
+  - Mark containers as `homestead` when their project is a saved Homestead app or imported project; otherwise mark them `foreign`.
+  - Permit direct start/stop by validated Docker ID for either origin. Import is explicit and only offered when a valid Compose source is accessible.
   - `ContainerStatsOneShot` through a bounded worker pool with a per-container timeout.
   - **CPU %** is computed from the delta against the previous sample kept per container ID (one-shot stats do not reliably include usable `precpu` data); prune the map for vanished containers.
   - **Memory** is working set (usage minus inactive file cache); **network** is cumulative Rx/Tx summed across interfaces.
 - The collector exposes the latest snapshot through a small `TelemetrySource` interface **defined in `internal/api`** (consumer-defined, per the guide); the SSE broker lives in `api`.
 
-**Gate:** unit tests for CPU-delta math, label filtering, and prune logic using a fake Docker interface; manual check that `docker ps` shows non-Homestead containers that never appear in the snapshot.
+**Gate:** unit tests confirm foreign and stopped containers appear in snapshots, imported projects are marked managed, and container IDs are validated before lifecycle commands; manual check that foreign containers can be started/stopped and imported without recreating the project.
 
 ---
 
@@ -276,13 +281,17 @@ All request bodies use `http.MaxBytesReader` + `DisallowUnknownFields` + a `Vali
 | `GET`    | `/api/system`            | `200` → `SystemState`                                                           | Returns `server_name`, `is_configured`, active `.local` hostnames, `docker_reachable`.                      |
 | `POST`   | `/api/system/rename`     | `{ "server_name": "mycloud" }` → `200`                                          | Validates, probes, persists, hot-reloads hostnames and routes.                                              |
 | `GET`    | `/api/apps`              | `200` → `AppStack[]`                                                            | Lists stacks with `status`, `last_error`, domain, port, and whether a lifecycle operation still holds its lock. |
+| `GET`    | `/api/containers`        | `200` → `ContainerTelemetry[]`                                                   | Lists running and stopped containers from all Docker origins, with `origin` and `can_import` fields.         |
+| `POST`   | `/api/containers/{id}/start` | `202`                                                                        | Starts any discovered container by validated Docker ID.                                                     |
+| `POST`   | `/api/containers/{id}/stop`  | `202`                                                                        | Stops any discovered container by validated Docker ID.                                                     |
+| `POST`   | `/api/containers/{id}/import` | `201`                                                                       | Stores an accessible existing Compose project and marks its containers Homestead-managed.                  |
 | `GET`    | `/api/apps/{name}/logs`  | `200` → `{ "logs": "...", "truncated": false }`                               | Returns at most 200 lines per service and 1 MiB of Compose logs.                                              |
 | `POST`   | `/api/apps`              | `DeployAppRequest` → `202`                                                      | Runs policy validation synchronously (`422` on rejection), then deploys asynchronously.                     |
 | `POST`   | `/api/apps/{name}/start` | `202`                                                                           | Starts the stack. `409` if another operation is in flight.                                                  |
 | `POST`   | `/api/apps/{name}/stop`  | `202`                                                                           | Stops the stack.                                                                                            |
 | `DELETE` | `/api/apps/{name}`       | `202`                                                                           | Tears down containers and volumes, removes workspace, hostname, and route.                                  |
 | `PATCH`  | `/api/apps/{name}/mdns`  | `{ "domain": "movies", "port": 8096 }` → `200`                                  | Updates hostname and proxy route live.                                                                      |
-| `GET`    | `/api/telemetry`         | `text/event-stream`                                                             | Full `ContainerTelemetry[]` snapshot every 2 seconds, sent immediately on connect.                          |
+| `GET`    | `/api/telemetry`         | `text/event-stream`                                                             | Full all-origin `ContainerTelemetry[]` snapshot every 2 seconds, sent immediately on connect.               |
 
 **SSE handler:** sets `Content-Type: text/event-stream`, subscribes via the broker (`Subscribe` returns a buffered channel plus an `unsubscribe` func, which the handler defers), and selects on `r.Context().Done()`, the client channel, and a 15-second heartbeat ticker (`: keepalive`). Flushes after every write. Only the broker closes channels, under its mutex. Slow clients drop frames (safe because each frame is a full snapshot). No `Last-Event-ID` replay.
 
@@ -404,12 +413,13 @@ Run on the native Linux machine, with a second device on the same LAN.
 
 **Lifecycle & persistence**
 - [ ] Deploy `nginx:alpine` + `redis:alpine`: `202` is returned immediately; status moves `deploying` → `running`. Killing the client mid-request (`curl --max-time 1`) does not interrupt the deploy.
+- [ ] `make uat-up` creates a one-container Homestead app, a multi-container Homestead stack, an importable external Compose project, and a non-Compose external container; verify `make uat-status`, then clean up with `make uat-down`.
 - [ ] A second operation on a busy app returns `409`.
 - [ ] Stop → start → delete: the confirm dialog appears; afterward `docker ps -a` and `docker volume ls` show zero leftover artifacts. If `down` is forced to fail, the workspace and state remain and the stack shows `failed`.
 - [ ] Restart the manager (and reboot the machine): state, hostnames, routes, and stack statuses are restored and reconciled.
 
 **Telemetry**
-- [ ] Only `homestead-*` containers appear (neither the socket proxy nor unrelated containers); CPU % is non-zero under load (for example `docker exec <c> sh -c 'yes > /dev/null'`).
+- [ ] Running and stopped containers from all Docker origins appear and are marked as Homestead-managed or foreign; Import is offered only for foreign containers with a valid accessible Compose source.
 - [ ] Killing the Go process shows the disconnected indicator; the UI reconnects with backoff after restart.
 
 **Quality gate (all in CI)**
