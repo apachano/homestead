@@ -39,9 +39,10 @@ var (
 	semverPattern = regexp.MustCompile(`^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$`)
 	// allowedDownloadHosts restricts HTTPS artifact fetches to trusted release hosts.
 	allowedDownloadHosts = map[string]struct{}{
-		"github.com":                    {},
-		"objects.githubusercontent.com": {},
-		"raw.githubusercontent.com":     {},
+		"github.com":                           {},
+		"objects.githubusercontent.com":        {},
+		"raw.githubusercontent.com":            {},
+		"release-assets.githubusercontent.com": {},
 	}
 )
 
