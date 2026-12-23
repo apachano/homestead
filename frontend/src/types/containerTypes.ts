@@ -1,3 +1,5 @@
+import { isRecord } from '@/utils/typeGuards';
+
 /** Docker container states included in telemetry snapshots. */
 export const CONTAINER_STATUSES = ['created', 'running', 'paused', 'restarting', 'removing', 'exited', 'dead'] as const;
 /** Union of container states exposed by the telemetry API. */
@@ -18,4 +20,28 @@ export interface ContainerTelemetry {
   readonly memory_bytes: number;
   readonly network_rx_bytes: number;
   readonly network_tx_bytes: number;
+}
+
+/**
+ * Checks whether an unknown value matches the complete container telemetry contract.
+ * @param value - Value returned by an API or other untrusted source.
+ * @returns Whether every container telemetry field has a valid runtime type.
+ */
+export function isContainerTelemetry(value: unknown): value is ContainerTelemetry {
+  return isRecord(value) &&
+    typeof value.id === 'string' &&
+    typeof value.name === 'string' &&
+    typeof value.app_name === 'string' &&
+    typeof value.project_name === 'string' &&
+    (value.origin === 'homestead' || value.origin === 'foreign') &&
+    CONTAINER_STATUSES.some((status) => status === value.status) &&
+    typeof value.can_import === 'boolean' &&
+    typeof value.cpu_percent === 'number' &&
+    Number.isFinite(value.cpu_percent) &&
+    typeof value.memory_bytes === 'number' &&
+    Number.isFinite(value.memory_bytes) &&
+    typeof value.network_rx_bytes === 'number' &&
+    Number.isFinite(value.network_rx_bytes) &&
+    typeof value.network_tx_bytes === 'number' &&
+    Number.isFinite(value.network_tx_bytes);
 }

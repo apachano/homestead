@@ -79,8 +79,15 @@ function HomesteadApp(): JSX.Element {
   const displayedAppStatus = (app: AppStack): AppStatus =>
     pendingOperations()[app.app_name]?.status ?? app.status;
 
+  let refreshInProgress = false;
+  let refreshRequested = false;
   /** Refreshes system and application data from the API. */
   const refresh = async (): Promise<void> => {
+    if (refreshInProgress) {
+      refreshRequested = true;
+      return;
+    }
+    refreshInProgress = true;
     try {
       const updatedSystem = await getSystem();
       setSystem(updatedSystem);
@@ -131,6 +138,12 @@ function HomesteadApp(): JSX.Element {
       });
     } catch (refreshError) {
       setError(refreshError instanceof Error ? refreshError.message : 'Could not connect');
+    } finally {
+      refreshInProgress = false;
+      if (refreshRequested) {
+        refreshRequested = false;
+        void refresh();
+      }
     }
   };
 

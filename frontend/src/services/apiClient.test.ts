@@ -67,6 +67,37 @@ describe('mutating API requests', () => {
     );
   });
 
+  it('rejects malformed container telemetry payloads', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify([{
+      id: 'a1b2c3d4e5f6',
+      name: 'outside-web',
+      app_name: '',
+      project_name: '',
+      origin: 'unexpected',
+      status: 'running',
+      can_import: false,
+      cpu_percent: 0,
+      memory_bytes: 0,
+      network_rx_bytes: 0,
+      network_tx_bytes: 0,
+    }]), { status: 200 })));
+
+    await expect(getContainers()).rejects.toThrow('Container API returned invalid container telemetry');
+  });
+
+  it('handles non-JSON mutation errors without throwing a SyntaxError', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('404 page not found', {
+      status: 404,
+      statusText: 'Not Found',
+    })));
+
+    await expect(stopContainer('a1b2c3d4e5f6')).rejects.toMatchObject({
+      name: 'Error',
+      code: 'HTTP_ERROR',
+      message: 'Not Found',
+    });
+  });
+
   it('sets JSON content type for requests without a body', async () => {
     const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 202 }));
     vi.stubGlobal('fetch', fetchMock);

@@ -189,20 +189,32 @@ for container in json.load(sys.stdin):
 }
 
 down() {
-  require_runtime
-  remove_app "$REGULAR_APP"
-  remove_app "$STACK_APP"
+  local command
+  for command in curl docker python3; do
+    if ! command -v "$command" >/dev/null 2>&1; then
+      echo "Required command not found: $command" >&2
+      return 1
+    fi
+  done
+  if ! docker info >/dev/null 2>&1; then
+    echo "Docker is unavailable through $DOCKER_HOST." >&2
+    return 1
+  fi
+  if api "$API_URL/api/apps" >/dev/null; then
+    remove_app "$REGULAR_APP"
+    remove_app "$STACK_APP"
+  else
+    echo "Homestead app API unavailable; skipping app removal and cleaning Docker UAT containers." >&2
+  fi
   local project
-  local -a compatible_projects=()
-  mapfile -t compatible_projects < <(
-    docker ps --all --filter label=com.docker.compose.project \
-      --format '{{.Label "com.docker.compose.project"}}' | sort -u
-  )
-  for project in "${compatible_projects[@]}"; do
+  local projects
+  projects="$(docker ps --all --filter label=com.docker.compose.project \
+    --format '{{.Label "com.docker.compose.project"}}' | sort -u)"
+  while IFS= read -r project; do
     if [[ "$project" == "$COMPATIBLE_PROJECT_PREFIX"* ]]; then
       docker compose --project-name "$project" --file "$COMPATIBLE_COMPOSE" down --volumes --remove-orphans
     fi
-  done
+  done <<< "$projects"
   if docker container inspect "$INCOMPATIBLE_CONTAINER" >/dev/null 2>&1; then
     docker container rm --force "$INCOMPATIBLE_CONTAINER" >/dev/null
   fi

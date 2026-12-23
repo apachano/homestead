@@ -15,12 +15,13 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
+
+	"gopkg.in/yaml.v3"
 
 	"homestead/internal/config"
 	"homestead/internal/system"
-
-	"gopkg.in/yaml.v3"
 )
 
 var (
@@ -32,6 +33,10 @@ var (
 	ErrAlreadyManaged = errors.New("Compose project is already managed")
 	// ErrInvalidCompose indicates that the source cannot be resolved as a Compose project.
 	ErrInvalidCompose = errors.New("invalid Compose project")
+	// ErrContainerNotFound indicates that a Docker container does not exist.
+	ErrContainerNotFound = errors.New("Docker container not found")
+	// ErrProtectedContainer indicates that a Homestead infrastructure container cannot be stopped.
+	ErrProtectedContainer = errors.New("Homestead infrastructure container is protected")
 	// ErrDockerUnavailable indicates that the Docker API rejected or failed a request.
 	ErrDockerUnavailable = errors.New("Docker container API unavailable")
 )
@@ -40,6 +45,8 @@ const (
 	maxComposeFiles = 10
 	maxComposeBytes = 1 << 20
 )
+
+var errOutputLimit = errors.New("command output exceeds limit")
 
 var (
 	containerIDPattern = regexp.MustCompile(`^[a-f0-9]{12,64}$`)
@@ -63,9 +70,11 @@ type Container struct {
 
 // Manager lists Docker containers and records imported Compose projects.
 type Manager struct {
-	cfg    config.Config
-	state  *system.StateStore
-	runner commandRunner
+	cfg           config.Config
+	state         *system.StateStore
+	runner        commandRunner
+	sourceCacheMu sync.Mutex
+	sourceCache   map[string]composeSourceCacheEntry
 }
 
 // commandRequest holds the execution options for one Docker CLI command.
@@ -75,6 +84,7 @@ type commandRequest struct {
 	environment []string
 	directory   string
 	name        string
+	maxOutput   int
 }
 
 // commandRunner executes a command and returns its standard output.
@@ -92,7 +102,64 @@ func (execRunner) Output(ctx context.Context, request commandRequest) ([]byte, e
 	if request.directory != "" {
 		command.Dir = request.directory
 	}
+	if request.maxOutput > 0 {
+		output := &limitedBuffer{limit: request.maxOutput}
+		var stderr bytes.Buffer
+		command.Stdout = output
+		command.Stderr = &stderr
+		err := command.Run()
+		if output.exceeded {
+			return nil, errOutputLimit
+		}
+		if err != nil {
+			if stderr.Len() > 0 {
+				return nil, fmt.Errorf("%w: %s", err, strings.TrimSpace(stderr.String()))
+			}
+			return nil, err
+		}
+		return output.Bytes(), nil
+	}
 	return command.Output()
+}
+
+// limitedBuffer captures command output without retaining bytes beyond its limit.
+type limitedBuffer struct {
+	buffer   bytes.Buffer
+	limit    int
+	exceeded bool
+}
+
+// Write captures bytes up to the configured limit and reports output overflow.
+func (buffer *limitedBuffer) Write(data []byte) (int, error) {
+	remaining := buffer.limit - buffer.buffer.Len()
+	if remaining <= 0 {
+		buffer.exceeded = true
+		return 0, errOutputLimit
+	}
+	if len(data) > remaining {
+		_, _ = buffer.buffer.Write(data[:remaining])
+		buffer.exceeded = true
+		return remaining, errOutputLimit
+	}
+	return buffer.buffer.Write(data)
+}
+
+// Bytes returns the bounded command output.
+func (buffer *limitedBuffer) Bytes() []byte {
+	return buffer.buffer.Bytes()
+}
+
+// composeSourceFile records the metadata used to invalidate cached Compose parsing.
+type composeSourceFile struct {
+	path    string
+	size    int64
+	modTime time.Time
+}
+
+// composeSourceCacheEntry stores a parsed result for one resolved source file set.
+type composeSourceCacheEntry struct {
+	files       []composeSourceFile
+	hasServices bool
 }
 
 // dockerContainer holds the subset of `docker ps` output used by the inventory.
@@ -105,7 +172,10 @@ type dockerContainer struct {
 
 // NewManager creates a Docker container manager.
 func NewManager(cfg config.Config, state *system.StateStore) *Manager {
-	return &Manager{cfg: cfg, state: state, runner: execRunner{}}
+	return &Manager{
+		cfg: cfg, state: state, runner: execRunner{},
+		sourceCache: make(map[string]composeSourceCacheEntry),
+	}
 }
 
 // List returns running and stopped containers, including those not created by Homestead.
@@ -147,10 +217,13 @@ func (manager *Manager) Start(ctx context.Context, id string) error {
 	if !containerIDPattern.MatchString(id) {
 		return ErrInvalidContainerID
 	}
+	if _, err := manager.inspectLabels(ctx, id); err != nil {
+		return err
+	}
 	if _, err := manager.run(ctx, commandRequest{
 		timeout: 30 * time.Second, arguments: []string{"start", id},
 	}); err != nil {
-		return fmt.Errorf("start Docker container: %w", err)
+		return dockerCommandError("start Docker container", err)
 	}
 	return nil
 }
@@ -160,10 +233,17 @@ func (manager *Manager) Stop(ctx context.Context, id string) error {
 	if !containerIDPattern.MatchString(id) {
 		return ErrInvalidContainerID
 	}
+	labels, err := manager.inspectLabels(ctx, id)
+	if err != nil {
+		return err
+	}
+	if labels["com.docker.compose.project"] == "homestead" {
+		return ErrProtectedContainer
+	}
 	if _, err := manager.run(ctx, commandRequest{
 		timeout: 30 * time.Second, arguments: []string{"stop", "--time", "10", id},
 	}); err != nil {
-		return fmt.Errorf("stop Docker container: %w", err)
+		return dockerCommandError("stop Docker container", err)
 	}
 	return nil
 }
@@ -194,11 +274,14 @@ func (manager *Manager) Import(ctx context.Context, id string) (system.ImportedP
 	for _, composeFile := range composeFiles {
 		arguments = append(arguments, "-f", composeFile)
 	}
-	arguments = append(arguments, "config", "--format", "yaml")
+	arguments = append(arguments, "config", "--format", "yaml", "--no-interpolate", "--no-env-resolution")
 	composeYAML, err := manager.run(ctx, commandRequest{
-		timeout: 30 * time.Second, directory: projectDirectory, arguments: arguments,
+		timeout: 30 * time.Second, directory: projectDirectory, arguments: arguments, maxOutput: maxComposeBytes,
 	})
 	if err != nil {
+		if errors.Is(err, errOutputLimit) {
+			return system.ImportedProject{}, "", ErrInvalidCompose
+		}
 		return system.ImportedProject{}, "", fmt.Errorf("resolve imported Compose project: %w", err)
 	}
 	if len(composeYAML) > maxComposeBytes || !validCompose(composeYAML) {
@@ -238,13 +321,30 @@ func (manager *Manager) inspectLabels(ctx context.Context, id string) (map[strin
 		timeout: 10 * time.Second, arguments: []string{"inspect", "--format={{json .Config.Labels}}", id},
 	})
 	if err != nil {
-		return nil, fmt.Errorf("inspect Docker container: %w", err)
+		return nil, dockerCommandError("inspect Docker container", err)
 	}
 	var labels map[string]string
-	if err := json.Unmarshal(output, &labels); err != nil || labels == nil {
-		return nil, ErrNotImportable
+	if err := json.Unmarshal(output, &labels); err != nil {
+		return nil, fmt.Errorf("%w: decode Docker container labels: %v", ErrDockerUnavailable, err)
+	}
+	if labels == nil {
+		labels = make(map[string]string)
 	}
 	return labels, nil
+}
+
+// dockerCommandError maps Docker CLI failures to stable API-facing errors.
+func dockerCommandError(action string, err error) error {
+	errorText := err.Error()
+	var exitError *exec.ExitError
+	if errors.As(err, &exitError) && len(exitError.Stderr) > 0 {
+		errorText += " " + string(exitError.Stderr)
+	}
+	lowerError := strings.ToLower(errorText)
+	if strings.Contains(lowerError, "no such container") || strings.Contains(lowerError, "no such object") {
+		return fmt.Errorf("%w: %s", ErrContainerNotFound, action)
+	}
+	return fmt.Errorf("%w: %s: %w", ErrDockerUnavailable, action, err)
 }
 
 // managedAppName resolves a Compose project to a persisted Homestead app or import.
@@ -270,6 +370,24 @@ func (manager *Manager) hasComposeSource(labels map[string]string) bool {
 	if err != nil {
 		return false
 	}
+	fileStates := make([]composeSourceFile, 0, len(files))
+	for _, file := range files {
+		fileInfo, err := os.Stat(file)
+		if err != nil {
+			return false
+		}
+		fileStates = append(fileStates, composeSourceFile{
+			path: file, size: fileInfo.Size(), modTime: fileInfo.ModTime(),
+		})
+	}
+	cacheKey := strings.Join(files, "\x00")
+	manager.sourceCacheMu.Lock()
+	if cached, exists := manager.sourceCache[cacheKey]; exists && sameComposeSourceFiles(cached.files, fileStates) {
+		manager.sourceCacheMu.Unlock()
+		return cached.hasServices
+	}
+	manager.sourceCacheMu.Unlock()
+
 	hasServices := false
 	totalBytes := int64(0)
 	for _, file := range files {
@@ -290,11 +408,31 @@ func (manager *Manager) hasComposeSource(labels map[string]string) bool {
 			Services map[string]yaml.Node `yaml:"services"`
 		}
 		if err := yaml.Unmarshal(document, &composeFile); err != nil {
-			return false
+			hasServices = false
+			break
 		}
 		hasServices = hasServices || len(composeFile.Services) > 0
 	}
+	manager.sourceCacheMu.Lock()
+	if manager.sourceCache == nil {
+		manager.sourceCache = make(map[string]composeSourceCacheEntry)
+	}
+	manager.sourceCache[cacheKey] = composeSourceCacheEntry{files: fileStates, hasServices: hasServices}
+	manager.sourceCacheMu.Unlock()
 	return hasServices
+}
+
+// sameComposeSourceFiles compares resolved paths and metadata for cache invalidation.
+func sameComposeSourceFiles(left, right []composeSourceFile) bool {
+	if len(left) != len(right) {
+		return false
+	}
+	for index := range left {
+		if left[index] != right[index] {
+			return false
+		}
+	}
+	return true
 }
 
 // run executes a Docker CLI command with a bounded context and minimal environment.
@@ -373,11 +511,15 @@ func importSource(labels map[string]string) ([]string, string, error) {
 		if !filepath.IsAbs(file) {
 			file = filepath.Join(projectDirectory, file)
 		}
-		if extension := strings.ToLower(filepath.Ext(file)); extension != ".yml" && extension != ".yaml" {
-			return nil, "", ErrNotImportable
-		}
 		resolved, err := filepath.EvalSymlinks(file)
 		if err != nil {
+			return nil, "", ErrNotImportable
+		}
+		relative, err := filepath.Rel(projectDirectory, resolved)
+		if err != nil || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
+			return nil, "", ErrNotImportable
+		}
+		if extension := strings.ToLower(filepath.Ext(resolved)); extension != ".yml" && extension != ".yaml" {
 			return nil, "", ErrNotImportable
 		}
 		fileInfo, err := os.Stat(resolved)
@@ -420,8 +562,8 @@ func importDirectoryName(projectName string) string {
 		}
 	}
 	base := strings.Trim(sanitized.String(), "-")
-	if len(base) > 24 {
-		base = strings.Trim(base[:24], "-")
+	if len(base) > 23 {
+		base = strings.Trim(base[:23], "-")
 	}
 	hash := sha256.Sum256([]byte(projectName))
 	return base + "-" + hex.EncodeToString(hash[:4])

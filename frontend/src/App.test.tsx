@@ -323,11 +323,11 @@ describe('application lifecycle controls', () => {
     render(() => <App />);
     expect(await screen.findByText('outside-web')).toBeTruthy();
     expect(screen.getByText('Foreign')).toBeTruthy();
-    await fireEvent.click(screen.getByRole('button', { name: 'Stop' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Stop outside-web' }));
 
     await waitFor(() => {
       expect(api.stopContainer).toHaveBeenCalledWith(foreignRunningContainer.id);
-      expect(screen.getByRole('button', { name: 'Start' })).toBeTruthy();
+      expect(screen.getByRole('button', { name: 'Start outside-web' })).toBeTruthy();
     });
   });
 
@@ -364,10 +364,60 @@ describe('application lifecycle controls', () => {
 
     render(() => <App />);
     await screen.findByText('importable-web');
-    expect(screen.getAllByRole('button', { name: 'Import' })).toHaveLength(1);
-    await fireEvent.click(screen.getByRole('button', { name: 'Import' }));
+    expect(screen.getAllByRole('button', { name: 'Import importable-web' })).toHaveLength(1);
+    await fireEvent.click(screen.getByRole('button', { name: 'Import importable-web' }));
 
     await waitFor(() => expect(api.importContainer).toHaveBeenCalledWith('a1b2c3d4e5f6'));
+  });
+
+  it('shows Importing on the import button and keeps lifecycle labels unchanged', async () => {
+    api.getContainers.mockResolvedValue([{
+      id: 'a1b2c3d4e5f6',
+      name: 'importable-web',
+      app_name: '',
+      project_name: 'outside',
+      origin: 'foreign',
+      status: 'running',
+      can_import: true,
+      cpu_percent: 0,
+      memory_bytes: 0,
+      network_rx_bytes: 0,
+      network_tx_bytes: 0,
+    }]);
+    api.importContainer.mockReturnValue(new Promise<void>(() => {}));
+
+    render(() => <App />);
+    await screen.findByText('importable-web');
+    await fireEvent.click(screen.getByRole('button', { name: 'Import importable-web' }));
+
+    const importButton = await screen.findByRole('button', { name: 'Importing importable-web' });
+    const lifecycleButton = screen.getByRole('button', { name: 'Stop importable-web' });
+    expect(importButton.textContent).toBe('Importing...');
+    expect(lifecycleButton.textContent).toBe('Stop');
+    expect((lifecycleButton as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('disables Stop for Homestead infrastructure containers', async () => {
+    api.getContainers.mockResolvedValue([{
+      id: 'a1b2c3d4e5f6',
+      name: 'homestead-docker-socket-proxy',
+      app_name: '',
+      project_name: 'homestead',
+      origin: 'homestead',
+      status: 'running',
+      can_import: false,
+      cpu_percent: 0,
+      memory_bytes: 0,
+      network_rx_bytes: 0,
+      network_tx_bytes: 0,
+    }]);
+
+    render(() => <App />);
+    await screen.findByText('homestead-docker-socket-proxy');
+
+    const stopButton = screen.getByRole('button', { name: 'Stop homestead-docker-socket-proxy' });
+    expect((stopButton as HTMLButtonElement).disabled).toBe(true);
+    expect(stopButton.getAttribute('title')).toBe('Homestead infrastructure containers cannot be stopped');
   });
 
   it('hides the container heading and inventory when there are no containers', async () => {

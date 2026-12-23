@@ -46,10 +46,18 @@ type Router struct {
 	cfg     config.Config
 	state   *system.StateStore
 	manager *compose.Manager
-	docker  *docker.Manager
+	docker  containerManager
 	catalog marketplace.Catalog
 	mux     *http.ServeMux
 	static  http.Handler
+}
+
+// containerManager is the API-facing subset of Docker container operations.
+type containerManager interface {
+	List(context.Context) ([]docker.Container, error)
+	Start(context.Context, string) error
+	Stop(context.Context, string) error
+	Import(context.Context, string) (system.ImportedProject, string, error)
 }
 
 // NewRouter creates the API router.
@@ -268,12 +276,19 @@ func (router *Router) containerLifecycle(
 ) {
 	id := r.PathValue("id")
 	if err := operation(r.Context(), id); err != nil {
-		if errors.Is(err, docker.ErrInvalidContainerID) {
+		switch {
+		case errors.Is(err, docker.ErrInvalidContainerID):
 			writeServiceError(w, http.StatusBadRequest, "invalid container ID")
-			return
+		case errors.Is(err, docker.ErrContainerNotFound):
+			writeServiceError(w, http.StatusNotFound, "container not found")
+		case errors.Is(err, docker.ErrProtectedContainer):
+			writeServiceError(w, http.StatusConflict, "Homestead infrastructure containers cannot be stopped")
+		case errors.Is(err, docker.ErrDockerUnavailable):
+			writeServiceError(w, http.StatusServiceUnavailable, "Docker container operation is unavailable")
+		default:
+			slog.Error("Docker container operation failed", "container_id", id, "error", err)
+			writeInternalError(w, err)
 		}
-		slog.Error("Docker container operation failed", "container_id", id, "error", err)
-		writeInternalError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusAccepted, map[string]string{"status": "accepted"})
@@ -290,8 +305,12 @@ func (router *Router) handleImportContainer(w http.ResponseWriter, r *http.Reque
 			writeServiceError(w, http.StatusUnprocessableEntity, "container has no accessible Compose file")
 		case errors.Is(err, docker.ErrAlreadyManaged):
 			writeServiceError(w, http.StatusConflict, "Compose project is already managed")
+		case errors.Is(err, docker.ErrContainerNotFound):
+			writeServiceError(w, http.StatusNotFound, "container not found")
 		case errors.Is(err, docker.ErrInvalidCompose):
 			writeServiceError(w, http.StatusUnprocessableEntity, "Compose project is not valid")
+		case errors.Is(err, docker.ErrDockerUnavailable):
+			writeServiceError(w, http.StatusServiceUnavailable, "Docker container import is unavailable")
 		default:
 			slog.Error("could not import Docker Compose project", "container_id", r.PathValue("id"), "error", err)
 			writeInternalError(w, err)

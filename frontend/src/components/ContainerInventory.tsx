@@ -2,6 +2,7 @@ import { For, Show, type Accessor, type JSX } from 'solid-js';
 
 import appStyles from '@/App.module.css';
 import type { ContainerOperation, ContainerTelemetry } from '@/types/containerTypes';
+
 import styles from './ContainerInventory.module.css';
 
 /** Container discovery results and actions used by the dashboard inventory. */
@@ -34,12 +35,14 @@ export function ContainerInventory(props: ContainerInventoryProps): JSX.Element 
               const operation = (): ContainerOperation | undefined => props.pending()[container.id];
               const isBusy = (): boolean => operation() !== undefined;
               const isActive = (): boolean => container.status === 'running' || container.status === 'paused';
+              const isProtectedInfrastructure = (): boolean =>
+                container.origin === 'homestead' && !container.app_name && container.project_name === 'homestead';
+              const stopIsProtected = (): boolean => isActive() && isProtectedInfrastructure();
               const canStartOrStop = (): boolean =>
                 container.status !== 'restarting' && container.status !== 'removing';
               const statusText = (): string => {
                 if (operation() === 'starting') return 'Starting...';
                 if (operation() === 'stopping') return 'Stopping...';
-                if (operation() === 'importing') return 'Importing...';
                 return isActive() ? 'Stop' : 'Start';
               };
               const handleLifecycle = (): void => {
@@ -64,7 +67,9 @@ export function ContainerInventory(props: ContainerInventoryProps): JSX.Element 
                     <button
                       type="button"
                       class={appStyles.secondaryButton}
-                      disabled={isBusy() || !props.dockerReachable() || !canStartOrStop()}
+                      aria-label={`${isActive() ? 'Stop' : 'Start'} ${container.name}`}
+                      title={stopIsProtected() ? 'Homestead infrastructure containers cannot be stopped' : undefined}
+                      disabled={isBusy() || !props.dockerReachable() || !canStartOrStop() || stopIsProtected()}
                       onClick={handleLifecycle}
                     >
                       {statusText()}
@@ -73,10 +78,11 @@ export function ContainerInventory(props: ContainerInventoryProps): JSX.Element 
                       <button
                         type="button"
                         class={appStyles.secondaryButton}
+                        aria-label={`${operation() === 'importing' ? 'Importing' : 'Import'} ${container.name}`}
                         disabled={isBusy() || !props.dockerReachable()}
                         onClick={() => props.onImport(container.id)}
                       >
-                        Import
+                        {operation() === 'importing' ? 'Importing...' : 'Import'}
                       </button>
                     </Show>
                   </div>

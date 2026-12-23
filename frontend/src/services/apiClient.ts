@@ -1,5 +1,6 @@
 import type { AppLogs, AppStack, MarketplaceApp, SystemState } from '@/types/appTypes';
-import type { ContainerTelemetry } from '@/types/containerTypes';
+import { isContainerTelemetry, type ContainerTelemetry } from '@/types/containerTypes';
+import { isRecord } from '@/utils/typeGuards';
 
 /** Structured error details returned by the API. */
 export interface ApiError {
@@ -32,8 +33,19 @@ async function mutate(method: string, path: string, body?: unknown): Promise<voi
   }
   const response = await fetch(path, init);
   if (!response.ok) {
-    const payload = await response.json() as { error?: ApiError };
-    throw new HomesteadApiError(payload.error?.code ?? 'HTTP_ERROR', payload.error?.message ?? response.statusText);
+    const responseBody = await response.text();
+    let payload: unknown;
+    try {
+      payload = JSON.parse(responseBody);
+    } catch (parseError) {
+      if (!(parseError instanceof SyntaxError)) throw parseError;
+    }
+    const details = isRecord(payload) && isRecord(payload.error) ? payload.error : undefined;
+    const code = typeof details?.code === 'string' ? details.code : 'HTTP_ERROR';
+    const message = typeof details?.message === 'string'
+      ? details.message
+      : response.statusText || `HTTP ${response.status}`;
+    throw new HomesteadApiError(code, message);
   }
 }
 
@@ -82,7 +94,17 @@ export async function getContainers(): Promise<ContainerTelemetry[]> {
     throw new Error('Docker container listing is unavailable. Check that the Docker socket proxy is running and allows container listing.');
   }
   if (!response.ok) throw new Error(`Could not load Docker containers (HTTP ${response.status})`);
-  return await response.json() as ContainerTelemetry[];
+  let payload: unknown;
+  try {
+    payload = await response.json();
+  } catch (parseError) {
+    if (!(parseError instanceof SyntaxError)) throw parseError;
+    throw new Error('Container API returned invalid JSON');
+  }
+  if (!Array.isArray(payload) || !payload.every(isContainerTelemetry)) {
+    throw new Error('Container API returned invalid container telemetry');
+  }
+  return payload;
 }
 
 /**
