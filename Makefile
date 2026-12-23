@@ -1,4 +1,9 @@
-.PHONY: help dev build test lint type-check pre-commit dev-logs deploy install clean uat-up uat-status uat-down
+.PHONY: help dev build test lint type-check pre-commit dev-logs deploy install install-debian clean uat-up uat-status uat-down
+
+VERSION ?= $(shell git describe --tags --always 2>/dev/null || echo dev)
+COMMIT ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
+BUILD_TIME ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
+LDFLAGS := -X homestead/internal/buildinfo.Version=$(VERSION) -X homestead/internal/buildinfo.Commit=$(COMMIT) -X homestead/internal/buildinfo.BuildTime=$(BUILD_TIME)
 
 help:
 	@echo "make dev          Start backend and frontend development servers"
@@ -12,6 +17,7 @@ help:
 	@echo "make uat-status   Show the UAT containers in Homestead's inventory"
 	@echo "make uat-down     Stop and remove the named UAT containers"
 	@echo "make install      Install the native binary and systemd service"
+	@echo "make install-debian Install versioned releases layout and homestead-updater"
 	@echo "make dev-logs     Tail development Docker logs"
 
 dev:
@@ -28,7 +34,8 @@ build:
 	cd frontend && npm install && npm run build
 	rm -rf backend/internal/api/static/*
 	cp -R frontend/dist/. backend/internal/api/static/
-	cd backend && go mod tidy && go build -o ../homestead-manager ./cmd/homestead-manager
+	cd backend && go mod tidy && go build -ldflags "$(LDFLAGS)" -o ../homestead-manager ./cmd/homestead-manager
+	cd backend && go build -ldflags "$(LDFLAGS)" -o ../homestead-updater ./cmd/homestead-updater
 
 test:
 	cd backend && go test -race ./...
@@ -75,5 +82,8 @@ install: build
 	sudo systemctl daemon-reload
 	sudo systemctl enable --now homestead-manager
 
+install-debian: build
+	bash scripts/install-debian.sh
+
 clean:
-	rm -rf frontend/node_modules frontend/dist backend/internal/api/static/* homestead-manager
+	rm -rf frontend/node_modules frontend/dist backend/internal/api/static/* homestead-manager homestead-updater

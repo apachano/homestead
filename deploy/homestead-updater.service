@@ -1,0 +1,16 @@
+[Unit]
+Description=Homestead Manager Privileged Updater
+Requires=homestead-updater.socket
+After=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/sbin/homestead-updater -serve
+User=root
+Group=root
+RuntimeDirectory=homestead-updater
+StateDirectory=homestead-updater
+StateDirectoryMode=0755
+EnvironmentFile=-/etc/homestead/update.conf
+PrivateTmp=true
+ProtectHome=true

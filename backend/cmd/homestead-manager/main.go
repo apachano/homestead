@@ -3,6 +3,8 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"flag"
 	"log/slog"
 	"net/http"
 	"os"
@@ -12,13 +14,23 @@ import (
 	"time"
 
 	"homestead/internal/api"
+	"homestead/internal/buildinfo"
 	"homestead/internal/compose"
 	"homestead/internal/config"
 	"homestead/internal/system"
+	"homestead/internal/updater"
 )
 
 // main loads configuration, starts the API and proxy, and shuts down on signals.
 func main() {
+	showVersion := flag.Bool("version", false, "print build version metadata as JSON and exit")
+	flag.Parse()
+	if *showVersion {
+		encoder := json.NewEncoder(os.Stdout)
+		_ = encoder.Encode(buildinfo.Current())
+		return
+	}
+
 	cfg, err := config.Load()
 	if err != nil {
 		slog.Error("configuration failed", "error", err)
@@ -47,6 +59,22 @@ func main() {
 		os.Exit(1)
 	}
 
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	updaterClient := updater.NewSocketClient(cfg.UpdaterSocket)
+	var checker *updater.Checker
+	if cfg.UpdateEnabled {
+		checker = updater.NewChecker(updater.CheckerOptions{
+			CurrentVersion: buildinfo.Version,
+			Channel:        cfg.UpdateChannel,
+			ManifestURL:    cfg.UpdateManifestURL,
+			Interval:       cfg.UpdateCheckInterval,
+		})
+		go checker.Run(ctx)
+	}
+	router.ConfigureUpdates(updaterClient, checker)
+
 	router.Static(api.StaticFS())
 
 	server := &http.Server{
@@ -73,8 +101,6 @@ func main() {
 		}
 	}()
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 	<-ctx.Done()
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)

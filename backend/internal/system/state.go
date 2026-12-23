@@ -30,8 +30,12 @@ type ImportedProject struct {
 	AppName string `json:"app_name"`
 }
 
+// CurrentSchemaVersion is the current state.json schema version.
+const CurrentSchemaVersion = 1
+
 // State is the persisted Homestead state.
 type State struct {
+	SchemaVersion    int                        `json:"schema_version"`
 	ServerName       string                     `json:"server_name"`
 	IsConfigured     bool                       `json:"is_configured"`
 	Apps             map[string]AppRecord       `json:"apps"`
@@ -50,6 +54,7 @@ func NewStateStore(path string) (*StateStore, error) {
 	store := &StateStore{
 		path: path,
 		state: State{
+			SchemaVersion:    CurrentSchemaVersion,
 			Apps:             make(map[string]AppRecord),
 			ImportedProjects: make(map[string]ImportedProject),
 		},
@@ -70,6 +75,9 @@ func NewStateStore(path string) (*StateStore, error) {
 	if err := json.Unmarshal(data, &store.state); err != nil {
 		return nil, fmt.Errorf("decode state: %w", err)
 	}
+	if store.state.SchemaVersion == 0 {
+		store.state.SchemaVersion = CurrentSchemaVersion
+	}
 	if store.state.Apps == nil {
 		store.state.Apps = make(map[string]AppRecord)
 	}
@@ -84,6 +92,7 @@ func (store *StateStore) Snapshot() State {
 	store.mutex.RLock()
 	defer store.mutex.RUnlock()
 	result := State{
+		SchemaVersion:    store.state.SchemaVersion,
 		ServerName:       store.state.ServerName,
 		IsConfigured:     store.state.IsConfigured,
 		Apps:             make(map[string]AppRecord, len(store.state.Apps)),

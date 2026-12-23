@@ -33,6 +33,7 @@ go.work.sum
 frontend/node_modules/
 frontend/dist/
 /homestead-manager
+/homestead-updater
 
 # Generated frontend embed content
 backend/internal/api/static/*

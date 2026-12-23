@@ -1,0 +1,166 @@
+name: Release Homestead Manager
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: Release channel
+        required: true
+        default: stable
+        type: choice
+        options:
+          - stable
+          - beta
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: backend/go.mod
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Run pre-commit checks
+        run: |
+          cd frontend && npm ci
+          cd ..
+          make pre-commit
+
+      - name: Build frontend
+        run: |
+          cd frontend && npm run build
+          rm -rf ../backend/internal/api/static/*
+          cp -R dist/. ../backend/internal/api/static/
+
+      - name: Build signed release artifacts
+        id: build_release
+        env:
+          SIGNING_KEY: ${{ secrets.HOMESTEAD_RELEASE_SIGNING_KEY }}
+          INPUT_CHANNEL: ${{ github.event.inputs.channel || '' }}
+        run: |
+          set -euo pipefail
+          if [ -z "$SIGNING_KEY" ]; then
+            echo "HOMESTEAD_RELEASE_SIGNING_KEY secret is not configured" >&2
+            exit 1
+          fi
+          RAW_TAG="${GITHUB_REF_NAME}"
+          VERSION="${RAW_TAG#v}"
+          if [ -n "$INPUT_CHANNEL" ]; then
+            CHANNEL="$INPUT_CHANNEL"
+          elif [[ "$VERSION" == *-* ]]; then
+            CHANNEL="beta"
+          else
+            CHANNEL="stable"
+          fi
+          if [ "$CHANNEL" = "beta" ]; then
+            IS_PRERELEASE="true"
+            MANIFEST_NAME="manager-release-beta.json"
+          else
+            IS_PRERELEASE="false"
+            MANIFEST_NAME="manager-release.json"
+          fi
+          echo "channel=${CHANNEL}" >> "$GITHUB_OUTPUT"
+          echo "prerelease=${IS_PRERELEASE}" >> "$GITHUB_OUTPUT"
+          echo "manifest_name=${MANIFEST_NAME}" >> "$GITHUB_OUTPUT"
+
+          COMMIT="$(git rev-parse --short HEAD)"
+          BUILD_TIME="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          EXPIRES_AT="$(date -u -d '+90 days' +%Y-%m-%dT%H:%M:%SZ)"
+          mkdir -p dist-release
+
+          LDFLAGS="-s -w -X homestead/internal/buildinfo.Version=${VERSION} -X homestead/internal/buildinfo.Commit=${COMMIT} -X homestead/internal/buildinfo.BuildTime=${BUILD_TIME}"
+          for ARCH in amd64 arm64; do
+            STAGE="dist-release/stage-${ARCH}"
+            mkdir -p "$STAGE"
+            (cd backend && CGO_ENABLED=0 GOOS=linux GOARCH="$ARCH" go build -ldflags "$LDFLAGS" -o "../${STAGE}/homestead-manager" ./cmd/homestead-manager)
+            (cd backend && CGO_ENABLED=0 GOOS=linux GOARCH="$ARCH" go build -ldflags "$LDFLAGS" -o "../${STAGE}/homestead-updater" ./cmd/homestead-updater)
+            tar -C "$STAGE" -czf "dist-release/homestead-manager-linux-${ARCH}.tar.gz" homestead-manager
+            tar -C "$STAGE" -czf "dist-release/homestead-updater-linux-${ARCH}.tar.gz" homestead-updater
+          done
+
+          SHA_AMD64="$(sha256sum dist-release/homestead-manager-linux-amd64.tar.gz | awk '{print $1}')"
+          SIZE_AMD64="$(stat -c%s dist-release/homestead-manager-linux-amd64.tar.gz)"
+          SHA_ARM64="$(sha256sum dist-release/homestead-manager-linux-arm64.tar.gz | awk '{print $1}')"
+          SIZE_ARM64="$(stat -c%s dist-release/homestead-manager-linux-arm64.tar.gz)"
+          REPO="${GITHUB_REPOSITORY}"
+          BASE_URL="https://github.com/${REPO}/releases/download/${RAW_TAG}"
+          NOTES="Homestead Manager ${RAW_TAG}"
+
+          python3 - <<PYEOF
+          import json
+          manifest = {
+              "schema_version": 1,
+              "channel": "${CHANNEL}",
+              "version": "${VERSION}",
+              "released_at": "${BUILD_TIME}",
+              "expires_at": "${EXPIRES_AT}",
+              "min_supported_version": "0.0.0",
+              "release_notes": "${NOTES}",
+              "artifacts": {
+                  "linux/amd64": {
+                      "url": "${BASE_URL}/homestead-manager-linux-amd64.tar.gz",
+                      "sha256": "${SHA_AMD64}",
+                      "size": int("${SIZE_AMD64}"),
+                  },
+                  "linux/arm64": {
+                      "url": "${BASE_URL}/homestead-manager-linux-arm64.tar.gz",
+                      "sha256": "${SHA_ARM64}",
+                      "size": int("${SIZE_ARM64}"),
+                  },
+              },
+          }
+          with open("dist-release/${MANIFEST_NAME}", "w") as handle:
+              json.dump(manifest, handle, indent=2)
+              handle.write("\n")
+          PYEOF
+
+          KEY_FILE="$(mktemp)"
+          trap 'rm -f "$KEY_FILE"' EXIT
+          printf '%s\n' "$SIGNING_KEY" > "$KEY_FILE"
+          openssl pkeyutl -sign -inkey "$KEY_FILE" -rawin -in "dist-release/${MANIFEST_NAME}" | base64 -w0 > "dist-release/${MANIFEST_NAME}.sig"
+          printf '\n' >> "dist-release/${MANIFEST_NAME}.sig"
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          prerelease: ${{ steps.build_release.outputs.prerelease == 'true' }}
+          files: |
+            dist-release/homestead-manager-linux-amd64.tar.gz
+            dist-release/homestead-manager-linux-arm64.tar.gz
+            dist-release/homestead-updater-linux-amd64.tar.gz
+            dist-release/homestead-updater-linux-arm64.tar.gz
+            dist-release/${{ steps.build_release.outputs.manifest_name }}
+            dist-release/${{ steps.build_release.outputs.manifest_name }}.sig
+          generate_release_notes: true
+
+      - name: Update rolling beta channel manifest
+        if: steps.build_release.outputs.channel == 'beta'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if gh release view beta >/dev/null 2>&1; then
+            gh release upload beta dist-release/manager-release-beta.json dist-release/manager-release-beta.json.sig --clobber
+          else
+            gh release create beta dist-release/manager-release-beta.json dist-release/manager-release-beta.json.sig \
+              --prerelease --title "Beta Channel" --notes "Rolling signed manifest for the beta update channel."
+          fi
