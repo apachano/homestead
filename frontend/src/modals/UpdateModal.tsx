@@ -47,7 +47,7 @@ export function UpdateModal(props: UpdateModalProps): JSX.Element {
     if (event.target === event.currentTarget) props.onClose();
   };
 
-  const pollUntilVersion = (targetVersion: string, attempt = 0): void => {
+  const pollUntilVersion = (targetVersion: string, previousFinishedAt: string, attempt = 0): void => {
     if (attempt >= RECONNECT_MAX_ATTEMPTS) {
       setIsWorking(false);
       setErrorMessage('Timed out waiting for Homestead Manager to restart.');
@@ -65,15 +65,24 @@ export function UpdateModal(props: UpdateModalProps): JSX.Element {
             props.onUpdated();
             return;
           }
-          if (latest.last_result?.state === 'rolled_back' && latest.last_result.target_version === targetVersion) {
+          const result = latest.last_result;
+          const isNewResult = result !== undefined && result.finished_at !== previousFinishedAt;
+          if (isNewResult && result.state === 'rolled_back' && result.target_version === targetVersion) {
             setIsWorking(false);
+            setLocalMessage('');
             setErrorMessage(`Update failed and rolled back to v${latest.current_version}.`);
+            return;
+          }
+          if (isNewResult && result.state === 'failed' && result.target_version === targetVersion && !latest.in_progress) {
+            setIsWorking(false);
+            setLocalMessage('');
+            setErrorMessage(result.reason ?? `Update to v${targetVersion} failed.`);
             return;
           }
         } catch {
           // Expected briefly while homestead-manager restarts.
         }
-        pollUntilVersion(targetVersion, attempt + 1);
+        pollUntilVersion(targetVersion, previousFinishedAt, attempt + 1);
       })();
     }, RECONNECT_POLL_MS);
   };
@@ -109,12 +118,13 @@ export function UpdateModal(props: UpdateModalProps): JSX.Element {
   const handleApply = async (): Promise<void> => {
     const candidate = props.status()?.available_update;
     if (!candidate) return;
+    const previousFinishedAt = props.status()?.last_result?.finished_at ?? '';
     setIsWorking(true);
     setErrorMessage('');
     setLocalMessage(`Starting update to v${candidate.version}...`);
     try {
       await applyUpdate(candidate.version);
-      pollUntilVersion(candidate.version);
+      pollUntilVersion(candidate.version, previousFinishedAt);
     } catch (applyError) {
       setIsWorking(false);
       setErrorMessage(applyError instanceof Error ? applyError.message : 'Could not start update');
@@ -125,12 +135,13 @@ export function UpdateModal(props: UpdateModalProps): JSX.Element {
     const previousVersion = props.status()?.previous_version;
     if (!previousVersion) return;
     if (!window.confirm(`Roll back to v${previousVersion}? Running containers will not restart.`)) return;
+    const previousFinishedAt = props.status()?.last_result?.finished_at ?? '';
     setIsWorking(true);
     setErrorMessage('');
     setLocalMessage(`Rolling back to v${previousVersion}...`);
     try {
       await rollbackUpdate();
-      pollUntilVersion(previousVersion);
+      pollUntilVersion(previousVersion, previousFinishedAt);
     } catch (rollbackError) {
       setIsWorking(false);
       setErrorMessage(rollbackError instanceof Error ? rollbackError.message : 'Could not start rollback');
@@ -142,7 +153,11 @@ export function UpdateModal(props: UpdateModalProps): JSX.Element {
     Boolean(props.status()?.available_update && props.status()?.updater_available && !hasActiveOps() && !isWorking());
   const canRollback = (): boolean =>
     Boolean(props.status()?.previous_version && props.status()?.updater_available && !hasActiveOps() && !isWorking());
-  const progressText = (): string => streamEvent()?.message ?? localMessage();
+  const progressText = (): string => {
+    const event = streamEvent();
+    if (event && event.stage !== 'failed') return event.message;
+    return localMessage();
+  };
 
   return (
     <div class={styles.backdrop} onClick={handleBackdropClick}>
