@@ -40,6 +40,7 @@ var ErrUpdaterUnavailable = errors.New("updater service unavailable")
 type Request struct {
 	Action  string `json:"action"`
 	Version string `json:"version,omitempty"`
+	Channel string `json:"channel,omitempty"`
 }
 
 // Response is a newline-delimited JSON message streamed back by homestead-updater.

@@ -99,6 +99,7 @@ func (router *Router) routes() {
 	router.mux.HandleFunc("POST /api/system/rename", router.handleRename)
 	router.mux.HandleFunc("GET /api/updates/status", router.handleUpdateStatus)
 	router.mux.HandleFunc("POST /api/updates/check", router.handleUpdateCheck)
+	router.mux.HandleFunc("PATCH /api/updates/channel", router.handleUpdateChannel)
 	router.mux.HandleFunc("POST /api/updates/apply", router.handleUpdateApply)
 	router.mux.HandleFunc("POST /api/updates/rollback", router.handleUpdateRollback)
 	router.mux.HandleFunc("GET /api/updates/events", router.handleUpdateEvents)
@@ -294,7 +295,7 @@ func (router *Router) handleSystem(w http.ResponseWriter, r *http.Request) {
 		ServerName: state.ServerName, IsConfigured: state.IsConfigured,
 		Hostnames: hostnames, DockerReachable: dockerReachable(router.cfg.DockerHost),
 		Version: info.Version, Commit: info.Commit, BuildTime: info.BuildTime,
-		UpdateChannel: router.cfg.UpdateChannel,
+		UpdateChannel: router.activeUpdateChannel(),
 	})
 }
 

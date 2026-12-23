@@ -1,6 +1,6 @@
 import type { AppLogs, AppStack, MarketplaceApp, SystemState } from '@/types/appTypes';
 import { isContainerTelemetry, type ContainerTelemetry } from '@/types/containerTypes';
-import type { UpdateStatus } from '@/types/updateTypes';
+import type { UpdateChannel, UpdateStatus } from '@/types/updateTypes';
 import { isRecord } from '@/utils/typeGuards';
 
 /** Structured error details returned by the API. */
@@ -240,6 +240,25 @@ export async function checkForUpdates(): Promise<UpdateStatus> {
   const response = await fetch('/api/updates/check', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
+  });
+  if (!response.ok) {
+    const payload = await response.json() as { error?: ApiError };
+    throw new HomesteadApiError(payload.error?.code ?? 'HTTP_ERROR', payload.error?.message ?? response.statusText);
+  }
+  return await response.json() as UpdateStatus;
+}
+
+/**
+ * Switches the server's active release channel and returns the refreshed update status.
+ * @param channel - Target release channel ('stable' or 'beta').
+ * @returns Updated status snapshot after checking the selected channel.
+ * @throws HomesteadApiError if the server rejects the change.
+ */
+export async function setUpdateChannel(channel: UpdateChannel): Promise<UpdateStatus> {
+  const response = await fetch('/api/updates/channel', {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ channel }),
   });
   if (!response.ok) {
     const payload = await response.json() as { error?: ApiError };

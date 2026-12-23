@@ -58,3 +58,35 @@ func TestCheckerDetectsNewerRelease(t *testing.T) {
 		t.Fatalf("expected nil update for current version, got (%+v, %v)", update, err)
 	}
 }
+
+func TestCheckerSetChannelClearsCachedState(t *testing.T) {
+	pub, priv := testKeyPair(t)
+	raw, sig := signedTestManifest(t, priv, func(m *Manifest) {
+		m.Channel = "beta"
+		m.Version = "0.1.0-beta.1"
+	})
+	stableURL := "https://github.com/apachano/homestead/releases/latest/download/manager-release.json"
+	betaURL := "https://github.com/apachano/homestead/releases/download/beta/manager-release-beta.json"
+	checker := NewChecker(CheckerOptions{
+		CurrentVersion: "0.0.0",
+		Channel:        "stable",
+		ManifestURL:    stableURL,
+		Interval:       time.Hour,
+		TrustedKeys:    []ed25519.PublicKey{pub},
+		Platform:       "linux/amd64",
+		Fetcher:        fakeFetcher{files: map[string][]byte{betaURL: raw, betaURL + ".sig": []byte(sig)}},
+		Now:            func() time.Time { return time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC) },
+	})
+
+	if _, err := checker.CheckNow(context.Background()); err == nil {
+		t.Fatal("expected error checking missing stable manifest")
+	}
+	checker.SetChannel("beta", betaURL)
+	if _, _, checkErr := checker.CachedStatus(); checkErr != "" {
+		t.Fatalf("expected cleared error after channel switch, got %q", checkErr)
+	}
+	update, err := checker.CheckNow(context.Background())
+	if err != nil || update == nil || update.Version != "0.1.0-beta.1" {
+		t.Fatalf("expected beta update 0.1.0-beta.1, got (%+v, %v)", update, err)
+	}
+}

@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from '@solidjs/testing-library';
+import { cleanup, fireEvent, render, screen, waitFor } from '@solidjs/testing-library';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { UpdateStatus } from '@/types/updateTypes';
@@ -56,5 +56,50 @@ describe('UpdateModal', () => {
     const rollbackButton = screen.getByRole('button', { name: 'Roll back to v0.0.9' }) as HTMLButtonElement;
     expect(applyButton.disabled).toBe(false);
     expect(rollbackButton.disabled).toBe(false);
+  });
+
+  it('switches release channel via the dropdown and notifies parent', async () => {
+    const betaStatus: UpdateStatus = {
+      ...readyStatus,
+      update_channel: 'beta',
+      available_update: {
+        version: '0.1.0-beta.1',
+        release_notes: 'Safer updates',
+        released_at: '2026-12-23T21:00:00Z',
+        download_size: 4096,
+        channel: 'beta',
+      },
+    };
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(JSON.stringify(betaStatus), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    );
+    const onStatusChange = vi.fn();
+    render(() => (
+      <UpdateModal
+        status={() => readyStatus}
+        onStatusChange={onStatusChange}
+        onUpdated={vi.fn()}
+        onClose={vi.fn()}
+      />
+    ));
+
+    const select = screen.getByLabelText('Update channel') as HTMLSelectElement;
+    expect(select.value).toBe('stable');
+    await fireEvent.change(select, { target: { value: 'beta' } });
+
+    await waitFor(() => {
+      expect(onStatusChange).toHaveBeenCalledWith(betaStatus);
+    });
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/api/updates/channel',
+      expect.objectContaining({
+        method: 'PATCH',
+        body: JSON.stringify({ channel: 'beta' }),
+      }),
+    );
+    fetchMock.mockRestore();
   });
 });
