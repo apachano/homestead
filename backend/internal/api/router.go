@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"regexp"
@@ -43,25 +44,30 @@ var serverNamePattern = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$
 
 // Router serves the JSON API and embedded web application.
 type Router struct {
-	cfg     config.Config
-	state   *system.StateStore
-	manager *compose.Manager
-	docker  *docker.Manager
-	catalog marketplace.Catalog
-	mux     *http.ServeMux
-	static  http.Handler
+	cfg       config.Config
+	state     *system.StateStore
+	manager   *compose.Manager
+	docker    *docker.Manager
+	catalog   marketplace.Catalog
+	mux       *http.ServeMux
+	static    http.Handler
+	lanAccess *LANAccess
 }
 
 // NewRouter creates the API router.
-func NewRouter(cfg config.Config, state *system.StateStore, manager *compose.Manager) (*Router, error) {
+func NewRouter(cfg config.Config, state *system.StateStore, manager *compose.Manager, access ...*LANAccess) (*Router, error) {
 	catalog, err := marketplace.Load(cfg.MarketplaceFile, cfg.DataDir)
 	if err != nil {
 		return nil, err
 	}
+	lanAccessChecker := NewLANAccess(cfg, nil)
+	if len(access) > 0 && access[0] != nil {
+		lanAccessChecker = access[0]
+	}
 	router := &Router{
 		cfg: cfg, state: state, manager: manager,
-		docker:  docker.NewManager(cfg, state),
-		catalog: catalog, mux: http.NewServeMux(),
+		docker: docker.NewManager(cfg, state), catalog: catalog,
+		mux: http.NewServeMux(), lanAccess: lanAccessChecker,
 	}
 	router.routes()
 	return router, nil
@@ -111,6 +117,10 @@ func (router *Router) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // checkRequest applies the host, origin, and content-type restrictions.
 func (router *Router) checkRequest(w http.ResponseWriter, r *http.Request) bool {
 	host := requestHostname(r.Host)
+	if !router.isAllowedRequestPort(r) {
+		writeServiceError(w, http.StatusForbidden, "host not allowed")
+		return false
+	}
 	allowedHost := host == "localhost" || host == "127.0.0.1"
 	state := router.state.Snapshot()
 	if state.IsConfigured {
@@ -119,10 +129,10 @@ func (router *Router) checkRequest(w http.ResponseWriter, r *http.Request) bool 
 		allowedHost = allowedHost || host == "appliance.local"
 	}
 	if !allowedHost {
-		if ip := net.ParseIP(host); ip != nil && ip.IsPrivate() {
-			networks, err := localLANNetworks()
+		if ip, ok := parseRequestIP(host); ok {
+			networks, err := router.lanAccess.networks()
 			if err != nil {
-				writeServiceError(w, http.StatusInternalServerError, "could not verify LAN access")
+				writeInternalError(w, err)
 				return false
 			}
 			allowedHost = isLocalLANIP(ip, networks)
@@ -133,11 +143,7 @@ func (router *Router) checkRequest(w http.ResponseWriter, r *http.Request) bool 
 		return false
 	}
 	if origin := r.Header.Get("Origin"); origin != "" {
-		expected := "http://" + r.Host
-		if r.TLS != nil {
-			expected = "https://" + r.Host
-		}
-		if origin != expected {
+		if !router.isAllowedOrigin(origin, r) {
 			writeServiceError(w, http.StatusForbidden, "origin not allowed")
 			return false
 		}
@@ -149,6 +155,89 @@ func (router *Router) checkRequest(w http.ResponseWriter, r *http.Request) bool 
 		}
 	}
 	return true
+}
+
+// isAllowedRequestPort ensures a request uses an omitted port or a configured listener port.
+func (router *Router) isAllowedRequestPort(r *http.Request) bool {
+	host, port, err := net.SplitHostPort(r.Host)
+	if err != nil {
+		if r.Host == "" {
+			return false
+		}
+		if !strings.Contains(r.Host, ":") {
+			if strings.HasPrefix(r.Host, "[") || strings.HasSuffix(r.Host, "]") {
+				return false
+			}
+			return true
+		}
+		if strings.HasPrefix(r.Host, "[") && strings.HasSuffix(r.Host, "]") {
+			_, ok := parseRequestIP(requestHostname(r.Host))
+			return ok
+		}
+		_, ok := parseRequestIP(r.Host)
+		return ok
+	}
+	if host == "" {
+		return false
+	}
+	if port == "80" {
+		return true
+	}
+	apiPort := listenerPort(router.cfg.APIAddr)
+	proxyPort := listenerPort(router.cfg.ProxyAddr)
+	return port != "" &&
+		((apiPort != "" && port == apiPort) || (proxyPort != "" && port == proxyPort))
+}
+
+// listenerPort extracts the port component from a listener address.
+func listenerPort(address string) string {
+	_, port, err := net.SplitHostPort(address)
+	if err != nil {
+		return ""
+	}
+	return port
+}
+
+// isAllowedOrigin compares origin scheme and effective port with the request host.
+func (router *Router) isAllowedOrigin(origin string, r *http.Request) bool {
+	parsed, err := url.Parse(origin)
+	if err != nil || parsed.Host == "" ||
+		parsed.User != nil || parsed.Path != "" || parsed.RawQuery != "" || parsed.Fragment != "" {
+		return false
+	}
+	scheme := "http"
+	if r.TLS != nil {
+		scheme = "https"
+	}
+	if parsed.Scheme != scheme {
+		return false
+	}
+	originHost := requestHostname(parsed.Host)
+	requestHost := requestHostname(r.Host)
+	if originHost != requestHost {
+		return false
+	}
+
+	originPort := parsed.Port()
+	if originPort == "" {
+		if scheme == "http" {
+			originPort = "80"
+		} else {
+			originPort = "443"
+		}
+	}
+	_, requestPort, err := net.SplitHostPort(r.Host)
+	if err != nil {
+		requestPort = ""
+	}
+	if requestPort == "" {
+		if scheme == "http" {
+			requestPort = "80"
+		} else {
+			requestPort = "443"
+		}
+	}
+	return originPort == requestPort
 }
 
 // systemResponse is the JSON representation returned by GET /api/system.
@@ -458,6 +547,7 @@ func writeServiceError(w http.ResponseWriter, status int, message string) {
 
 // writeInternalError hides internal details from API clients.
 func writeInternalError(w http.ResponseWriter, err error) {
+	slog.Error("internal error", "error", err)
 	writeServiceError(w, http.StatusInternalServerError, "internal error")
 }
 
