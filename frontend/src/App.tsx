@@ -83,6 +83,7 @@ function HomesteadApp(): JSX.Element {
   const [updateStatus, setUpdateStatus] = createSignal<UpdateStatus | undefined>(undefined);
   const [dismissedUpdateVersion, setDismissedUpdateVersion] = createSignal(readDismissedUpdateVersion());
   const [error, setError] = createSignal('');
+  const [refreshError, setRefreshError] = createSignal('');
   const [containerError, setContainerError] = createSignal('');
   const [serverName, setServerName] = createSignal('');
   /** Resolves the selected app against the latest polled app state. */
@@ -111,6 +112,7 @@ function HomesteadApp(): JSX.Element {
       setSystem(updatedSystem);
       const updatedApps = await getApps();
       setApps(updatedApps);
+      setRefreshError('');
       if (updatedSystem.docker_reachable) {
         try {
           setContainers(await getContainers());
@@ -154,8 +156,8 @@ function HomesteadApp(): JSX.Element {
         }
         return next;
       });
-    } catch (refreshError) {
-      setError(refreshError instanceof Error ? refreshError.message : 'Could not connect');
+    } catch (caughtError) {
+      setRefreshError(caughtError instanceof Error ? caughtError.message : 'Could not connect');
     } finally {
       refreshInProgress = false;
       if (refreshRequested) {
@@ -373,6 +375,9 @@ function HomesteadApp(): JSX.Element {
 
       <Show when={error()}>
         <section class={styles.errorBanner}>{error()}</section>
+      </Show>
+      <Show when={refreshError()}>
+        <section class={styles.errorBanner} role="alert">{refreshError()}</section>
       </Show>
       <Show when={containerError()}>
         <section class={styles.errorBanner} role="alert">{containerError()}</section>
