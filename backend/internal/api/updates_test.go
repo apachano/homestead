@@ -193,13 +193,19 @@ func TestHandleUpdateApplyValidationAndBusyConflict(t *testing.T) {
 	}
 	binDir := t.TempDir()
 	fakeDocker := filepath.Join(binDir, "docker")
-	if err := writeExecutable(fakeDocker, "#!/bin/sh\nsleep 0.5\n"); err != nil {
+	if err := writeExecutable(fakeDocker, "#!/bin/sh\nsleep 0.2\n"); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", binDir+":"+t.TempDir())
 	if err := manager.Start("media"); err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() {
+		deadline := time.Now().Add(2 * time.Second)
+		for manager.IsBusy("media") && time.Now().Before(deadline) {
+			time.Sleep(10 * time.Millisecond)
+		}
+	})
 
 	conflictReq := httptest.NewRequest(http.MethodPost, "/api/updates/apply", bytes.NewBufferString(`{"version":"0.2.0"}`))
 	conflictReq.Host = "127.0.0.1:8080"
