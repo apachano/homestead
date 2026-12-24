@@ -3,6 +3,11 @@
 }
 
 .header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: var(--space-md);
+  flex-wrap: wrap;
   margin-bottom: var(--space-md);
 }
 
@@ -29,4 +34,34 @@
   display: flex;
   gap: var(--space-sm);
   flex-wrap: wrap;
+}
+
+.updatePillAvailable,
+.updatePillCurrent,
+.updatePillUnavailable {
+  display: inline-flex;
+  align-items: center;
+  width: fit-content;
+  border-radius: 999px;
+  padding: 2px 8px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.updatePillAvailable {
+  background: var(--color-primary);
+  color: var(--color-on-accent);
+}
+
+.updatePillCurrent {
+  background: var(--color-running);
+  color: var(--color-on-accent);
+}
+
+.updatePillUnavailable {
+  background: var(--color-panel-hover);
+  color: var(--color-muted);
+  border: 1px solid var(--color-border);
 }

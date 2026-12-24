@@ -340,6 +340,46 @@ export async function restartContainer(containerID: string): Promise<void> {
 }
 
 /**
+ * Triggers a lightweight registry digest check across all updatable containers.
+ * @returns Updated container inventory containing cached check results.
+ * @throws HomesteadApiError if the check fails.
+ */
+export async function checkContainerUpdates(): Promise<ContainerTelemetry[]> {
+  return await requestJSON<ContainerTelemetry[]>('POST', '/api/containers/check-updates');
+}
+
+/**
+ * Triggers a lightweight registry digest check for containers in one app stack.
+ * @param appName - Managed application identifier.
+ * @returns Updated container inventory containing cached check results.
+ * @throws HomesteadApiError if the check fails.
+ */
+export async function checkAppUpdates(appName: string): Promise<ContainerTelemetry[]> {
+  return await requestJSON<ContainerTelemetry[]>(
+    'POST',
+    `/api/apps/${encodeURIComponent(appName)}/check-updates`,
+  );
+}
+
+/**
+ * Asynchronously pulls a newer image and recreates a single Compose service (--no-deps).
+ * @param containerID - Docker container ID.
+ * @returns A promise that resolves when the update is accepted.
+ */
+export async function updateContainer(containerID: string): Promise<void> {
+  await mutate('POST', `/api/containers/${encodeURIComponent(containerID)}/update`);
+}
+
+/**
+ * Asynchronously pulls newer images and recreates all services in a custom app stack.
+ * @param appName - Managed application identifier.
+ * @returns A promise that resolves when the update is accepted.
+ */
+export async function updateApp(appName: string): Promise<void> {
+  await mutate('POST', `/api/apps/${encodeURIComponent(appName)}/update`);
+}
+
+/**
  * Imports an existing Compose project into Homestead's local state.
  * @param containerID - Docker container ID identifying the Compose project.
  * @returns A promise that resolves when the Compose file is stored.

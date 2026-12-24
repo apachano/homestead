@@ -4,6 +4,8 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@solidjs/te
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const api = vi.hoisted(() => ({
+  checkAppUpdates: vi.fn(),
+  checkContainerUpdates: vi.fn(),
   deleteApp: vi.fn(),
   deployApp: vi.fn(),
   getApps: vi.fn(),
@@ -26,7 +28,9 @@ const api = vi.hoisted(() => ({
   startContainer: vi.fn(),
   stopApp: vi.fn(),
   stopContainer: vi.fn(),
+  updateApp: vi.fn(),
   updateAppCompose: vi.fn(),
+  updateContainer: vi.fn(),
   updateDomain: vi.fn(),
 }));
 
@@ -91,6 +95,10 @@ describe('application lifecycle controls', () => {
     api.stopApp.mockResolvedValue(undefined);
     api.restartApp.mockResolvedValue(undefined);
     api.restartContainer.mockResolvedValue(undefined);
+    api.checkContainerUpdates.mockResolvedValue([]);
+    api.checkAppUpdates.mockResolvedValue([]);
+    api.updateApp.mockResolvedValue(undefined);
+    api.updateContainer.mockResolvedValue(undefined);
     api.updateAppCompose.mockResolvedValue(undefined);
     api.installMarketplaceApp.mockResolvedValue(undefined);
     api.updateDomain.mockResolvedValue(undefined);
@@ -732,5 +740,63 @@ describe('application lifecycle controls', () => {
     const select = await within(detailsDialog).findByRole('combobox', { name: 'Log source' }) as HTMLSelectElement;
     expect(select.value).toBe('111111111111');
     await waitFor(() => expect(api.getContainerLogs).toHaveBeenCalledWith('111111111111', expect.any(AbortSignal), false));
+  });
+
+  it('checks for container updates and confirms single-container update with sibling warning', async () => {
+    const stackContainers = [
+      {
+        id: '111111111111',
+        name: 'pantry-web',
+        image: 'busybox:latest',
+        app_name: '',
+        project_name: 'pantry',
+        origin: 'foreign' as const,
+        status: 'running' as const,
+        can_import: true,
+        can_update: true,
+        update_scope: 'service' as const,
+        update_status: 'available' as const,
+        cpu_percent: 0,
+        memory_bytes: 0,
+        network_rx_bytes: 0,
+        network_tx_bytes: 0,
+      },
+      {
+        id: '222222222222',
+        name: 'pantry-db',
+        image: 'postgres:16',
+        app_name: '',
+        project_name: 'pantry',
+        origin: 'foreign' as const,
+        status: 'running' as const,
+        can_import: true,
+        can_update: false,
+        update_disabled_reason: 'Image is pinned by SHA-256 digest',
+        update_scope: 'none' as const,
+        update_status: 'unavailable' as const,
+        cpu_percent: 0,
+        memory_bytes: 0,
+        network_rx_bytes: 0,
+        network_tx_bytes: 0,
+      },
+    ];
+    api.getContainers.mockResolvedValue(stackContainers);
+    api.checkContainerUpdates.mockResolvedValue(stackContainers);
+
+    render(() => <App />);
+    const checkBtn = await screen.findByRole('button', { name: 'Check for updates' });
+    fireEvent.click(checkBtn);
+    await waitFor(() => expect(api.checkContainerUpdates).toHaveBeenCalledTimes(1));
+
+    expect(screen.getByText('Update available')).toBeTruthy();
+    const disabledBtn = screen.getByRole('button', { name: 'Update pantry-db' }) as HTMLButtonElement;
+    expect(disabledBtn.disabled).toBe(true);
+    expect(disabledBtn.getAttribute('title')).toBe('Image is pinned by SHA-256 digest');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Update pantry-web' }));
+    const confirmModal = await screen.findByRole('dialog', { name: 'Update container pantry-web?' });
+    expect(within(confirmModal).getByText('Single-container stack update warning')).toBeTruthy();
+    fireEvent.click(within(confirmModal).getByRole('button', { name: 'Pull & update container' }));
+    await waitFor(() => expect(api.updateContainer).toHaveBeenCalledWith('111111111111'));
   });
 });

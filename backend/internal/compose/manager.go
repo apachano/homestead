@@ -154,6 +154,59 @@ func (manager *Manager) Restart(name string) error {
 	return manager.lifecycle(name, "restarting", "running", "restart")
 }
 
+// Update pulls newer images for a custom app stack and recreates its containers.
+// Marketplace-managed apps are rejected with ErrReadOnly.
+func (manager *Manager) Update(name string) error {
+	if !system.IsValidDNSLabel(name) {
+		return ErrNotFound
+	}
+	app, exists := manager.app(name)
+	if !exists {
+		return ErrNotFound
+	}
+	if app.Source == "marketplace" {
+		return ErrReadOnly
+	}
+	lock := manager.lock(name)
+	if !lock.TryLock() {
+		return ErrConflict
+	}
+	go func() {
+		defer lock.Unlock()
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+		defer cancel()
+		app.Status = "updating"
+		app.LastError = ""
+		if err := manager.state.PutApp(name, app); err != nil {
+			slog.Error("could not persist updating state for app", "app", name, "error", err)
+			return
+		}
+		appDir := filepath.Join(manager.cfg.DataDir, "apps", name)
+		if err := manager.run(ctx, appDir, "pull"); err != nil {
+			app.Status = "failed"
+			app.LastError = err.Error()
+			if saveErr := manager.state.PutApp(name, app); saveErr != nil {
+				slog.Error("could not persist failed state after app pull", "app", name, "error", saveErr)
+			}
+			return
+		}
+		if err := manager.run(ctx, appDir, "up", "-d"); err != nil {
+			app.Status = "failed"
+			app.LastError = err.Error()
+			if saveErr := manager.state.PutApp(name, app); saveErr != nil {
+				slog.Error("could not persist failed state after app update", "app", name, "error", saveErr)
+			}
+			return
+		}
+		app.Status = "running"
+		app.LastError = ""
+		if err := manager.state.PutApp(name, app); err != nil {
+			slog.Error("could not persist running state after app update", "app", name, "error", err)
+		}
+	}()
+	return nil
+}
+
 // ReadCompose returns the stored docker-compose.yml for a managed application along with editability metadata.
 func (manager *Manager) ReadCompose(name string) (ComposeFile, error) {
 	if !system.IsValidDNSLabel(name) {

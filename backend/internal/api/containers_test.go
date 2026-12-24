@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"homestead/internal/docker"
 	"homestead/internal/system"
@@ -105,12 +106,37 @@ func (inspector *fakeContainerInspector) ReadContainerCompose(context.Context, s
 	return inspector.compose, inspector.composeReason, inspector.composeErr
 }
 
+type fakeContainerUpdateChecker struct {
+	containers []docker.Container
+	err        error
+}
+
+func (checker *fakeContainerUpdateChecker) CheckAllUpdates(context.Context) ([]docker.Container, error) {
+	return checker.containers, checker.err
+}
+
+func (checker *fakeContainerUpdateChecker) CheckAppUpdates(context.Context, string) ([]docker.Container, error) {
+	return checker.containers, checker.err
+}
+
+func (checker *fakeContainerUpdateChecker) RunUpdateScheduler(context.Context, time.Duration) {}
+
+type fakeContainerUpdater struct {
+	err error
+}
+
+func (updater *fakeContainerUpdater) UpdateContainer(context.Context, string) error {
+	return updater.err
+}
+
 type fakeContainerManager struct {
 	fakeContainerLister
 	fakeContainerPower
 	fakeContainerDeleter
 	fakeContainerLogReader
 	fakeContainerInspector
+	fakeContainerUpdateChecker
+	fakeContainerUpdater
 	fakeImportManager
 	fakeImportComposeReader
 }
@@ -128,6 +154,8 @@ func newContainerTestRouter(t *testing.T, deps *fakeContainerManager) *Router {
 		containerDeleter:    &deps.fakeContainerDeleter,
 		containerLogs:       &deps.fakeContainerLogReader,
 		containerDetails:    &deps.fakeContainerInspector,
+		containerChecker:    &deps.fakeContainerUpdateChecker,
+		containerUpdater:    &deps.fakeContainerUpdater,
 		imports:             &deps.fakeImportManager,
 		importComposeReader: &deps.fakeImportComposeReader,
 		mux:                 http.NewServeMux(),
@@ -371,6 +399,43 @@ func TestContainerDetailsAndComposeHTTPStatuses(t *testing.T) {
 
 			if response.Code != test.wantStatus {
 				t.Fatalf("GET container %s status = %d, want %d: %s", test.path, response.Code, test.wantStatus, response.Body)
+			}
+		})
+	}
+}
+
+func TestContainerUpdateHTTPStatuses(t *testing.T) {
+	tests := []struct {
+		name       string
+		path       string
+		checkErr   error
+		updateErr  error
+		wantStatus int
+	}{
+		{name: "check all ok", path: "/api/containers/check-updates", wantStatus: http.StatusOK},
+		{name: "check all unavailable", path: "/api/containers/check-updates", checkErr: docker.ErrDockerUnavailable, wantStatus: http.StatusServiceUnavailable},
+		{name: "check app ok", path: "/api/apps/media/check-updates", wantStatus: http.StatusOK},
+		{name: "check app missing", path: "/api/apps/media/check-updates", checkErr: docker.ErrContainerNotFound, wantStatus: http.StatusNotFound},
+		{name: "update accepted", path: "/api/containers/a1b2c3d4e5f6/update", wantStatus: http.StatusAccepted},
+		{name: "update invalid ID", path: "/api/containers/a1b2c3d4e5f6/update", updateErr: docker.ErrInvalidContainerID, wantStatus: http.StatusBadRequest},
+		{name: "update disallowed", path: "/api/containers/a1b2c3d4e5f6/update", updateErr: docker.ErrUpdateNotAllowed, wantStatus: http.StatusConflict},
+		{name: "update busy", path: "/api/containers/a1b2c3d4e5f6/update", updateErr: docker.ErrUpdateInProgress, wantStatus: http.StatusConflict},
+		{name: "update unavailable", path: "/api/containers/a1b2c3d4e5f6/update", updateErr: docker.ErrDockerUnavailable, wantStatus: http.StatusServiceUnavailable},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			router := newContainerTestRouter(t, &fakeContainerManager{
+				fakeContainerUpdateChecker: fakeContainerUpdateChecker{err: test.checkErr},
+				fakeContainerUpdater:       fakeContainerUpdater{err: test.updateErr},
+			})
+			request := httptest.NewRequest(http.MethodPost, "http://localhost"+test.path, nil)
+			request.Header.Set("Content-Type", "application/json")
+			response := httptest.NewRecorder()
+
+			router.ServeHTTP(response, request)
+
+			if response.Code != test.wantStatus {
+				t.Fatalf("POST %s status = %d, want %d: %s", test.path, response.Code, test.wantStatus, response.Body)
 			}
 		})
 	}

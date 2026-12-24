@@ -48,6 +48,8 @@ type Router struct {
 	containerDeleter    containerDeleter
 	containerLogs       containerLogReader
 	containerDetails    containerInspector
+	containerChecker    containerUpdateChecker
+	containerUpdater    containerUpdater
 	imports             importManager
 	importComposeReader importComposeReader
 	catalog             marketplace.Catalog
@@ -87,6 +89,18 @@ type containerInspector interface {
 	ReadContainerCompose(context.Context, string) (string, string, error)
 }
 
+// containerUpdateChecker runs registry digest checks for discovered containers and app stacks.
+type containerUpdateChecker interface {
+	CheckAllUpdates(context.Context) ([]docker.Container, error)
+	CheckAppUpdates(context.Context, string) ([]docker.Container, error)
+	RunUpdateScheduler(context.Context, time.Duration)
+}
+
+// containerUpdater refreshes a single container via docker compose pull && up -d --no-deps.
+type containerUpdater interface {
+	UpdateContainer(context.Context, string) error
+}
+
 // importManager lists, imports, and deletes Homestead-tracked Compose projects.
 type importManager interface {
 	ListImportedApps(context.Context) ([]docker.ImportedApp, error)
@@ -114,6 +128,7 @@ func NewRouter(cfg config.Config, state *system.StateStore, manager *compose.Man
 		cfg: cfg, state: state, manager: manager,
 		containerList: dockerManager, containerOps: dockerManager, containerDeleter: dockerManager,
 		containerLogs: dockerManager, containerDetails: dockerManager,
+		containerChecker: dockerManager, containerUpdater: dockerManager,
 		imports: dockerManager, importComposeReader: dockerManager,
 		catalog: catalog, mux: http.NewServeMux(), lanAccess: lanAccessChecker,
 		updates: newUpdateBroker(),
@@ -126,6 +141,14 @@ func NewRouter(cfg config.Config, state *system.StateStore, manager *compose.Man
 func (router *Router) ConfigureUpdates(client UpdaterClient, checker UpdateChecker) {
 	router.updater = client
 	router.checker = checker
+}
+
+// StartContainerUpdateScheduler starts the periodic registry digest check loop using the router's Docker manager.
+func (router *Router) StartContainerUpdateScheduler(ctx context.Context, interval time.Duration) {
+	if router.containerChecker == nil {
+		return
+	}
+	go router.containerChecker.RunUpdateScheduler(ctx, interval)
 }
 
 // routes registers the API endpoints served by this router.
@@ -144,9 +167,11 @@ func (router *Router) routes() {
 	router.mux.HandleFunc("GET /api/imports/{project}/compose", router.handleGetImportCompose)
 	router.mux.HandleFunc("DELETE /api/imports/{project}", router.handleDeleteImport)
 	router.mux.HandleFunc("GET /api/containers", router.handleContainers)
+	router.mux.HandleFunc("POST /api/containers/check-updates", router.handleCheckContainerUpdates)
 	router.mux.HandleFunc("POST /api/containers/{id}/start", router.handleStartContainer)
 	router.mux.HandleFunc("POST /api/containers/{id}/stop", router.handleStopContainer)
 	router.mux.HandleFunc("POST /api/containers/{id}/restart", router.handleRestartContainer)
+	router.mux.HandleFunc("POST /api/containers/{id}/update", router.handleUpdateContainer)
 	router.mux.HandleFunc("GET /api/containers/{id}/logs", router.handleContainerLogs)
 	router.mux.HandleFunc("GET /api/containers/{id}/details", router.handleContainerDetails)
 	router.mux.HandleFunc("GET /api/containers/{id}/compose", router.handleGetContainerCompose)
@@ -155,6 +180,8 @@ func (router *Router) routes() {
 	router.mux.HandleFunc("GET /api/apps/{name}/logs", router.handleAppLogs)
 	router.mux.HandleFunc("GET /api/apps/{name}/compose", router.handleGetAppCompose)
 	router.mux.HandleFunc("PUT /api/apps/{name}/compose", router.handleUpdateAppCompose)
+	router.mux.HandleFunc("POST /api/apps/{name}/check-updates", router.handleCheckAppUpdates)
+	router.mux.HandleFunc("POST /api/apps/{name}/update", router.handleUpdateApp)
 	router.mux.HandleFunc("POST /api/apps", router.handleDeploy)
 	router.mux.HandleFunc("GET /api/marketplace", router.handleMarketplace)
 	router.mux.HandleFunc("POST /api/marketplace/{id}/install", router.handleMarketplaceInstall)
@@ -776,6 +803,71 @@ func (router *Router) handleStart(w http.ResponseWriter, r *http.Request) {
 // handleStop schedules an application stop operation.
 func (router *Router) handleStop(w http.ResponseWriter, r *http.Request) {
 	router.lifecycle(w, r, router.manager.Stop)
+}
+
+// handleCheckContainerUpdates checks remote registry digests for all updatable containers.
+func (router *Router) handleCheckContainerUpdates(w http.ResponseWriter, r *http.Request) {
+	containers, err := router.containerChecker.CheckAllUpdates(r.Context())
+	if err != nil {
+		slog.Error("could not check container updates", "error", err)
+		if errors.Is(err, docker.ErrDockerUnavailable) {
+			writeServiceError(w, http.StatusServiceUnavailable, "Docker container update check is unavailable")
+			return
+		}
+		writeInternalError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, containers)
+}
+
+// handleCheckAppUpdates checks remote registry digests for containers in one managed app stack.
+func (router *Router) handleCheckAppUpdates(w http.ResponseWriter, r *http.Request) {
+	containers, err := router.containerChecker.CheckAppUpdates(r.Context(), r.PathValue("name"))
+	if err != nil {
+		switch {
+		case errors.Is(err, docker.ErrContainerNotFound):
+			writeServiceError(w, http.StatusNotFound, "app containers not found")
+		case errors.Is(err, docker.ErrDockerUnavailable):
+			writeServiceError(w, http.StatusServiceUnavailable, "Docker container update check is unavailable")
+		default:
+			slog.Error("could not check app updates", "app", r.PathValue("name"), "error", err)
+			writeInternalError(w, err)
+		}
+		return
+	}
+	writeJSON(w, http.StatusOK, containers)
+}
+
+// handleUpdateContainer asynchronously refreshes a single container via docker compose pull && up -d --no-deps.
+func (router *Router) handleUpdateContainer(w http.ResponseWriter, r *http.Request) {
+	if err := router.containerUpdater.UpdateContainer(r.Context(), r.PathValue("id")); err != nil {
+		switch {
+		case errors.Is(err, docker.ErrInvalidContainerID):
+			writeServiceError(w, http.StatusBadRequest, "invalid container ID")
+		case errors.Is(err, docker.ErrContainerNotFound):
+			writeServiceError(w, http.StatusNotFound, "container not found")
+		case errors.Is(err, docker.ErrUpdateNotAllowed):
+			writeServiceError(w, http.StatusConflict, err.Error())
+		case errors.Is(err, docker.ErrUpdateInProgress):
+			writeServiceError(w, http.StatusConflict, "update already in progress for this Compose project")
+		case errors.Is(err, docker.ErrDockerUnavailable):
+			writeServiceError(w, http.StatusServiceUnavailable, "Docker container update is unavailable")
+		default:
+			slog.Error("could not start container update", "container_id", r.PathValue("id"), "error", err)
+			writeInternalError(w, err)
+		}
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]string{"status": "updating"})
+}
+
+// handleUpdateApp asynchronously pulls and recreates a custom app stack.
+func (router *Router) handleUpdateApp(w http.ResponseWriter, r *http.Request) {
+	if err := router.manager.Update(r.PathValue("name")); err != nil {
+		writeManagerError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]string{"status": "updating"})
 }
 
 // handleRestart schedules an application restart operation.

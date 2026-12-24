@@ -7,8 +7,11 @@ import { StatusBadge } from '@/components/StatusBadge';
 import { UpdateBanner } from '@/components/UpdateBanner';
 import { AppDetailsModal, type DetailsTab } from '@/modals/AppDetailsModal';
 import { DeleteContainerModal, type DeleteTarget } from '@/modals/DeleteContainerModal';
+import { UpdateContainerModal, type UpdateTarget } from '@/modals/UpdateContainerModal';
 import { UpdateModal } from '@/modals/UpdateModal';
 import {
+  checkAppUpdates,
+  checkContainerUpdates,
   deleteApp,
   deleteContainer,
   deleteImportedProject,
@@ -29,6 +32,8 @@ import {
   startContainer,
   stopApp,
   stopContainer,
+  updateApp,
+  updateContainer,
   updateDomain,
 } from '@/services/apiClient';
 import { sharedStyles } from '@/styles/sharedStyles';
@@ -51,7 +56,7 @@ function readDismissedUpdateVersion(): string {
 
 /** Locally displayed lifecycle state while the API operation settles. */
 interface PendingAppOperation {
-  readonly status: Extract<AppStatus, 'starting' | 'stopping' | 'restarting' | 'deleting'>;
+  readonly status: Extract<AppStatus, 'starting' | 'stopping' | 'restarting' | 'updating' | 'deleting'>;
   readonly missingPolls: number;
 }
 
@@ -82,6 +87,10 @@ function HomesteadApp(): JSX.Element {
   const [deleteTarget, setDeleteTarget] = createSignal<DeleteTarget | undefined>(undefined);
   const [deleteError, setDeleteError] = createSignal('');
   const [isDeletingTarget, setIsDeletingTarget] = createSignal(false);
+  const [updateTarget, setUpdateTarget] = createSignal<UpdateTarget | undefined>(undefined);
+  const [updateTargetError, setUpdateTargetError] = createSignal('');
+  const [isUpdatingTarget, setIsUpdatingTarget] = createSignal(false);
+  const [isCheckingContainerUpdates, setIsCheckingContainerUpdates] = createSignal(false);
   const [appActionError, setAppActionError] = createSignal('');
   const [marketplace, setMarketplace] = createSignal<MarketplaceApp[]>([]);
   const [marketplaceLoaded, setMarketplaceLoaded] = createSignal(false);
@@ -118,7 +127,7 @@ function HomesteadApp(): JSX.Element {
     pendingOperations()[app.app_name] !== undefined ||
     app.operation_in_progress ||
     app.status === 'deploying' || app.status === 'starting' ||
-    app.status === 'stopping' || app.status === 'restarting' || app.status === 'deleting';
+    app.status === 'stopping' || app.status === 'restarting' || app.status === 'updating' || app.status === 'deleting';
   /** Prefers the locally pending status while the server reports an older snapshot. */
   const displayedAppStatus = (app: AppStack): AppStatus =>
     pendingOperations()[app.app_name]?.status ?? app.status;
@@ -185,6 +194,7 @@ function HomesteadApp(): JSX.Element {
           const reachedTarget =
             (operation.status === 'starting' && app.status === 'running') ||
             (operation.status === 'restarting' && app.status === 'running') ||
+            (operation.status === 'updating' && app.status === 'running') ||
             (operation.status === 'stopping' && app.status === 'stopped');
           const isComplete = !app.operation_in_progress && (app.status === 'failed' || reachedTarget);
           if (isComplete) {
@@ -391,6 +401,92 @@ function HomesteadApp(): JSX.Element {
   const restartSelectedApp = (): void => {
     const app = selectedApp();
     if (app) void handleLifecycle(restartApp, app.app_name, 'restarting', setAppActionError);
+  };
+
+  /** Runs a manual registry digest check across all discovered containers. */
+  const handleCheckContainerUpdates = async (): Promise<void> => {
+    setIsCheckingContainerUpdates(true);
+    try {
+      setContainers(await checkContainerUpdates());
+      setContainerError('');
+    } catch (caughtError) {
+      setError(caughtError instanceof Error ? caughtError.message : 'Could not check container updates');
+    } finally {
+      setIsCheckingContainerUpdates(false);
+    }
+  };
+
+  /** Runs a manual registry digest check for containers in one app stack. */
+  const handleCheckAppUpdates = async (appName: string): Promise<void> => {
+    setIsCheckingContainerUpdates(true);
+    setAppActionError('');
+    try {
+      setContainers(await checkAppUpdates(appName));
+    } catch (caughtError) {
+      setAppActionError(caughtError instanceof Error ? caughtError.message : 'Could not check app updates');
+    } finally {
+      setIsCheckingContainerUpdates(false);
+    }
+  };
+
+  /** Opens confirmation modal for a single-container image update, warning if part of a stack. */
+  const openUpdateContainer = (container: ContainerTelemetry): void => {
+    const stackCount = container.project_name
+      ? containersForProject(container.project_name).length
+      : 1;
+    setUpdateTargetError('');
+    setUpdateTarget({
+      kind: 'container',
+      name: container.name,
+      id: container.id,
+      image: container.image,
+      projectName: container.project_name || undefined,
+      isMultiContainerStack: stackCount > 1,
+    });
+  };
+
+  /** Opens confirmation modal for updating a whole custom app stack. */
+  const openUpdateApp = (): void => {
+    const app = selectedApp();
+    if (!app) return;
+    setUpdateTargetError('');
+    setUpdateTarget({
+      kind: 'app',
+      name: app.app_name,
+      projectName: `homestead-${app.app_name}`,
+      isMultiContainerStack: containersForProject(`homestead-${app.app_name}`).length > 1,
+    });
+  };
+
+  /** Executes the confirmed container or stack image refresh update. */
+  const confirmUpdateTarget = async (): Promise<void> => {
+    const target = updateTarget();
+    if (!target) return;
+    setIsUpdatingTarget(true);
+    setUpdateTargetError('');
+    try {
+      if (target.kind === 'app') {
+        await handleLifecycle(updateApp, target.name, 'updating', setUpdateTargetError);
+        if (updateTargetError()) return;
+      } else if (target.id) {
+        setPendingContainerOperations((current) => ({ ...current, [target.id as string]: 'updating' }));
+        try {
+          await updateContainer(target.id);
+          await refresh();
+        } finally {
+          setPendingContainerOperations((current) => {
+            const next = { ...current };
+            delete next[target.id as string];
+            return next;
+          });
+        }
+      }
+      setUpdateTarget(undefined);
+    } catch (caughtError) {
+      setUpdateTargetError(caughtError instanceof Error ? caughtError.message : 'Update failed');
+    } finally {
+      setIsUpdatingTarget(false);
+    }
   };
 
   /**
@@ -634,9 +730,12 @@ function HomesteadApp(): JSX.Element {
         containers={containers}
         pending={pendingContainerOperations}
         dockerReachable={() => system().docker_reachable}
+        isCheckingUpdates={isCheckingContainerUpdates}
+        onCheckUpdates={() => void handleCheckContainerUpdates()}
         onStart={(containerID) => void handleContainerOperation(containerID, 'starting')}
         onStop={(containerID) => void handleContainerOperation(containerID, 'stopping')}
         onRestart={(containerID) => void handleContainerOperation(containerID, 'restarting')}
+        onUpdate={openUpdateContainer}
         onImport={(containerID) => void handleContainerOperation(containerID, 'importing')}
         onSelect={(container) => openContainerDetails(container, 'primary')}
         onLogs={(container) => openContainerDetails(container, 'logs')}
@@ -675,12 +774,16 @@ function HomesteadApp(): JSX.Element {
             onStart={startSelectedApp}
             onStop={stopSelectedApp}
             onRestart={restartSelectedApp}
+            onUpdate={openUpdateApp}
+            onCheckUpdates={() => void handleCheckAppUpdates(app().app_name)}
+            isCheckingUpdates={isCheckingContainerUpdates}
             onDelete={deleteSelectedApp}
             onSaveConfiguration={saveSelectedAppConfiguration}
             onComposeApplied={() => void refresh()}
             onStartContainer={(containerID) => void handleContainerOperation(containerID, 'starting')}
             onStopContainer={(containerID) => void handleContainerOperation(containerID, 'stopping')}
             onRestartContainer={(containerID) => void handleContainerOperation(containerID, 'restarting')}
+            onUpdateContainer={openUpdateContainer}
           />
         )}
       </Show>
@@ -710,6 +813,7 @@ function HomesteadApp(): JSX.Element {
             onStartContainer={(containerID) => void handleContainerOperation(containerID, 'starting')}
             onStopContainer={(containerID) => void handleContainerOperation(containerID, 'stopping')}
             onRestartContainer={(containerID) => void handleContainerOperation(containerID, 'restarting')}
+            onUpdateContainer={openUpdateContainer}
           />
         )}
       </Show>
@@ -729,11 +833,26 @@ function HomesteadApp(): JSX.Element {
             }}
             onDelete={() => openDeleteContainer(container())}
             onDeleteContainer={openDeleteContainer}
+            onUpdateContainer={openUpdateContainer}
             onImportContainer={(containerID) => void handleContainerOperation(containerID, 'importing')}
             onComposeApplied={() => void refresh()}
             onStartContainer={(containerID) => void handleContainerOperation(containerID, 'starting')}
             onStopContainer={(containerID) => void handleContainerOperation(containerID, 'stopping')}
             onRestartContainer={(containerID) => void handleContainerOperation(containerID, 'restarting')}
+          />
+        )}
+      </Show>
+      <Show when={updateTarget()}>
+        {(target) => (
+          <UpdateContainerModal
+            target={target()}
+            isUpdating={isUpdatingTarget()}
+            error={updateTargetError()}
+            onConfirm={() => void confirmUpdateTarget()}
+            onClose={() => {
+              setUpdateTargetError('');
+              setUpdateTarget(undefined);
+            }}
           />
         )}
       </Show>

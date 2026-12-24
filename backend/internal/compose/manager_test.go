@@ -214,3 +214,22 @@ func TestRestartMissingAppReturnsNotFound(t *testing.T) {
 		t.Fatalf("Restart(missing) = %v, want ErrNotFound", err)
 	}
 }
+
+func TestUpdateRejectsMarketplaceAndMissingApps(t *testing.T) {
+	state, err := system.NewStateStore(filepath.Join(t.TempDir(), "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := state.PutApp("market-app", system.AppRecord{
+		Domain: "market", Port: 8081, Status: "running", Source: "marketplace",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	manager := NewManager(config.Config{DataDir: t.TempDir(), DockerHost: "tcp://127.0.0.1:2375"}, state)
+	if err := manager.Update("missing"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("Update(missing) = %v, want ErrNotFound", err)
+	}
+	if err := manager.Update("market-app"); !errors.Is(err, ErrReadOnly) {
+		t.Fatalf("Update(market-app) = %v, want ErrReadOnly", err)
+	}
+}

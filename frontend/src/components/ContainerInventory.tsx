@@ -1,6 +1,7 @@
 import { For, Show, type Accessor, type JSX } from 'solid-js';
 
 import appStyles from '@/App.module.css';
+import { UpdateStatusPill } from '@/components/UpdateStatusPill';
 import { sharedStyles } from '@/styles/sharedStyles';
 import type { ContainerOperation, ContainerTelemetry } from '@/types/containerTypes';
 
@@ -11,9 +12,12 @@ interface ContainerInventoryProps {
   readonly containers: Accessor<ContainerTelemetry[]>;
   readonly pending: Accessor<Record<string, ContainerOperation>>;
   readonly dockerReachable: Accessor<boolean>;
+  readonly isCheckingUpdates?: Accessor<boolean>;
+  readonly onCheckUpdates?: () => void;
   readonly onStart: (containerID: string) => void;
   readonly onStop: (containerID: string) => void;
   readonly onRestart?: (containerID: string) => void;
+  readonly onUpdate?: (container: ContainerTelemetry) => void;
   readonly onImport: (containerID: string) => void;
   readonly onSelect?: (container: ContainerTelemetry) => void;
   readonly onLogs?: (container: ContainerTelemetry) => void;
@@ -31,6 +35,16 @@ export function ContainerInventory(props: ContainerInventoryProps): JSX.Element 
       <section class={styles.section} aria-labelledby="container-inventory-title">
         <header class={styles.header}>
           <h2 id="container-inventory-title">Containers from Homestead and other Docker projects</h2>
+          <Show when={props.onCheckUpdates}>
+            <button
+              type="button"
+              class={sharedStyles.secondaryAction}
+              disabled={!props.dockerReachable() || props.isCheckingUpdates?.() === true}
+              onClick={() => props.onCheckUpdates?.()}
+            >
+              {props.isCheckingUpdates?.() ? 'Checking...' : 'Check for updates'}
+            </button>
+          </Show>
         </header>
         <div class={appStyles.grid}>
           <For each={[...props.containers()].sort((left, right) =>
@@ -103,6 +117,7 @@ export function ContainerInventory(props: ContainerInventoryProps): JSX.Element 
                   <Show when={container.project_name}>
                     <p>Compose project: {container.project_name}</p>
                   </Show>
+                  <UpdateStatusPill status={container.update_status} message={container.update_message} />
                   <div class={styles.actions}>
                     <button
                       type="button"
@@ -126,6 +141,18 @@ export function ContainerInventory(props: ContainerInventoryProps): JSX.Element 
                         onClick={(event) => stopAndRun(event, () => props.onRestart?.(container.id))}
                       >
                         {operation() === 'restarting' ? 'Restarting...' : 'Restart'}
+                      </button>
+                    </Show>
+                    <Show when={props.onUpdate}>
+                      <button
+                        type="button"
+                        class={container.update_status === 'available' ? sharedStyles.primaryAction : sharedStyles.secondaryAction}
+                        aria-label={`${operation() === 'updating' ? 'Updating' : 'Update'} ${container.name}`}
+                        title={container.can_update === false ? container.update_disabled_reason : undefined}
+                        disabled={isBusy() || !props.dockerReachable() || container.can_update === false}
+                        onClick={(event) => stopAndRun(event, () => props.onUpdate?.(container))}
+                      >
+                        {operation() === 'updating' ? 'Updating...' : 'Update'}
                       </button>
                     </Show>
                     <Show when={props.onLogs}>
