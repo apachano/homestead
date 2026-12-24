@@ -180,9 +180,10 @@ func TestCheckAllUpdatesAndUpdateContainer(t *testing.T) {
 		callsMu.Unlock()
 		if foundPull && foundUp {
 			lock := manager.projectLock("outside")
-			lock.Lock()
-			lock.Unlock()
-			return
+			if lock.TryLock() {
+				lock.Unlock()
+				return
+			}
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
