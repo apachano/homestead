@@ -732,13 +732,7 @@ function HomesteadApp(): JSX.Element {
         dockerReachable={() => system().docker_reachable}
         isCheckingUpdates={isCheckingContainerUpdates}
         onCheckUpdates={() => void handleCheckContainerUpdates()}
-        onStart={(containerID) => void handleContainerOperation(containerID, 'starting')}
-        onStop={(containerID) => void handleContainerOperation(containerID, 'stopping')}
-        onRestart={(containerID) => void handleContainerOperation(containerID, 'restarting')}
-        onImport={(containerID) => void handleContainerOperation(containerID, 'importing')}
         onSelect={(container) => openContainerDetails(container, 'primary')}
-        onLogs={(container) => openContainerDetails(container, 'logs')}
-        onDelete={openDeleteContainer}
       />
 
       <Show when={deployOpen()}>

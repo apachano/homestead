@@ -14,18 +14,12 @@ interface ContainerInventoryProps {
   readonly dockerReachable: Accessor<boolean>;
   readonly isCheckingUpdates?: Accessor<boolean>;
   readonly onCheckUpdates?: () => void;
-  readonly onStart: (containerID: string) => void;
-  readonly onStop: (containerID: string) => void;
-  readonly onRestart?: (containerID: string) => void;
-  readonly onImport: (containerID: string) => void;
   readonly onSelect?: (container: ContainerTelemetry) => void;
-  readonly onLogs?: (container: ContainerTelemetry) => void;
-  readonly onDelete?: (container: ContainerTelemetry) => void;
 }
 
 /**
- * Shows all Docker containers and exposes direct lifecycle, import, and delete actions.
- * @param props - Container data, operation state, and action handlers.
+ * Shows all Docker containers as clickable cards that open the details modal for management.
+ * @param props - Container data, operation state, and selection/update-check handlers.
  * @returns The container inventory section, or nothing when there are no containers.
  */
 export function ContainerInventory(props: ContainerInventoryProps): JSX.Element {
@@ -54,36 +48,12 @@ export function ContainerInventory(props: ContainerInventoryProps): JSX.Element 
               const isUpdating = (): boolean =>
                 operation() === 'updating' || container.update_in_progress === true;
               const isBusy = (): boolean => operation() !== undefined || container.update_in_progress === true;
-              const isActive = (): boolean => container.status === 'running' || container.status === 'paused';
-              const isProtectedInfrastructure = (): boolean =>
-                container.origin === 'homestead' && !container.app_name && container.project_name === 'homestead';
-              const stopIsProtected = (): boolean => isActive() && isProtectedInfrastructure();
-              const canStartOrStop = (): boolean =>
-                container.status !== 'restarting' && container.status !== 'removing';
-              const canDelete = (): boolean => {
-                if (container.can_delete !== undefined) return container.can_delete;
-                return !isProtectedInfrastructure() && container.status !== 'removing';
-              };
-              const deleteDisabledReason = (): string | undefined => {
-                if (container.delete_disabled_reason) return container.delete_disabled_reason;
-                if (isProtectedInfrastructure()) return 'Homestead infrastructure containers cannot be deleted';
-                return undefined;
-              };
-              const statusText = (): string => {
-                if (operation() === 'starting') return 'Starting...';
-                if (operation() === 'stopping') return 'Stopping...';
-                return isActive() ? 'Stop' : 'Start';
-              };
-              const handleLifecycle = (): void => {
-                if (isActive()) props.onStop(container.id);
-                else props.onStart(container.id);
-              };
               const handleCardClick = (): void => {
                 props.onSelect?.(container);
               };
-              const stopAndRun = (event: MouseEvent, action: () => void): void => {
+              const handleTitleClick = (event: MouseEvent): void => {
                 event.stopPropagation();
-                action();
+                handleCardClick();
               };
               return (
                 <article
@@ -100,7 +70,7 @@ export function ContainerInventory(props: ContainerInventoryProps): JSX.Element 
                         type="button"
                         class={appStyles.appTitleButton}
                         aria-label={`View ${container.name} details`}
-                        onClick={(event) => stopAndRun(event, handleCardClick)}
+                        onClick={handleTitleClick}
                       >
                         {container.name}
                       </button>
@@ -119,66 +89,6 @@ export function ContainerInventory(props: ContainerInventoryProps): JSX.Element 
                     <p>Compose project: {container.project_name}</p>
                   </Show>
                   <UpdateStatusPill status={container.update_status} message={container.update_message} />
-                  <div class={styles.actions}>
-                    <button
-                      type="button"
-                      class={sharedStyles.secondaryAction}
-                      aria-label={`${isActive() ? 'Stop' : 'Start'} ${container.name}`}
-                      title={stopIsProtected() ? 'Homestead infrastructure containers cannot be stopped' : undefined}
-                      disabled={isBusy() || !props.dockerReachable() || !canStartOrStop() || stopIsProtected()}
-                      onClick={(event) => stopAndRun(event, handleLifecycle)}
-                    >
-                      {statusText()}
-                    </button>
-                    <Show when={props.onRestart}>
-                      <button
-                        type="button"
-                        class={sharedStyles.secondaryAction}
-                        aria-label={`${operation() === 'restarting' ? 'Restarting' : 'Restart'} ${container.name}`}
-                        title={isProtectedInfrastructure()
-                          ? 'Homestead infrastructure containers cannot be restarted'
-                          : undefined}
-                        disabled={isBusy() || !props.dockerReachable() || !isActive() || isProtectedInfrastructure()}
-                        onClick={(event) => stopAndRun(event, () => props.onRestart?.(container.id))}
-                      >
-                        {operation() === 'restarting' ? 'Restarting...' : 'Restart'}
-                      </button>
-                    </Show>
-                    <Show when={props.onLogs}>
-                      <button
-                        type="button"
-                        class={sharedStyles.secondaryAction}
-                        aria-label={`Logs for ${container.name}`}
-                        disabled={!props.dockerReachable()}
-                        onClick={(event) => stopAndRun(event, () => props.onLogs?.(container))}
-                      >
-                        Logs
-                      </button>
-                    </Show>
-                    <Show when={container.origin === 'foreign' && container.can_import}>
-                      <button
-                        type="button"
-                        class={sharedStyles.secondaryAction}
-                        aria-label={`${operation() === 'importing' ? 'Importing' : 'Import'} ${container.name}`}
-                        disabled={isBusy() || !props.dockerReachable()}
-                        onClick={(event) => stopAndRun(event, () => props.onImport(container.id))}
-                      >
-                        {operation() === 'importing' ? 'Importing...' : 'Import'}
-                      </button>
-                    </Show>
-                    <Show when={props.onDelete}>
-                      <button
-                        type="button"
-                        class={sharedStyles.secondaryAction}
-                        aria-label={`${operation() === 'deleting' ? 'Deleting' : 'Delete'} ${container.name}`}
-                        title={deleteDisabledReason()}
-                        disabled={isBusy() || !props.dockerReachable() || !canDelete()}
-                        onClick={(event) => stopAndRun(event, () => props.onDelete?.(container))}
-                      >
-                        {operation() === 'deleting' ? 'Deleting...' : 'Delete'}
-                      </button>
-                    </Show>
-                  </div>
                 </article>
               );
             }}

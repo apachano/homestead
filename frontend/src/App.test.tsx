@@ -379,11 +379,18 @@ describe('application lifecycle controls', () => {
     render(() => <App />);
     expect(await screen.findByText('outside-web')).toBeTruthy();
     expect(screen.getByText('Foreign')).toBeTruthy();
-    await fireEvent.click(screen.getByRole('button', { name: 'Stop outside-web' }));
+    expect(screen.queryByRole('button', { name: 'Stop outside-web' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Restart outside-web' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Logs for outside-web' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Delete outside-web' })).toBeNull();
+
+    await fireEvent.click(screen.getByRole('button', { name: 'View outside-web details' }));
+    const modal = await screen.findByRole('dialog', { name: 'outside-web' });
+    await fireEvent.click(within(modal).getByRole('button', { name: 'Stop outside-web' }));
 
     await waitFor(() => {
       expect(api.stopContainer).toHaveBeenCalledWith(foreignRunningContainer.id);
-      expect(screen.getByRole('button', { name: 'Start outside-web' })).toBeTruthy();
+      expect(within(modal).getByRole('button', { name: 'Start outside-web' })).toBeTruthy();
     });
   });
 
@@ -420,10 +427,37 @@ describe('application lifecycle controls', () => {
 
     render(() => <App />);
     await screen.findByText('importable-web');
-    expect(screen.getAllByRole('button', { name: 'Import importable-web' })).toHaveLength(1);
-    await fireEvent.click(screen.getByRole('button', { name: 'Import importable-web' }));
+    expect(screen.queryByRole('button', { name: 'Import importable-web' })).toBeNull();
+
+    await fireEvent.click(screen.getByRole('button', { name: 'View importable-web details' }));
+    const importModal = await screen.findByRole('dialog', { name: 'importable-web' });
+    expect(within(importModal).getAllByRole('button', { name: 'Import importable-web' })).toHaveLength(1);
+    await fireEvent.click(within(importModal).getByRole('button', { name: 'Import importable-web' }));
 
     await waitFor(() => expect(api.importContainer).toHaveBeenCalledWith('a1b2c3d4e5f6'));
+    await fireEvent.click(within(importModal).getByRole('button', { name: 'Close' }));
+
+    api.getContainerDetails.mockResolvedValueOnce({
+      id: 'b1c2d3e4f5a6',
+      name: 'plain-container',
+      image: 'alpine:latest',
+      status: 'running',
+      origin: 'foreign',
+      project_name: '',
+      service_name: '',
+      working_dir: '',
+      compose_files: [],
+      ports: [],
+      restart_policy: '',
+      can_import: false,
+      can_delete: true,
+      delete_disabled_reason: '',
+    });
+    await fireEvent.click(screen.getByRole('button', { name: 'View plain-container details' }));
+    const plainModal = await screen.findByRole('dialog', { name: 'plain-container' });
+    await waitFor(() => {
+      expect(within(plainModal).queryByRole('button', { name: 'Import plain-container' })).toBeNull();
+    });
   });
 
   it('shows Importing on the import button and keeps lifecycle labels unchanged', async () => {
@@ -444,10 +478,12 @@ describe('application lifecycle controls', () => {
 
     render(() => <App />);
     await screen.findByText('importable-web');
-    await fireEvent.click(screen.getByRole('button', { name: 'Import importable-web' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'View importable-web details' }));
+    const modal = await screen.findByRole('dialog', { name: 'importable-web' });
+    await fireEvent.click(within(modal).getByRole('button', { name: 'Import importable-web' }));
 
-    const importButton = await screen.findByRole('button', { name: 'Importing importable-web' });
-    const lifecycleButton = screen.getByRole('button', { name: 'Stop importable-web' });
+    const importButton = await within(modal).findByRole('button', { name: 'Importing importable-web' });
+    const lifecycleButton = within(modal).getByRole('button', { name: 'Stop importable-web' });
     expect(importButton.textContent).toBe('Importing...');
     expect(lifecycleButton.textContent).toBe('Stop');
     expect((lifecycleButton as HTMLButtonElement).disabled).toBe(true);
@@ -470,8 +506,10 @@ describe('application lifecycle controls', () => {
 
     render(() => <App />);
     await screen.findByText('homestead-docker-socket-proxy');
+    await fireEvent.click(screen.getByRole('button', { name: 'View homestead-docker-socket-proxy details' }));
+    const modal = await screen.findByRole('dialog', { name: 'homestead-docker-socket-proxy' });
 
-    const stopButton = screen.getByRole('button', { name: 'Stop homestead-docker-socket-proxy' });
+    const stopButton = within(modal).getByRole('button', { name: 'Stop homestead-docker-socket-proxy' });
     expect((stopButton as HTMLButtonElement).disabled).toBe(true);
     expect(stopButton.getAttribute('title')).toBe('Homestead infrastructure containers cannot be stopped');
   });
@@ -636,7 +674,10 @@ describe('application lifecycle controls', () => {
     ]);
 
     render(() => <App />);
-    const restartButton = await screen.findByRole('button', {
+    await screen.findByText('homestead-docker-socket-proxy-1');
+    await fireEvent.click(screen.getByRole('button', { name: 'View homestead-docker-socket-proxy-1 details' }));
+    const modal = await screen.findByRole('dialog', { name: 'homestead-docker-socket-proxy-1' });
+    const restartButton = within(modal).getByRole('button', {
       name: 'Restart homestead-docker-socket-proxy-1',
     }) as HTMLButtonElement;
     expect(restartButton.disabled).toBe(true);
@@ -789,8 +830,13 @@ describe('application lifecycle controls', () => {
     await waitFor(() => expect(api.checkContainerUpdates).toHaveBeenCalledTimes(1));
 
     expect(screen.getByText('Update available')).toBeTruthy();
-    // Update button is kept inside the modal, not directly on the list card.
+    // Action buttons are kept inside the modal, not directly on the list cards.
     expect(screen.queryByRole('button', { name: 'Update pantry-web' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Stop pantry-web' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Restart pantry-web' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Logs for pantry-web' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Import pantry-web' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Delete pantry-web' })).toBeNull();
 
     fireEvent.click(screen.getByRole('button', { name: 'View pantry-db details' }));
     const dbModal = await screen.findByRole('dialog', { name: 'pantry-db' });

@@ -30,12 +30,6 @@
   color: var(--color-muted);
 }
 
-.actions {
-  display: flex;
-  gap: var(--space-sm);
-  flex-wrap: wrap;
-}
-
 .updatePillAvailable,
 .updatePillCurrent,
 .updatePillUnavailable {
