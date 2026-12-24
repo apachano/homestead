@@ -114,6 +114,205 @@ func TestDeleteMultiContainerImportedStackRejected(t *testing.T) {
 	}
 }
 
+func TestDeleteDelegatesOnlyVerifiedManagedAppContainers(t *testing.T) {
+	newAppManager := func(t *testing.T, output func(context.Context, commandRequest) ([]byte, error)) (*Manager, string, string) {
+		t.Helper()
+		manager := newTestManager(t, &fakeCommandRunner{output: output})
+		if err := manager.state.PutApp("web", system.AppRecord{Domain: "web", Port: 8080, Status: "running"}); err != nil {
+			t.Fatal(err)
+		}
+		appDir := filepath.Join(manager.cfg.DataDir, "apps", "web")
+		if err := os.MkdirAll(appDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		composeFile := filepath.Join(appDir, "docker-compose.yml")
+		if err := os.WriteFile(composeFile, []byte("services:\n  app:\n    image: nginx:alpine\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return manager, appDir, composeFile
+	}
+
+	t.Run("verified single-container managed app delegates", func(t *testing.T) {
+		var inspectPayload []byte
+		manager, appDir, composeFile := newAppManager(t, func(_ context.Context, req commandRequest) ([]byte, error) {
+			if req.arguments[0] == "inspect" {
+				return inspectPayload, nil
+			}
+			if req.arguments[0] == "ps" {
+				return []byte("a1b2c3d4e5f6\n"), nil
+			}
+			t.Fatalf("unexpected Docker command: %v", req.arguments)
+			return nil, nil
+		})
+		labelsJSON, err := json.Marshal(map[string]string{
+			"com.docker.compose.project":              "homestead-web",
+			"com.docker.compose.project.working_dir":  appDir,
+			"com.docker.compose.project.config_files": composeFile,
+			"com.docker.compose.service":              "app",
+			"com.docker.compose.oneoff":               "False",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		inspectPayload = append(labelsJSON, []byte("\ntrue\nfalse\n")...)
+
+		result, err := manager.Delete(context.Background(), "a1b2c3d4e5f6")
+		if err != nil {
+			t.Fatalf("Delete returned unexpected error: %v", err)
+		}
+		if result.DelegatedAppName != "web" {
+			t.Fatalf("DelegatedAppName = %q, want %q", result.DelegatedAppName, "web")
+		}
+	})
+
+	spoofCases := []struct {
+		name   string
+		labels func(appDir, composeFile string) map[string]string
+	}{
+		{
+			name: "missing workspace metadata",
+			labels: func(_, _ string) map[string]string {
+				return map[string]string{"com.docker.compose.project": "homestead-web"}
+			},
+		},
+		{
+			name: "mismatched working dir",
+			labels: func(_, composeFile string) map[string]string {
+				return map[string]string{
+					"com.docker.compose.project":              "homestead-web",
+					"com.docker.compose.project.working_dir":  t.TempDir(),
+					"com.docker.compose.project.config_files": composeFile,
+					"com.docker.compose.service":              "app",
+				}
+			},
+		},
+		{
+			name: "unknown compose service",
+			labels: func(appDir, composeFile string) map[string]string {
+				return map[string]string{
+					"com.docker.compose.project":              "homestead-web",
+					"com.docker.compose.project.working_dir":  appDir,
+					"com.docker.compose.project.config_files": composeFile,
+					"com.docker.compose.service":              "spoofed",
+				}
+			},
+		},
+		{
+			name: "oneoff container",
+			labels: func(appDir, composeFile string) map[string]string {
+				return map[string]string{
+					"com.docker.compose.project":              "homestead-web",
+					"com.docker.compose.project.working_dir":  appDir,
+					"com.docker.compose.project.config_files": composeFile,
+					"com.docker.compose.service":              "app",
+					"com.docker.compose.oneoff":               "True",
+				}
+			},
+		},
+	}
+
+	for _, test := range spoofCases {
+		t.Run(test.name, func(t *testing.T) {
+			var calls [][]string
+			var inspectPayload []byte
+			manager, appDir, composeFile := newAppManager(t, func(_ context.Context, req commandRequest) ([]byte, error) {
+				calls = append(calls, req.arguments)
+				if req.arguments[0] == "inspect" {
+					return inspectPayload, nil
+				}
+				return nil, nil
+			})
+			labelsJSON, err := json.Marshal(test.labels(appDir, composeFile))
+			if err != nil {
+				t.Fatal(err)
+			}
+			inspectPayload = append(labelsJSON, []byte("\ntrue\nfalse\n")...)
+
+			result, err := manager.Delete(context.Background(), "a1b2c3d4e5f6")
+			if err != nil {
+				t.Fatalf("Delete returned unexpected error: %v", err)
+			}
+			if result.DelegatedAppName != "" {
+				t.Fatalf("expected no delegation for %s, got %q", test.name, result.DelegatedAppName)
+			}
+			if len(calls) != 3 || calls[1][0] != "stop" || calls[2][0] != "rm" {
+				t.Fatalf("expected stop+rm only for spoofed container, got %v", calls)
+			}
+		})
+	}
+}
+
+func TestDeleteImportedProjectPropagatesCleanupErrors(t *testing.T) {
+	t.Run("filesystem removal error", func(t *testing.T) {
+		manager := newTestManager(t, &fakeCommandRunner{output: func(_ context.Context, req commandRequest) ([]byte, error) {
+			if req.arguments[0] == "inspect" {
+				return []byte("{\"com.docker.compose.project\":\"pantry\"}\nfalse\nfalse\n"), nil
+			}
+			if req.arguments[0] == "ps" {
+				return []byte("a1b2c3d4e5f6\n"), nil
+			}
+			return nil, nil
+		}})
+		if err := manager.state.PutImportedProject("pantry", system.ImportedProject{AppName: "pantry-abc12345"}); err != nil {
+			t.Fatal(err)
+		}
+		importDir := filepath.Join(manager.cfg.DataDir, "imports", "pantry-abc12345")
+		if err := os.MkdirAll(importDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(importDir, "docker-compose.yml"), []byte("services: {}\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(importDir, 0o500); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(importDir, 0o700) })
+
+		if _, err := manager.Delete(context.Background(), "a1b2c3d4e5f6"); err == nil {
+			t.Fatal("expected Delete to propagate import directory removal error")
+		}
+		if _, exists := manager.state.Snapshot().ImportedProjects["pantry"]; !exists {
+			t.Fatal("imported project record must remain when directory removal fails")
+		}
+	})
+
+	t.Run("state deletion error", func(t *testing.T) {
+		root := t.TempDir()
+		stateDir := filepath.Join(root, "state")
+		if err := os.MkdirAll(stateDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		state, err := system.NewStateStore(filepath.Join(stateDir, "state.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		manager := &Manager{
+			cfg:   config.Config{DockerHost: "tcp://127.0.0.1:2375", DataDir: filepath.Join(root, "data")},
+			state: state,
+			runner: &fakeCommandRunner{output: func(_ context.Context, req commandRequest) ([]byte, error) {
+				if req.arguments[0] == "inspect" {
+					return []byte("{\"com.docker.compose.project\":\"pantry\"}\nfalse\nfalse\n"), nil
+				}
+				if req.arguments[0] == "ps" {
+					return []byte("a1b2c3d4e5f6\n"), nil
+				}
+				return nil, nil
+			}},
+		}
+		if err := manager.state.PutImportedProject("pantry", system.ImportedProject{AppName: "pantry-abc12345"}); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(stateDir, 0o500); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(stateDir, 0o700) })
+
+		if err := manager.DeleteImportedProject(context.Background(), "pantry"); err == nil {
+			t.Fatal("expected DeleteImportedProject to propagate state persistence error")
+		}
+	})
+}
+
 func TestImportRejectsInvalidAndOversizedComposeOutput(t *testing.T) {
 	composeFile := filepath.Join(t.TempDir(), "docker-compose.yml")
 	if err := os.WriteFile(composeFile, []byte("services:\n  web:\n    image: nginx\n"), 0o600); err != nil {

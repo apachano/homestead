@@ -332,6 +332,10 @@ function HomesteadApp(): JSX.Element {
     if (app) void handleLifecycle(stopApp, app.app_name, 'stopping');
   };
 
+  /**
+   * Opens the deletion confirmation modal with ownership metadata matched from
+   * managed apps, imported Compose projects, or unmanaged foreign containers.
+   */
   const openDeleteContainer = (container: ContainerTelemetry): void => {
     if (container.origin === 'homestead' && container.app_name) {
       const matchedApp = apps().find((app) => app.app_name === container.app_name);
@@ -360,6 +364,11 @@ function HomesteadApp(): JSX.Element {
     });
   };
 
+  /**
+   * Executes deletion for the pending target via the ownership-appropriate API:
+   * full app teardown for managed apps, stack removal for imported projects,
+   * or container-only removal (with pending state tracking) for foreign containers.
+   */
   const confirmDeleteTarget = async (): Promise<void> => {
     const target = deleteTarget();
     if (!target) return;

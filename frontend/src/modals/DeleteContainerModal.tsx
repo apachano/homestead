@@ -1,6 +1,7 @@
 import { Show, type JSX } from 'solid-js';
 
 import { useFocusTrap } from '@/hooks/useFocusTrap';
+import { sharedStyles } from '@/styles/sharedStyles';
 import styles from './DeleteContainerModal.module.css';
 
 /** Ownership category determining the risk disclosures shown before deletion. */
@@ -64,7 +65,7 @@ export function DeleteContainerModal(props: DeleteContainerModalProps): JSX.Elem
             <p class={styles.eyebrow}>Confirm deletion</p>
             <h2 id="delete-container-title">{titleText()}</h2>
           </div>
-          <button type="button" class={styles.closeButton} aria-label="Close" onClick={props.onClose}>
+          <button type="button" class={sharedStyles.modalCloseButton} aria-label="Close" onClick={props.onClose}>
             ×
           </button>
         </header>
@@ -125,10 +126,10 @@ export function DeleteContainerModal(props: DeleteContainerModalProps): JSX.Elem
         </Show>
 
         <div class={styles.actions}>
-          <button type="button" class={styles.secondaryAction} disabled={props.isDeleting} onClick={props.onClose}>
+          <button type="button" class={sharedStyles.secondaryAction} disabled={props.isDeleting} onClick={props.onClose}>
             Cancel
           </button>
-          <button type="button" class={styles.dangerAction} disabled={props.isDeleting} onClick={props.onConfirm}>
+          <button type="button" class={sharedStyles.dangerAction} disabled={props.isDeleting} onClick={props.onConfirm}>
             {confirmLabel()}
           </button>
         </div>

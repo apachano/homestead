@@ -319,7 +319,7 @@ func (manager *Manager) Delete(ctx context.Context, id string) (DeleteResult, er
 	state := manager.state.Snapshot()
 	if strings.HasPrefix(projectName, "homestead-") {
 		appName := strings.TrimPrefix(projectName, "homestead-")
-		if _, exists := state.Apps[appName]; exists {
+		if _, exists := state.Apps[appName]; exists && manager.isManagedAppContainer(appName, info.Labels) {
 			count, err := manager.projectContainerCount(ctx, projectName)
 			if err != nil {
 				return DeleteResult{}, err
@@ -341,8 +341,9 @@ func (manager *Manager) Delete(ctx context.Context, id string) (DeleteResult, er
 		if err := manager.stopAndRemoveContainer(ctx, id, info.Active); err != nil {
 			return DeleteResult{}, err
 		}
-		_ = manager.state.DeleteImportedProject(projectName)
-		_ = os.RemoveAll(filepath.Join(manager.cfg.DataDir, "imports", imported.AppName))
+		if err := manager.cleanupImportedProject(projectName, imported.AppName); err != nil {
+			return DeleteResult{}, err
+		}
 		return DeleteResult{}, nil
 	}
 	if err := manager.stopAndRemoveContainer(ctx, id, info.Active); err != nil {
@@ -404,11 +405,94 @@ func (manager *Manager) DeleteImportedProject(ctx context.Context, projectName s
 			return err
 		}
 	}
-	if err := manager.state.DeleteImportedProject(projectName); err != nil && !errors.Is(err, system.ErrNotFound) {
+	if err := manager.cleanupImportedProject(projectName, imported.AppName); err != nil {
 		return err
 	}
-	_ = os.RemoveAll(filepath.Join(manager.cfg.DataDir, "imports", imported.AppName))
 	return nil
+}
+
+// cleanupImportedProject removes the stored Compose copy before clearing the persisted import record.
+func (manager *Manager) cleanupImportedProject(projectName, appName string) error {
+	importDir := filepath.Join(manager.cfg.DataDir, "imports", appName)
+	if err := os.RemoveAll(importDir); err != nil {
+		return fmt.Errorf("remove imported project directory %s: %w", importDir, err)
+	}
+	if err := manager.state.DeleteImportedProject(projectName); err != nil && !errors.Is(err, system.ErrNotFound) {
+		return fmt.Errorf("delete imported project state %s: %w", projectName, err)
+	}
+	return nil
+}
+
+// isManagedAppContainer verifies that a container's Compose metadata matches the persisted Homestead app workspace.
+func (manager *Manager) isManagedAppContainer(appName string, labels map[string]string) bool {
+	if appName == "" || appName == "." || appName == ".." || filepath.Base(appName) != appName {
+		return false
+	}
+	if labels["com.docker.compose.project"] != "homestead-"+appName {
+		return false
+	}
+	if strings.EqualFold(labels["com.docker.compose.oneoff"], "true") {
+		return false
+	}
+	workingDir := labels["com.docker.compose.project.working_dir"]
+	configFiles := labels["com.docker.compose.project.config_files"]
+	service := labels["com.docker.compose.service"]
+	if workingDir == "" || configFiles == "" || strings.Contains(configFiles, ",") || service == "" {
+		return false
+	}
+	expectedDir := filepath.Join(manager.cfg.DataDir, "apps", appName)
+	expectedFile := filepath.Join(expectedDir, "docker-compose.yml")
+	if !sameCanonicalPath(workingDir, expectedDir) || !sameCanonicalPath(configFiles, expectedFile) {
+		return false
+	}
+	return composeHasService(expectedFile, service)
+}
+
+// sameCanonicalPath reports whether two filesystem paths resolve to the same canonical location.
+func sameCanonicalPath(left, right string) bool {
+	canonicalLeft, err := canonicalPath(left)
+	if err != nil {
+		return false
+	}
+	canonicalRight, err := canonicalPath(right)
+	if err != nil {
+		return false
+	}
+	return canonicalLeft == canonicalRight
+}
+
+// canonicalPath resolves symlinks when available and returns a cleaned absolute path.
+func canonicalPath(path string) (string, error) {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return "", err
+	}
+	resolved, err := filepath.EvalSymlinks(abs)
+	if err != nil {
+		return filepath.Clean(abs), nil
+	}
+	return resolved, nil
+}
+
+// composeHasService reports whether composeFile parses cleanly within maxComposeBytes and defines service.
+func composeHasService(composeFile, service string) bool {
+	source, err := os.Open(composeFile)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = source.Close() }()
+	document, err := io.ReadAll(io.LimitReader(source, maxComposeBytes+1))
+	if err != nil || len(document) > maxComposeBytes {
+		return false
+	}
+	var parsed struct {
+		Services map[string]yaml.Node `yaml:"services"`
+	}
+	if err := yaml.Unmarshal(document, &parsed); err != nil {
+		return false
+	}
+	_, exists := parsed.Services[service]
+	return exists
 }
 
 type inspectedContainer struct {
