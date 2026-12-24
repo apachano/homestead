@@ -2,6 +2,7 @@ import { createSignal, For, onCleanup, onMount, Show, type Accessor, type JSX } 
 
 import { ThemeProvider, useTheme } from '@/context/ThemeContext';
 import { ContainerInventory } from '@/components/ContainerInventory';
+import { HeaderMenu } from '@/components/HeaderMenu';
 import { StatusBadge } from '@/components/StatusBadge';
 import { UpdateBanner } from '@/components/UpdateBanner';
 import { AppDetailsModal } from '@/modals/AppDetailsModal';
@@ -423,7 +424,7 @@ function HomesteadApp(): JSX.Element {
   return (
     <main class={styles.shell}>
       <header class={styles.header}>
-        <div>
+        <div class={styles.headerTitle}>
           <p class={sharedStyles.eyebrow}>Homestead Manager</p>
           <h1>{page() === 'marketplace' ? 'Marketplace' : system().is_configured ? system().server_name : 'Initial setup'}</h1>
         </div>
@@ -446,17 +447,12 @@ function HomesteadApp(): JSX.Element {
           </button>
         </nav>
         <div class={styles.headerActions}>
-          <button type="button" class={sharedStyles.secondaryAction} onClick={() => setUpdateModalOpen(true)}>
-            {updateStatus()?.available_update
-              ? `Update v${updateStatus()?.available_update?.version}`
-              : 'Updates'}
-          </button>
-          <button type="button" class={sharedStyles.secondaryAction} onClick={() => setMode(mode() === 'dark' ? 'light' : 'dark')}>
-            {mode() === 'dark' ? 'Light' : 'Dark'} theme
-          </button>
-          <Show when={page() === 'dashboard'}>
-            <button type="button" class={sharedStyles.primaryAction} onClick={() => setDeployOpen(true)}>+ Deploy Stack</button>
-          </Show>
+          <HeaderMenu
+            mode={mode}
+            availableUpdateVersion={() => updateStatus()?.available_update?.version}
+            onOpenUpdates={() => setUpdateModalOpen(true)}
+            onToggleTheme={() => setMode(mode() === 'dark' ? 'light' : 'dark')}
+          />
         </div>
       </header>
 
@@ -504,6 +500,9 @@ function HomesteadApp(): JSX.Element {
             <button type="button" class={sharedStyles.primaryAction} onClick={() => void handleRename()}>Save name</button>
           </div>
         </section>
+      </Show>
+      <Show when={apps().length === 0 && importedApps().length === 0}>
+        <section class={styles.empty}>No applications deployed yet.</section>
       </Show>
       <section class={styles.grid}>
         <For each={[...apps()].sort((left, right) => left.app_name.localeCompare(right.app_name))}>
@@ -570,11 +569,16 @@ function HomesteadApp(): JSX.Element {
             </article>
           )}
         </For>
+        <button
+          type="button"
+          class={styles.deployCard}
+          aria-label="+ Deploy Stack"
+          onClick={() => setDeployOpen(true)}
+        >
+          <span>+ Deploy Stack</span>
+          <span class={styles.deployCardHint}>Deploy a Compose stack</span>
+        </button>
       </section>
-
-      <Show when={apps().length === 0 && importedApps().length === 0}>
-        <section class={styles.empty}>No applications deployed yet.</section>
-      </Show>
 
       <ContainerInventory
         containers={containers}
