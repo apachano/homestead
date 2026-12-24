@@ -34,16 +34,26 @@ export function ContainerDetailsPanel(props: ContainerDetailsPanelProps): JSX.El
     activeRequest?.abort();
     const request = new AbortController();
     activeRequest = request;
+    setDetails(undefined);
     setIsLoading(true);
     setLoadError('');
     try {
-      setDetails(await getContainerDetails(containerID, request.signal));
+      const nextDetails = await getContainerDetails(containerID, request.signal);
+      if (!request.signal.aborted && props.container().id === containerID) {
+        setDetails(nextDetails);
+      }
     } catch (err) {
-      if (!(err instanceof Error && err.name === 'AbortError')) {
+      if (
+        !(err instanceof Error && err.name === 'AbortError') &&
+        !request.signal.aborted &&
+        props.container().id === containerID
+      ) {
         setLoadError(err instanceof Error ? err.message : 'Could not load container details');
       }
     } finally {
-      if (!request.signal.aborted) setIsLoading(false);
+      if (!request.signal.aborted && props.container().id === containerID) {
+        setIsLoading(false);
+      }
     }
   };
 
