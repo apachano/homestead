@@ -154,8 +154,10 @@ export function UpdateModal(props: UpdateModalProps): JSX.Element {
   const canRollback = (): boolean =>
     Boolean(props.status()?.previous_version && props.status()?.updater_available && !hasActiveOps() && !isWorking());
   const progressText = (): string => {
-    const event = streamEvent();
-    if (event && event.stage !== 'failed') return event.message;
+    if (isWorking()) {
+      const event = streamEvent();
+      if (event && event.stage !== 'failed') return event.message;
+    }
     return localMessage();
   };
 
