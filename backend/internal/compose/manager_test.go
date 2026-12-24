@@ -49,6 +49,13 @@ func TestLogsReturnsComposeOutput(t *testing.T) {
 			t.Errorf("log command output %q does not contain %q", logs, argument)
 		}
 	}
+	withTS, _, err := manager.Logs(context.Background(), "media", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(withTS, "--timestamps") {
+		t.Errorf("log command output with timestamps %q does not contain --timestamps", withTS)
+	}
 }
 
 // TestLimitedBufferReportsTruncation verifies log output cannot exceed its byte limit.

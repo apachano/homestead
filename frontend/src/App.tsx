@@ -6,6 +6,7 @@ import { HeaderMenu } from '@/components/HeaderMenu';
 import { StatusBadge } from '@/components/StatusBadge';
 import { UpdateBanner } from '@/components/UpdateBanner';
 import { AppDetailsModal } from '@/modals/AppDetailsModal';
+import { ContainerLogsModal } from '@/modals/ContainerLogsModal';
 import { DeleteContainerModal, type DeleteTarget } from '@/modals/DeleteContainerModal';
 import { UpdateModal } from '@/modals/UpdateModal';
 import {
@@ -79,6 +80,7 @@ function HomesteadApp(): JSX.Element {
   const [apps, setApps] = createSignal<AppStack[]>([]);
   const [importedApps, setImportedApps] = createSignal<ImportedApp[]>([]);
   const [containers, setContainers] = createSignal<ContainerTelemetry[]>([]);
+  const [logsTarget, setLogsTarget] = createSignal<ContainerTelemetry | undefined>(undefined);
   const [deleteTarget, setDeleteTarget] = createSignal<DeleteTarget | undefined>(undefined);
   const [deleteError, setDeleteError] = createSignal('');
   const [isDeletingTarget, setIsDeletingTarget] = createSignal(false);
@@ -616,6 +618,7 @@ function HomesteadApp(): JSX.Element {
         onStop={(containerID) => void handleContainerOperation(containerID, 'stopping')}
         onRestart={(containerID) => void handleContainerOperation(containerID, 'restarting')}
         onImport={(containerID) => void handleContainerOperation(containerID, 'importing')}
+        onLogs={setLogsTarget}
         onDelete={openDeleteContainer}
       />
 
@@ -687,6 +690,11 @@ function HomesteadApp(): JSX.Element {
             onStopContainer={(containerID) => void handleContainerOperation(containerID, 'stopping')}
             onRestartContainer={(containerID) => void handleContainerOperation(containerID, 'restarting')}
           />
+        )}
+      </Show>
+      <Show when={logsTarget()}>
+        {(container) => (
+          <ContainerLogsModal container={container()} onClose={() => setLogsTarget(undefined)} />
         )}
       </Show>
       <Show when={deleteTarget()}>

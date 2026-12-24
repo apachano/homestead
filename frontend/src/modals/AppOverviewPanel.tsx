@@ -23,6 +23,7 @@ interface AppOverviewPanelProps {
   readonly onStartContainer: (containerID: string) => void;
   readonly onStopContainer: (containerID: string) => void;
   readonly onRestartContainer: (containerID: string) => void;
+  readonly onViewContainerLogs?: ((containerID: string) => void) | undefined;
 }
 
 /**
@@ -191,6 +192,17 @@ export function AppOverviewPanel(props: AppOverviewPanelProps): JSX.Element {
                       >
                         {operation() === 'restarting' ? 'Restarting...' : 'Restart'}
                       </button>
+                      <Show when={props.onViewContainerLogs}>
+                        <button
+                          type="button"
+                          class={sharedStyles.secondaryAction}
+                          aria-label={`Logs for ${container.name}`}
+                          disabled={!props.dockerReachable()}
+                          onClick={() => props.onViewContainerLogs?.(container.id)}
+                        >
+                          Logs
+                        </button>
+                      </Show>
                     </div>
                   </div>
                 );

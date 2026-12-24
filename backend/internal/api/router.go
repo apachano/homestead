@@ -46,6 +46,7 @@ type Router struct {
 	containerList       containerLister
 	containerOps        containerPower
 	containerDeleter    containerDeleter
+	containerLogs       containerLogReader
 	imports             importManager
 	importComposeReader importComposeReader
 	catalog             marketplace.Catalog
@@ -74,6 +75,11 @@ type containerDeleter interface {
 	Delete(context.Context, string) (docker.DeleteResult, error)
 }
 
+// containerLogReader fetches a bounded tail of logs for a single Docker container.
+type containerLogReader interface {
+	Logs(context.Context, string, bool) (string, bool, error)
+}
+
 // importManager lists, imports, and deletes Homestead-tracked Compose projects.
 type importManager interface {
 	ListImportedApps(context.Context) ([]docker.ImportedApp, error)
@@ -100,7 +106,7 @@ func NewRouter(cfg config.Config, state *system.StateStore, manager *compose.Man
 	router := &Router{
 		cfg: cfg, state: state, manager: manager,
 		containerList: dockerManager, containerOps: dockerManager, containerDeleter: dockerManager,
-		imports: dockerManager, importComposeReader: dockerManager,
+		containerLogs: dockerManager, imports: dockerManager, importComposeReader: dockerManager,
 		catalog: catalog, mux: http.NewServeMux(), lanAccess: lanAccessChecker,
 		updates: newUpdateBroker(),
 	}
@@ -133,6 +139,7 @@ func (router *Router) routes() {
 	router.mux.HandleFunc("POST /api/containers/{id}/start", router.handleStartContainer)
 	router.mux.HandleFunc("POST /api/containers/{id}/stop", router.handleStopContainer)
 	router.mux.HandleFunc("POST /api/containers/{id}/restart", router.handleRestartContainer)
+	router.mux.HandleFunc("GET /api/containers/{id}/logs", router.handleContainerLogs)
 	router.mux.HandleFunc("DELETE /api/containers/{id}", router.handleDeleteContainer)
 	router.mux.HandleFunc("POST /api/containers/{id}/import", router.handleImportContainer)
 	router.mux.HandleFunc("GET /api/apps/{name}/logs", router.handleAppLogs)
@@ -574,9 +581,31 @@ type appLogsResponse struct {
 	Truncated bool   `json:"truncated"`
 }
 
+// handleContainerLogs returns a bounded tail of combined logs for any container by Docker ID.
+func (router *Router) handleContainerLogs(w http.ResponseWriter, r *http.Request) {
+	timestamps := r.URL.Query().Get("timestamps") == "true"
+	logs, truncated, err := router.containerLogs.Logs(r.Context(), r.PathValue("id"), timestamps)
+	if err != nil {
+		switch {
+		case errors.Is(err, docker.ErrInvalidContainerID):
+			writeServiceError(w, http.StatusBadRequest, "invalid container ID")
+		case errors.Is(err, docker.ErrContainerNotFound):
+			writeServiceError(w, http.StatusNotFound, "container not found")
+		case errors.Is(err, docker.ErrDockerUnavailable):
+			writeServiceError(w, http.StatusServiceUnavailable, "Docker container logs are unavailable")
+		default:
+			slog.Error("could not read Docker container logs", "container_id", r.PathValue("id"), "error", err)
+			writeInternalError(w, err)
+		}
+		return
+	}
+	writeJSON(w, http.StatusOK, appLogsResponse{Logs: logs, Truncated: truncated})
+}
+
 // handleAppLogs returns a bounded tail of an application's Compose logs.
 func (router *Router) handleAppLogs(w http.ResponseWriter, r *http.Request) {
-	logs, truncated, err := router.manager.Logs(r.Context(), r.PathValue("name"))
+	timestamps := r.URL.Query().Get("timestamps") == "true"
+	logs, truncated, err := router.manager.Logs(r.Context(), r.PathValue("name"), timestamps)
 	if err != nil {
 		if errors.Is(err, compose.ErrNotFound) {
 			writeManagerError(w, err)

@@ -9,6 +9,7 @@ const api = vi.hoisted(() => ({
   getApps: vi.fn(),
   getAppCompose: vi.fn(),
   getAppLogs: vi.fn(),
+  getContainerLogs: vi.fn(),
   getContainers: vi.fn(),
   getImportCompose: vi.fn(),
   getImportedApps: vi.fn(),
@@ -51,6 +52,7 @@ describe('application lifecycle controls', () => {
     api.getMarketplace.mockResolvedValue([]);
     api.getImportedApps.mockResolvedValue([]);
     api.getAppLogs.mockResolvedValue({ logs: 'sample app logs', truncated: false });
+    api.getContainerLogs.mockResolvedValue({ logs: 'single container logs', truncated: false });
     api.getAppCompose.mockResolvedValue({
       compose: 'services:\n  web:\n    image: nginx:alpine\n',
       source: 'custom',
@@ -207,7 +209,7 @@ describe('application lifecycle controls', () => {
     await fireEvent.click(screen.getByRole('tab', { name: 'Logs' }));
 
     expect(await screen.findByText('sample app logs')).toBeTruthy();
-    expect(api.getAppLogs).toHaveBeenCalledWith('media', expect.any(AbortSignal));
+    expect(api.getAppLogs).toHaveBeenCalledWith('media', expect.any(AbortSignal), false);
   });
 
   it('dismisses app details with Escape and restores focus', async () => {
@@ -647,5 +649,51 @@ describe('application lifecycle controls', () => {
     fireEvent.keyDown(logsTab, { key: 'Home' });
     expect(configTab.getAttribute('aria-selected')).toBe('true');
     expect(document.activeElement).toBe(configTab);
+  });
+
+  it('opens ContainerLogsModal for standalone containers and jumps from app container row to filtered Logs tab', async () => {
+    api.getContainers.mockResolvedValue([
+      {
+        id: '111111111111',
+        name: 'homestead-media-web-1',
+        app_name: 'media',
+        project_name: 'homestead-media',
+        origin: 'homestead',
+        status: 'running',
+        can_import: false,
+        cpu_percent: 0,
+        memory_bytes: 0,
+        network_rx_bytes: 0,
+        network_tx_bytes: 0,
+      },
+      {
+        id: '999999999999',
+        name: 'foreign-db',
+        app_name: '',
+        project_name: '',
+        origin: 'foreign',
+        status: 'running',
+        can_import: false,
+        cpu_percent: 0,
+        memory_bytes: 0,
+        network_rx_bytes: 0,
+        network_tx_bytes: 0,
+      },
+    ]);
+
+    render(() => <App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Logs for foreign-db' }));
+    const logsModal = await screen.findByRole('dialog', { name: 'foreign-db' });
+    expect(await within(logsModal).findByText('single container logs')).toBeTruthy();
+    expect(api.getContainerLogs).toHaveBeenCalledWith('999999999999', expect.any(AbortSignal), false);
+    fireEvent.click(within(logsModal).getByRole('button', { name: 'Close' }));
+
+    fireEvent.click(screen.getByRole('button', { name: 'View media details' }));
+    const detailsDialog = await screen.findByRole('dialog', { name: 'media' });
+    fireEvent.click(within(detailsDialog).getByRole('button', { name: 'Logs for homestead-media-web-1' }));
+
+    const select = await within(detailsDialog).findByRole('combobox', { name: 'Log source' }) as HTMLSelectElement;
+    expect(select.value).toBe('111111111111');
+    await waitFor(() => expect(api.getContainerLogs).toHaveBeenCalledWith('111111111111', expect.any(AbortSignal), false));
   });
 });

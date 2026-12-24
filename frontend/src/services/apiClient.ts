@@ -135,17 +135,44 @@ export async function getContainers(): Promise<ContainerTelemetry[]> {
 }
 
 /**
- * Fetches a bounded recent log tail for one application.
+ * Fetches a bounded recent log tail for one application stack.
  * @param appName - Application identifier.
  * @param signal - Optional request cancellation signal.
+ * @param timestamps - When true, requests RFC3339 timestamps from Docker.
  * @returns The log text and whether the server truncated the output.
  * @throws If the API request fails.
  */
-export async function getAppLogs(appName: string, signal?: AbortSignal): Promise<AppLogs> {
+export async function getAppLogs(
+  appName: string,
+  signal?: AbortSignal,
+  timestamps = false,
+): Promise<AppLogs> {
   const request: RequestInit = {};
   if (signal) request.signal = signal;
-  const response = await fetch(`/api/apps/${encodeURIComponent(appName)}/logs`, request);
+  const query = timestamps ? '?timestamps=true' : '';
+  const response = await fetch(`/api/apps/${encodeURIComponent(appName)}/logs${query}`, request);
   if (!response.ok) throw new Error('Could not load application logs');
+  return await response.json() as AppLogs;
+}
+
+/**
+ * Fetches a bounded recent log tail for a single Docker container by ID.
+ * @param containerID - Docker container ID.
+ * @param signal - Optional request cancellation signal.
+ * @param timestamps - When true, requests RFC3339 timestamps from Docker.
+ * @returns The combined stdout/stderr log text and whether output was truncated.
+ * @throws If the API request fails.
+ */
+export async function getContainerLogs(
+  containerID: string,
+  signal?: AbortSignal,
+  timestamps = false,
+): Promise<AppLogs> {
+  const request: RequestInit = {};
+  if (signal) request.signal = signal;
+  const query = timestamps ? '?timestamps=true' : '';
+  const response = await fetch(`/api/containers/${encodeURIComponent(containerID)}/logs${query}`, request);
+  if (!response.ok) throw new Error('Could not load container logs');
   return await response.json() as AppLogs;
 }
 

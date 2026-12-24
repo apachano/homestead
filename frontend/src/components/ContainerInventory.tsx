@@ -15,6 +15,7 @@ interface ContainerInventoryProps {
   readonly onStop: (containerID: string) => void;
   readonly onRestart?: (containerID: string) => void;
   readonly onImport: (containerID: string) => void;
+  readonly onLogs?: (container: ContainerTelemetry) => void;
   readonly onDelete?: (container: ContainerTelemetry) => void;
 }
 
@@ -101,6 +102,17 @@ export function ContainerInventory(props: ContainerInventoryProps): JSX.Element 
                         onClick={() => props.onRestart?.(container.id)}
                       >
                         {operation() === 'restarting' ? 'Restarting...' : 'Restart'}
+                      </button>
+                    </Show>
+                    <Show when={props.onLogs}>
+                      <button
+                        type="button"
+                        class={sharedStyles.secondaryAction}
+                        aria-label={`Logs for ${container.name}`}
+                        disabled={!props.dockerReachable()}
+                        onClick={() => props.onLogs?.(container)}
+                      >
+                        Logs
                       </button>
                     </Show>
                     <Show when={container.origin === 'foreign' && container.can_import}>

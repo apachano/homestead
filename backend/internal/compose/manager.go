@@ -368,7 +368,7 @@ func (manager *Manager) UpdateDomain(name, domain string, port int) error {
 }
 
 // Logs returns a bounded tail of an application's Compose logs.
-func (manager *Manager) Logs(ctx context.Context, name string) (string, bool, error) {
+func (manager *Manager) Logs(ctx context.Context, name string, timestamps ...bool) (string, bool, error) {
 	if !system.IsValidDNSLabel(name) {
 		return "", false, ErrNotFound
 	}
@@ -381,6 +381,9 @@ func (manager *Manager) Logs(ctx context.Context, name string) (string, bool, er
 		"compose", "-p", "homestead-" + name,
 		"-f", filepath.Join(appDir, "docker-compose.yml"),
 		"logs", "--tail", fmt.Sprint(maxAppLogLines), "--no-color",
+	}
+	if len(timestamps) > 0 && timestamps[0] {
+		commandArgs = append(commandArgs, "--timestamps")
 	}
 	commandCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()

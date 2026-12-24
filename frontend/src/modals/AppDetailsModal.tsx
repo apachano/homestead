@@ -40,11 +40,18 @@ interface AppDetailsModalProps {
  */
 export function AppDetailsModal(props: AppDetailsModalProps): JSX.Element {
   const [activeTab, setActiveTab] = createSignal<'configuration' | 'compose' | 'logs'>('configuration');
+  const [selectedLogContainerID, setSelectedLogContainerID] = createSignal('');
   const setDialogElement = useFocusTrap(props.onClose);
 
   /** Closes the dialog only when the backdrop itself was clicked. */
   const handleBackdropClick = (event: MouseEvent): void => {
     if (event.target === event.currentTarget) props.onClose();
+  };
+
+  /** Opens the Logs tab pre-filtered to a specific container inside the stack. */
+  const handleViewContainerLogs = (containerID: string): void => {
+    setSelectedLogContainerID(containerID);
+    setActiveTab('logs');
   };
 
   const isManaged = (): boolean => props.app !== undefined;
@@ -53,7 +60,7 @@ export function AppDetailsModal(props: AppDetailsModalProps): JSX.Element {
   let tabListElement: HTMLDivElement | undefined;
 
   const availableTabs = (): readonly ('configuration' | 'compose' | 'logs')[] =>
-    isManaged() ? ['configuration', 'compose', 'logs'] : ['configuration', 'compose'];
+    ['configuration', 'compose', 'logs'];
 
   /** Implements roving keyboard navigation across visible tabs per the ARIA tab pattern. */
   const handleTabKeydown = (event: KeyboardEvent): void => {
@@ -127,20 +134,18 @@ export function AppDetailsModal(props: AppDetailsModalProps): JSX.Element {
           >
             Compose
           </button>
-          <Show when={isManaged()}>
-            <button
-              type="button"
-              id="logs-tab"
-              role="tab"
-              tabIndex={activeTab() === 'logs' ? 0 : -1}
-              aria-selected={activeTab() === 'logs'}
-              aria-controls="logs-panel"
-              class={activeTab() === 'logs' ? styles.activeTab : styles.tab}
-              onClick={() => setActiveTab('logs')}
-            >
-              Logs
-            </button>
-          </Show>
+          <button
+            type="button"
+            id="logs-tab"
+            role="tab"
+            tabIndex={activeTab() === 'logs' ? 0 : -1}
+            aria-selected={activeTab() === 'logs'}
+            aria-controls="logs-panel"
+            class={activeTab() === 'logs' ? styles.activeTab : styles.tab}
+            onClick={() => setActiveTab('logs')}
+          >
+            Logs
+          </button>
         </div>
         <div class={styles.tabContent}>
           <div
@@ -167,6 +172,7 @@ export function AppDetailsModal(props: AppDetailsModalProps): JSX.Element {
                 onStartContainer={props.onStartContainer}
                 onStopContainer={props.onStopContainer}
                 onRestartContainer={props.onRestartContainer}
+                onViewContainerLogs={handleViewContainerLogs}
               />
             </Show>
           </div>
@@ -186,21 +192,27 @@ export function AppDetailsModal(props: AppDetailsModalProps): JSX.Element {
               />
             </Show>
           </div>
-          <Show when={props.app?.()}>
-            {(app) => (
-              <div
-                id="logs-panel"
-                class={styles.logsTabPanel}
-                role="tabpanel"
-                aria-labelledby="logs-tab"
-                hidden={activeTab() !== 'logs'}
-              >
-                <Show when={activeTab() === 'logs'}>
-                  <AppLogsPanel appName={app().app_name} />
-                </Show>
-              </div>
-            )}
-          </Show>
+          <div
+            id="logs-panel"
+            class={styles.logsTabPanel}
+            role="tabpanel"
+            aria-labelledby="logs-tab"
+            hidden={activeTab() !== 'logs'}
+          >
+            <Show when={activeTab() === 'logs'}>
+              <AppLogsPanel
+                appName={props.app?.().app_name}
+                containers={props.containers}
+                selectedContainerID={() => {
+                  const chosen = selectedLogContainerID();
+                  if (chosen) return chosen;
+                  if (!props.app) return props.containers()[0]?.id ?? '';
+                  return '';
+                }}
+                onSelectContainerID={setSelectedLogContainerID}
+              />
+            </Show>
+          </div>
         </div>
       </section>
     </div>
