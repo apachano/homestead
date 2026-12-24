@@ -187,16 +187,18 @@ func (manager *Manager) Update(name string) error {
 	if !system.IsValidDNSLabel(name) {
 		return ErrNotFound
 	}
-	app, exists := manager.app(name)
-	if !exists {
-		return ErrNotFound
-	}
-	if app.Source == "marketplace" {
-		return ErrReadOnly
-	}
 	lock := manager.lock(name)
 	if !lock.TryLock() {
 		return ErrConflict
+	}
+	app, exists := manager.app(name)
+	if !exists {
+		lock.Unlock()
+		return ErrNotFound
+	}
+	if app.Source == "marketplace" {
+		lock.Unlock()
+		return ErrReadOnly
 	}
 	go func() {
 		defer lock.Unlock()
@@ -280,19 +282,22 @@ func (manager *Manager) UpgradeMarketplace(name, composeYAML, marketplaceID, ver
 	if len(composeYAML) > maxComposeFileBytes {
 		return fmt.Errorf("compose exceeds %d bytes", maxComposeFileBytes)
 	}
-	app, exists := manager.app(name)
-	if !exists {
-		return ErrNotFound
-	}
-	if app.Source != "marketplace" {
-		return ErrNotMarketplace
-	}
-	if err := ValidatePolicy(name, composeYAML, manager.cfg.DataDir, app.Port); err != nil {
-		return err
-	}
 	lock := manager.lock(name)
 	if !lock.TryLock() {
 		return ErrConflict
+	}
+	app, exists := manager.app(name)
+	if !exists {
+		lock.Unlock()
+		return ErrNotFound
+	}
+	if app.Source != "marketplace" {
+		lock.Unlock()
+		return ErrNotMarketplace
+	}
+	if err := ValidatePolicy(name, composeYAML, manager.cfg.DataDir, app.Port); err != nil {
+		lock.Unlock()
+		return err
 	}
 	appDir := filepath.Join(manager.cfg.DataDir, "apps", name)
 	composePath := filepath.Join(appDir, "docker-compose.yml")
@@ -342,7 +347,7 @@ func (manager *Manager) UpgradeMarketplace(name, composeYAML, marketplaceID, ver
 		}
 		if err := manager.run(ctx, appDir, "up", "-d", "--remove-orphans"); err != nil {
 			slog.Error("Marketplace upgrade apply failed", "app", name, "version", version, "error", err)
-			restored, detail := manager.rollbackComposeWithStatus(appDir, composePath, previousYAML, err)
+			restored, detail := manager.rollbackComposeWithStatus(appDir, composePath, previousYAML, previousStatus, err)
 			if restored {
 				app.Status = previousStatus
 				app.LastError = ""
@@ -497,17 +502,27 @@ func (manager *Manager) UpdateCompose(name, composeYAML string) error {
 
 // rollbackCompose restores previousYAML and reapplies it so Docker does not remain partially updated.
 func (manager *Manager) rollbackCompose(appDir, composePath string, previousYAML []byte, cause error) string {
-	_, message := manager.rollbackComposeWithStatus(appDir, composePath, previousYAML, cause)
+	_, message := manager.rollbackComposeWithStatus(appDir, composePath, previousYAML, "running", cause)
 	return message
 }
 
-// rollbackComposeWithStatus restores previousYAML, reapplies it, and reports whether rollback succeeded.
-func (manager *Manager) rollbackComposeWithStatus(appDir, composePath string, previousYAML []byte, cause error) (bool, string) {
+// rollbackComposeWithStatus restores previousYAML, preserves previousStatus (recreating stopped
+// stacks without starting them), and reports whether rollback succeeded.
+func (manager *Manager) rollbackComposeWithStatus(appDir, composePath string, previousYAML []byte, previousStatus string, cause error) (bool, string) {
 	if restoreErr := writeFileAtomic(composePath, previousYAML, 0o600); restoreErr != nil {
 		return false, fmt.Sprintf("%s (failed to restore previous Compose: %v)", cause.Error(), restoreErr)
 	}
 	rollbackCtx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
+	if previousStatus == "stopped" {
+		if recreateErr := manager.run(rollbackCtx, appDir, "up", "--no-start", "--remove-orphans"); recreateErr != nil {
+			return false, fmt.Sprintf("%s (previous Compose restored, but rollback recreate failed: %v)", cause.Error(), recreateErr)
+		}
+		if stopErr := manager.run(rollbackCtx, appDir, "stop"); stopErr != nil {
+			return false, fmt.Sprintf("%s (previous Compose restored, but rollback stop failed: %v)", cause.Error(), stopErr)
+		}
+		return true, fmt.Sprintf("%s (previous Compose restored in stopped state)", cause.Error())
+	}
 	if reapplyErr := manager.run(rollbackCtx, appDir, "up", "-d", "--remove-orphans"); reapplyErr != nil {
 		return false, fmt.Sprintf("%s (previous Compose restored, but rollback apply failed: %v)", cause.Error(), reapplyErr)
 	}

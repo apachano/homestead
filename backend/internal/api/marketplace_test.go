@@ -261,6 +261,15 @@ func TestAppsReportsMarketplaceUpgradeAvailabilityAndEndpoints(t *testing.T) {
 		t.Fatalf("expected upgraded version 1.1.0, got %+v", got)
 	}
 
+	// Reject equal or older catalog version with 409 Conflict.
+	equalUpgrade := httptest.NewRequest(http.MethodPost, "http://localhost:8080/api/apps/nginx-demo/upgrade-marketplace", nil)
+	equalUpgrade.Header.Set("Content-Type", "application/json")
+	equalUpgradeRes := httptest.NewRecorder()
+	router.ServeHTTP(equalUpgradeRes, equalUpgrade)
+	if equalUpgradeRes.Code != http.StatusConflict {
+		t.Fatalf("equal version upgrade status = %d, want 409: %s", equalUpgradeRes.Code, equalUpgradeRes.Body.String())
+	}
+
 	// Detach converts marketplace -> custom.
 	detachReq := httptest.NewRequest(http.MethodPost, "http://localhost:8080/api/apps/nginx-demo/detach", nil)
 	detachReq.Header.Set("Content-Type", "application/json")

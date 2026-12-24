@@ -908,6 +908,10 @@ func (router *Router) handleUpgradeMarketplaceApp(w http.ResponseWriter, r *http
 		writeServiceError(w, http.StatusNotFound, "marketplace catalog entry not found")
 		return
 	}
+	if !marketplace.IsNewerVersion(app.MarketplaceVersion, entry.Version) {
+		writeServiceError(w, http.StatusConflict, "app is already up to date with the Marketplace catalog")
+		return
+	}
 	if err := router.manager.UpgradeMarketplace(name, entry.Compose, entry.ID, entry.Version); err != nil {
 		writeManagerError(w, err)
 		return

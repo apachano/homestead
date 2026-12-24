@@ -402,4 +402,47 @@ func TestUpgradeMarketplaceSuccessAndRollback(t *testing.T) {
 	if !strings.Contains(pullFailedApp.UpdateError, `alpine:does-not-exist-uat`) || !strings.Contains(pullFailedApp.UpdateError, "still running") {
 		t.Fatalf("expected readable pull error, got %q", pullFailedApp.UpdateError)
 	}
+
+	// Rollback on a previously stopped app preserves stopped state (up --no-start + stop)
+	stoppedApp := state.Snapshot().Apps["nginx-demo"]
+	stoppedApp.Status = "stopped"
+	stoppedApp.UpdateError = ""
+	if err := state.PutApp("nginx-demo", stoppedApp); err != nil {
+		t.Fatal(err)
+	}
+	stoppedDir := t.TempDir()
+	stoppedLog := filepath.Join(stoppedDir, "calls.log")
+	stoppedMarker := filepath.Join(stoppedDir, "failed-once")
+	stoppedScript := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> " + stoppedLog + "\ncase \"$*\" in\n  *\" up -d \"*)\n    if [ ! -f " + stoppedMarker + " ]; then\n      touch " + stoppedMarker + "\n      echo 'up failed' >&2\n      exit 1\n    fi\n    ;;\nesac\nexit 0\n"
+	if err := os.WriteFile(filepath.Join(stoppedDir, "docker"), []byte(stoppedScript), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", stoppedDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	if err := manager.UpgradeMarketplace("nginx-demo", brokenYAML, "nginx-demo", "1.4.0"); err != nil {
+		t.Fatal(err)
+	}
+	deadline = time.Now().Add(3 * time.Second)
+	for manager.IsBusy("nginx-demo") && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	gotStopped := state.Snapshot().Apps["nginx-demo"]
+	if gotStopped.Status != "stopped" || gotStopped.MarketplaceVersion != "1.1.0" {
+		t.Fatalf("stopped app rollback should stay stopped at v1.1.0: %+v", gotStopped)
+	}
+	stoppedCalls, err := os.ReadFile(stoppedLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(stoppedCalls), "up --no-start --remove-orphans") || !strings.Contains(string(stoppedCalls), "stop") {
+		t.Fatalf("expected stopped rollback to run up --no-start and stop, got:\n%s", string(stoppedCalls))
+	}
+
+	// Lock ordering: UpgradeMarketplace rejects immediately with ErrConflict when lock is held (e.g. concurrent detach)
+	held := manager.lock("nginx-demo")
+	held.Lock()
+	defer held.Unlock()
+	if err := manager.UpgradeMarketplace("nginx-demo", newYAML, "nginx-demo", "1.5.0"); !errors.Is(err, ErrConflict) {
+		t.Fatalf("UpgradeMarketplace while locked = %v, want ErrConflict", err)
+	}
 }
