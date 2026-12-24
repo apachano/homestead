@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"homestead/internal/config"
@@ -854,6 +855,26 @@ func TestExecRunnerCombinesAndTruncatesLogs(t *testing.T) {
 	}
 	if len(output) != 12 || !strings.Contains(string(output), "out") || !strings.Contains(string(output), "err") {
 		t.Fatalf("unexpected combined truncated output: %q (len=%d)", string(output), len(output))
+	}
+}
+
+func TestLimitedBufferConcurrentWritesRaceSafe(t *testing.T) {
+	buffer := &limitedBuffer{limit: 64, allowTruncate: true}
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 20; j++ {
+				if _, err := buffer.Write([]byte("hello ")); err != nil {
+					t.Errorf("unexpected write error: %v", err)
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	if buffer.Len() != 64 || !buffer.Exceeded() || len(buffer.Bytes()) != 64 {
+		t.Fatalf("unexpected buffer state: len=%d exceeded=%t bytes=%d", buffer.Len(), buffer.Exceeded(), len(buffer.Bytes()))
 	}
 }
 

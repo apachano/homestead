@@ -140,12 +140,12 @@ func (execRunner) Output(ctx context.Context, request commandRequest) ([]byte, e
 			if stderr.Len() > 0 {
 				return nil, fmt.Errorf("%w: %s", err, strings.TrimSpace(stderr.String()))
 			}
-			if request.combinedOutput && output.buffer.Len() > 0 {
-				return nil, fmt.Errorf("%w: %s", err, strings.TrimSpace(output.buffer.String()))
+			if request.combinedOutput && output.Len() > 0 {
+				return nil, fmt.Errorf("%w: %s", err, strings.TrimSpace(string(output.Bytes())))
 			}
 			return nil, err
 		}
-		if output.exceeded {
+		if output.Exceeded() {
 			if request.allowTruncate {
 				return output.Bytes(), errOutputTruncated
 			}
@@ -156,8 +156,9 @@ func (execRunner) Output(ctx context.Context, request commandRequest) ([]byte, e
 	return command.Output()
 }
 
-// limitedBuffer captures command output without retaining bytes beyond its limit.
+// limitedBuffer captures command output safely across concurrent writers without retaining bytes beyond its limit.
 type limitedBuffer struct {
+	mutex         sync.Mutex
 	buffer        bytes.Buffer
 	limit         int
 	exceeded      bool
@@ -166,6 +167,8 @@ type limitedBuffer struct {
 
 // Write captures bytes up to the configured limit and reports overflow or truncates cleanly.
 func (buffer *limitedBuffer) Write(data []byte) (int, error) {
+	buffer.mutex.Lock()
+	defer buffer.mutex.Unlock()
 	writeLength := len(data)
 	remaining := buffer.limit - buffer.buffer.Len()
 	if remaining <= 0 {
@@ -186,9 +189,25 @@ func (buffer *limitedBuffer) Write(data []byte) (int, error) {
 	return buffer.buffer.Write(data)
 }
 
-// Bytes returns the bounded command output.
+// Bytes returns a copy of the bounded command output.
 func (buffer *limitedBuffer) Bytes() []byte {
-	return buffer.buffer.Bytes()
+	buffer.mutex.Lock()
+	defer buffer.mutex.Unlock()
+	return append([]byte(nil), buffer.buffer.Bytes()...)
+}
+
+// Len returns the number of captured bytes.
+func (buffer *limitedBuffer) Len() int {
+	buffer.mutex.Lock()
+	defer buffer.mutex.Unlock()
+	return buffer.buffer.Len()
+}
+
+// Exceeded reports whether input exceeded the configured byte limit.
+func (buffer *limitedBuffer) Exceeded() bool {
+	buffer.mutex.Lock()
+	defer buffer.mutex.Unlock()
+	return buffer.exceeded
 }
 
 // composeSourceFile records the metadata used to invalidate cached Compose parsing.
