@@ -623,20 +623,6 @@ function HomesteadApp(): JSX.Element {
         <DeployModal onClose={() => setDeployOpen(false)} onDeployed={() => void refresh()} />
       </Show>
       </Show>
-      <Show when={deleteTarget()}>
-        {(target) => (
-          <DeleteContainerModal
-            target={target()}
-            isDeleting={isDeletingTarget()}
-            error={deleteError()}
-            onConfirm={() => void confirmDeleteTarget()}
-            onClose={() => {
-              setDeleteError('');
-              setDeleteTarget(undefined);
-            }}
-          />
-        )}
-      </Show>
       <Show when={updateModalOpen()}>
         <UpdateModal
           status={updateStatus}
@@ -700,6 +686,20 @@ function HomesteadApp(): JSX.Element {
             onStartContainer={(containerID) => void handleContainerOperation(containerID, 'starting')}
             onStopContainer={(containerID) => void handleContainerOperation(containerID, 'stopping')}
             onRestartContainer={(containerID) => void handleContainerOperation(containerID, 'restarting')}
+          />
+        )}
+      </Show>
+      <Show when={deleteTarget()}>
+        {(target) => (
+          <DeleteContainerModal
+            target={target()}
+            isDeleting={isDeletingTarget()}
+            error={deleteError()}
+            onConfirm={() => void confirmDeleteTarget()}
+            onClose={() => {
+              setDeleteError('');
+              setDeleteTarget(undefined);
+            }}
           />
         )}
       </Show>

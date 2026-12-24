@@ -52,7 +52,7 @@ export function DeleteContainerModal(props: DeleteContainerModalProps): JSX.Elem
   };
 
   return (
-    <div class={sharedStyles.modalBackdrop} onClick={handleBackdropClick}>
+    <div class={sharedStyles.modalBackdropTop} onClick={handleBackdropClick}>
       <section
         class={sharedStyles.modalDialog}
         ref={setDialogElement}

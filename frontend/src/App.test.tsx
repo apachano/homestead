@@ -607,4 +607,19 @@ describe('application lifecycle controls', () => {
     expect(restartButton.disabled).toBe(true);
     expect(restartButton.getAttribute('title')).toBe('Homestead infrastructure containers cannot be restarted');
   });
+
+  it('layers delete confirmation above app details and closes only the top dialog on Escape', async () => {
+    render(() => <App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'View media details' }));
+    const detailsDialog = await screen.findByRole('dialog', { name: 'media' });
+
+    fireEvent.click(within(detailsDialog).getByRole('button', { name: 'Delete' }));
+    const confirmDialog = await screen.findByRole('dialog', { name: 'Delete app media?' });
+    const dialogs = screen.getAllByRole('dialog');
+    expect(dialogs[dialogs.length - 1]).toBe(confirmDialog);
+
+    fireEvent.keyDown(window, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Delete app media?' })).toBeNull());
+    expect(screen.getByRole('dialog', { name: 'media' })).toBeTruthy();
+  });
 });

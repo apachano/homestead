@@ -51,6 +51,11 @@
   background: var(--color-overlay);
 }
 
+.modalBackdropTop {
+  composes: modalBackdrop;
+  z-index: 50;
+}
+
 .modalDialog {
   width: min(560px, 100%);
   max-width: 100%;
