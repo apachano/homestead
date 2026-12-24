@@ -134,8 +134,13 @@ export function AppDetailsModal(props: AppDetailsModalProps): JSX.Element {
                   const isUpdating = (): boolean =>
                     container().update_in_progress === true ||
                     props.pendingContainers()[container().id] === 'updating';
+                  const statusPillClass = (): string | undefined => {
+                    if (isUpdating()) return styles.statusPillUpdating;
+                    if (container().status === 'running') return styles.statusPillRunning;
+                    return styles.statusPill;
+                  };
                   return (
-                    <span class={container().status === 'running' && !isUpdating() ? styles.statusPillRunning : styles.statusPill}>
+                    <span class={statusPillClass()}>
                       {isUpdating() ? 'updating' : container().status}
                     </span>
                   );

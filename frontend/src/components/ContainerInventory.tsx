@@ -48,6 +48,11 @@ export function ContainerInventory(props: ContainerInventoryProps): JSX.Element 
               const isUpdating = (): boolean =>
                 operation() === 'updating' || container.update_in_progress === true;
               const isBusy = (): boolean => operation() !== undefined || container.update_in_progress === true;
+              const statusClass = (): string | undefined => {
+                if (isUpdating()) return appStyles.statusUpdating;
+                if (container.status === 'running') return appStyles.statusRunning;
+                return appStyles.status;
+              };
               const handleCardClick = (): void => {
                 props.onSelect?.(container);
               };
@@ -75,7 +80,7 @@ export function ContainerInventory(props: ContainerInventoryProps): JSX.Element 
                         {container.name}
                       </button>
                     </Show>
-                    <span class={container.status === 'running' && !isUpdating() ? appStyles.statusRunning : appStyles.status}>
+                    <span class={statusClass()}>
                       {isUpdating() ? 'updating' : container.status}
                     </span>
                   </div>

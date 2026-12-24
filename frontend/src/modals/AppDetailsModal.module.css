@@ -318,7 +318,8 @@
 }
 
 .statusPill,
-.statusPillRunning {
+.statusPillRunning,
+.statusPillUpdating {
   border-radius: 999px;
   padding: 2px 8px;
   text-transform: uppercase;
@@ -330,6 +331,10 @@
 
 .statusPillRunning {
   background: var(--color-running);
+}
+
+.statusPillUpdating {
+  background: var(--color-primary);
 }
 
 .detailGrid {

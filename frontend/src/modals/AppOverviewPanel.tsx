@@ -163,6 +163,11 @@ export function AppOverviewPanel(props: AppOverviewPanelProps): JSX.Element {
                   if (operation() === 'stopping') return 'Stopping...';
                   return isActive() ? 'Stop' : 'Start';
                 };
+                const statusPillClass = (): string | undefined => {
+                  if (isUpdating()) return styles.statusPillUpdating;
+                  if (container.status === 'running') return styles.statusPillRunning;
+                  return styles.statusPill;
+                };
                 const handleToggle = (): void => {
                   if (isActive()) props.onStopContainer(container.id);
                   else props.onStartContainer(container.id);
@@ -172,7 +177,7 @@ export function AppOverviewPanel(props: AppOverviewPanelProps): JSX.Element {
                     <div class={styles.containerRowMeta}>
                       <div class={styles.containerRowTitle}>
                         <strong>{container.name}</strong>
-                        <span class={container.status === 'running' && !isUpdating() ? styles.statusPillRunning : styles.statusPill}>
+                        <span class={statusPillClass()}>
                           {isUpdating() ? 'updating' : container.status}
                         </span>
                         <UpdateStatusPill status={container.update_status} message={container.update_message} />

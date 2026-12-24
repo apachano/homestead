@@ -853,4 +853,48 @@ describe('application lifecycle controls', () => {
     fireEvent.click(within(confirmModal).getByRole('button', { name: 'Pull & update container' }));
     await waitFor(() => expect(api.updateContainer).toHaveBeenCalledWith('111111111111'));
   });
+
+  it('styles updating status badges differently from exited badges', async () => {
+    api.getContainers.mockResolvedValue([
+      {
+        id: '111111111111',
+        name: 'updating-web',
+        image: 'busybox:latest',
+        app_name: '',
+        project_name: 'pantry',
+        origin: 'foreign' as const,
+        status: 'running' as const,
+        update_in_progress: true,
+        can_import: false,
+        cpu_percent: 0,
+        memory_bytes: 0,
+        network_rx_bytes: 0,
+        network_tx_bytes: 0,
+      },
+      {
+        id: '222222222222',
+        name: 'stopped-web',
+        image: 'busybox:latest',
+        app_name: '',
+        project_name: 'pantry',
+        origin: 'foreign' as const,
+        status: 'exited' as const,
+        can_import: false,
+        cpu_percent: 0,
+        memory_bytes: 0,
+        network_rx_bytes: 0,
+        network_tx_bytes: 0,
+      },
+    ]);
+
+    render(() => <App />);
+    const updatingBadge = await screen.findByText('updating');
+    const exitedBadge = screen.getByText('exited');
+    expect(updatingBadge.className).toContain('statusUpdating');
+    expect(updatingBadge.className).not.toBe(exitedBadge.className);
+
+    fireEvent.click(screen.getByRole('button', { name: 'View updating-web details' }));
+    const modal = await screen.findByRole('dialog', { name: 'updating-web' });
+    expect(within(modal).getByText('updating').className).toContain('statusPillUpdating');
+  });
 });

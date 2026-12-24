@@ -15,10 +15,14 @@ export interface StatusBadgeProps {
  * @returns The appropriately styled status label.
  */
 export function StatusBadge(props: StatusBadgeProps): JSX.Element {
-  const isRunning = (): boolean => props.status() === 'running' && !props.busy();
+  const statusClass = (): string | undefined => {
+    if (props.status() === 'updating') return styles.statusUpdating;
+    if (props.status() === 'running' && !props.busy()) return styles.statusRunning;
+    return styles.status;
+  };
 
   return (
-    <span class={isRunning() ? styles.statusRunning : styles.status} aria-live="polite">
+    <span class={statusClass()} aria-live="polite">
       {props.status()}
     </span>
   );
