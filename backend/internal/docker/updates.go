@@ -84,6 +84,9 @@ func parseImageRef(raw string) imageRef {
 	if at := strings.Index(trimmed, "@"); at >= 0 {
 		return imageRef{raw: trimmed, isPinned: true}
 	}
+	if containerIDPattern.MatchString(trimmed) {
+		return imageRef{raw: trimmed, isPinned: true}
+	}
 	name := trimmed
 	tag := "latest"
 	lastSlash := strings.LastIndex(trimmed, "/")

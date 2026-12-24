@@ -38,6 +38,7 @@ func TestParseImageRef(t *testing.T) {
 		{raw: "ghcr.io/org/svc:main", registry: "ghcr.io", repo: "org/svc", ref: "main"},
 		{raw: "lscr.io/linuxserver/plex:latest", registry: "lscr.io", repo: "linuxserver/plex", ref: "latest"},
 		{raw: "alpine@sha256:abcdef", pinned: true},
+		{raw: "d9e853e87e55", pinned: true},
 		{raw: "sha256:123456", local: true},
 	}
 	for _, test := range tests {
