@@ -130,11 +130,16 @@ export function AppDetailsModal(props: AppDetailsModalProps): JSX.Element {
                 when={props.container?.()}
                 fallback={<span class={styles.statusPill}>Imported</span>}
               >
-                {(container) => (
-                  <span class={container().status === 'running' ? styles.statusPillRunning : styles.statusPill}>
-                    {container().status}
-                  </span>
-                )}
+                {(container) => {
+                  const isUpdating = (): boolean =>
+                    container().update_in_progress === true ||
+                    props.pendingContainers()[container().id] === 'updating';
+                  return (
+                    <span class={container().status === 'running' && !isUpdating() ? styles.statusPillRunning : styles.statusPill}>
+                      {isUpdating() ? 'updating' : container().status}
+                    </span>
+                  );
+                }}
               </Show>
             }
           >

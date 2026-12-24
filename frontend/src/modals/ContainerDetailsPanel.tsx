@@ -66,7 +66,9 @@ export function ContainerDetailsPanel(props: ContainerDetailsPanelProps): JSX.El
   onCleanup((): void => activeRequest?.abort());
 
   const operation = (): ContainerOperation | undefined => props.pending()[props.container().id];
-  const isBusy = (): boolean => operation() !== undefined;
+  const isUpdating = (): boolean =>
+    operation() === 'updating' || props.container().update_in_progress === true;
+  const isBusy = (): boolean => operation() !== undefined || props.container().update_in_progress === true;
   const isActive = (): boolean => props.container().status === 'running' || props.container().status === 'paused';
   const isProtected = (): boolean =>
     props.container().origin === 'homestead' &&
@@ -205,12 +207,12 @@ export function ContainerDetailsPanel(props: ContainerDetailsPanelProps): JSX.El
             <button
               type="button"
               class={props.container().update_status === 'available' ? sharedStyles.primaryAction : sharedStyles.secondaryAction}
-              aria-label={`${operation() === 'updating' ? 'Updating' : 'Update'} ${props.container().name}`}
+              aria-label={`${isUpdating() ? 'Updating' : 'Update'} ${props.container().name}`}
               title={props.container().can_update === false ? props.container().update_disabled_reason : undefined}
               disabled={isBusy() || !props.dockerReachable() || props.container().can_update === false}
               onClick={() => props.onUpdate?.(props.container())}
             >
-              {operation() === 'updating' ? 'Updating...' : 'Update'}
+              {isUpdating() ? 'Updating...' : 'Update'}
             </button>
           </Show>
           <Show when={canImport()}>

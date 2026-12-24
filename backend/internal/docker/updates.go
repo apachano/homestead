@@ -56,6 +56,7 @@ type cachedUpdateResult struct {
 	status    string
 	checkedAt time.Time
 	message   string
+	updating  bool
 }
 
 // registryDigestFetcher resolves the remote manifest digest for a parsed image reference.
@@ -438,19 +439,60 @@ func (manager *Manager) cachedUpdate(containerID string) cachedUpdateResult {
 	return res
 }
 
-// projectLock returns the per-project mutex serializing single-container image updates.
+// setContainerUpdating marks a container ID as actively updating so UI badges reflect it across polls.
+func (manager *Manager) setContainerUpdating(containerID string, updating bool) {
+	manager.updateMu.Lock()
+	defer manager.updateMu.Unlock()
+	if manager.updateCache == nil {
+		manager.updateCache = make(map[string]cachedUpdateResult)
+	}
+	entry := manager.updateCache[containerID]
+	if entry.status == "" {
+		entry.status = updateStatusUnknown
+	}
+	entry.updating = updating
+	manager.updateCache[containerID] = entry
+}
+
+// isContainerUpdating reports whether a container currently has an active image update running.
+func (manager *Manager) isContainerUpdating(containerID string) bool {
+	manager.updateMu.RLock()
+	defer manager.updateMu.RUnlock()
+	return manager.updateCache[containerID].updating
+}
+
+// InvalidateAndRefreshProject clears cached update statuses for a Compose project and re-checks them.
+func (manager *Manager) InvalidateAndRefreshProject(projectName string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	ids, err := manager.projectContainerIDs(ctx, projectName)
+	if err != nil {
+		slog.Warn("could not list project containers to refresh update cache", "project", projectName, "error", err)
+		return
+	}
+	manager.updateMu.Lock()
+	for _, id := range ids {
+		delete(manager.updateCache, id)
+	}
+	manager.updateMu.Unlock()
+	if strings.HasPrefix(projectName, "homestead-") {
+		appName := strings.TrimPrefix(projectName, "homestead-")
+		if _, err := manager.CheckAppUpdates(ctx, appName); err != nil {
+			slog.Warn("could not refresh app update cache after stack update", "app", appName, "error", err)
+		}
+	}
+}
+
+// projectLock returns the shared per-project mutex serializing Compose operations.
 func (manager *Manager) projectLock(projectName string) *sync.Mutex {
 	manager.projectLocksMu.Lock()
-	defer manager.projectLocksMu.Unlock()
-	if manager.projectLocks == nil {
-		manager.projectLocks = make(map[string]*sync.Mutex)
+	registry := manager.projectLocks
+	if registry == nil {
+		registry = system.NewProjectLocks()
+		manager.projectLocks = registry
 	}
-	if lock, exists := manager.projectLocks[projectName]; exists {
-		return lock
-	}
-	lock := &sync.Mutex{}
-	manager.projectLocks[projectName] = lock
-	return lock
+	manager.projectLocksMu.Unlock()
+	return registry.Lock(projectName)
 }
 
 // UpdateContainer asynchronously pulls and recreates a single Compose service using --no-deps.
@@ -486,8 +528,10 @@ func (manager *Manager) UpdateContainer(ctx context.Context, id string) error {
 	if !lock.TryLock() {
 		return ErrUpdateInProgress
 	}
+	manager.setContainerUpdating(id, true)
 	go func() {
 		defer lock.Unlock()
+		defer manager.setContainerUpdating(id, false)
 		runCtx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 		defer cancel()
 		baseArgs := []string{"compose", "--project-name", projectName, "--project-directory", workingDir}

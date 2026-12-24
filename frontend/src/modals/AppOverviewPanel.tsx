@@ -152,7 +152,9 @@ export function AppOverviewPanel(props: AppOverviewPanelProps): JSX.Element {
             <For each={sortedContainers()}>
               {(container) => {
                 const operation = (): ContainerOperation | undefined => props.pendingContainers()[container.id];
-                const isContainerBusy = (): boolean => operation() !== undefined;
+                const isUpdating = (): boolean =>
+                  operation() === 'updating' || container.update_in_progress === true;
+                const isContainerBusy = (): boolean => operation() !== undefined || container.update_in_progress === true;
                 const isActive = (): boolean => container.status === 'running' || container.status === 'paused';
                 const canToggle = (): boolean =>
                   container.status !== 'restarting' && container.status !== 'removing';
@@ -170,8 +172,8 @@ export function AppOverviewPanel(props: AppOverviewPanelProps): JSX.Element {
                     <div class={styles.containerRowMeta}>
                       <div class={styles.containerRowTitle}>
                         <strong>{container.name}</strong>
-                        <span class={container.status === 'running' ? styles.statusPillRunning : styles.statusPill}>
-                          {container.status}
+                        <span class={container.status === 'running' && !isUpdating() ? styles.statusPillRunning : styles.statusPill}>
+                          {isUpdating() ? 'updating' : container.status}
                         </span>
                         <UpdateStatusPill status={container.update_status} message={container.update_message} />
                       </div>
@@ -202,12 +204,12 @@ export function AppOverviewPanel(props: AppOverviewPanelProps): JSX.Element {
                         <button
                           type="button"
                           class={container.update_status === 'available' ? sharedStyles.primaryAction : sharedStyles.secondaryAction}
-                          aria-label={`${operation() === 'updating' ? 'Updating' : 'Update'} ${container.name}`}
+                          aria-label={`${isUpdating() ? 'Updating' : 'Update'} ${container.name}`}
                           title={container.can_update === false ? container.update_disabled_reason : undefined}
                           disabled={isContainerBusy() || !props.dockerReachable() || container.can_update === false}
                           onClick={() => props.onUpdateContainer?.(container)}
                         >
-                          {operation() === 'updating' ? 'Updating...' : 'Update'}
+                          {isUpdating() ? 'Updating...' : 'Update'}
                         </button>
                       </Show>
                       <Show when={props.onViewContainerLogs}>

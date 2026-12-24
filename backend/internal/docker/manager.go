@@ -79,6 +79,7 @@ type Container struct {
 	UpdateStatus         string  `json:"update_status"`
 	UpdateCheckedAt      string  `json:"update_checked_at,omitempty"`
 	UpdateMessage        string  `json:"update_message,omitempty"`
+	UpdateInProgress     bool    `json:"update_in_progress,omitempty"`
 	CPUPercent           float64 `json:"cpu_percent"`
 	MemoryBytes          uint64  `json:"memory_bytes"`
 	NetworkRx            uint64  `json:"network_rx_bytes"`
@@ -126,7 +127,7 @@ type Manager struct {
 	updateMu       sync.RWMutex
 	updateCache    map[string]cachedUpdateResult
 	projectLocksMu sync.Mutex
-	projectLocks   map[string]*sync.Mutex
+	projectLocks   *system.ProjectLocks
 }
 
 // commandRequest holds the execution options for one Docker CLI command.
@@ -269,8 +270,18 @@ func NewManager(cfg config.Config, state *system.StateStore) *Manager {
 		registry:     newRegistryClient(),
 		sourceCache:  make(map[string]composeSourceCacheEntry),
 		updateCache:  make(map[string]cachedUpdateResult),
-		projectLocks: make(map[string]*sync.Mutex),
+		projectLocks: system.NewProjectLocks(),
 	}
+}
+
+// SetProjectLocks attaches a shared lock registry coordinated with compose.Manager.
+func (manager *Manager) SetProjectLocks(locks *system.ProjectLocks) {
+	if locks == nil {
+		return
+	}
+	manager.projectLocksMu.Lock()
+	manager.projectLocks = locks
+	manager.projectLocksMu.Unlock()
 }
 
 // List returns running and stopped containers, including those not created by Homestead.
@@ -335,6 +346,7 @@ func (manager *Manager) List(ctx context.Context) ([]Container, error) {
 			CanUpdate: canUpdate, UpdateDisabledReason: updateReason,
 			UpdateScope: updateScope, UpdateStatus: cached.status,
 			UpdateCheckedAt: checkedAt, UpdateMessage: cached.message,
+			UpdateInProgress: manager.isContainerUpdating(entry.raw.ID),
 		})
 	}
 	return result, nil

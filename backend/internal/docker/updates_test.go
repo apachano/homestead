@@ -209,3 +209,36 @@ func TestParseBearerChallenge(t *testing.T) {
 		t.Fatalf("unexpected bearer params: %+v", params)
 	}
 }
+
+func TestUpdateContainerRespectsSharedProjectLock(t *testing.T) {
+	dir := t.TempDir()
+	composeFile := filepath.Join(dir, "docker-compose.yml")
+	if err := os.WriteFile(composeFile, []byte("services:\n  app:\n    image: busybox:latest\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	labelsJSON, err := json.Marshal(map[string]string{
+		"com.docker.compose.project":              "homestead-custom",
+		"com.docker.compose.service":              "app",
+		"com.docker.compose.project.config_files": composeFile,
+		"com.docker.compose.project.working_dir":  dir,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager := newTestManager(t, &fakeCommandRunner{output: func(_ context.Context, req commandRequest) ([]byte, error) {
+		if strings.Contains(strings.Join(req.arguments, " "), "Config.Image") {
+			return []byte("busybox:latest\n"), nil
+		}
+		return labelsJSON, nil
+	}})
+	sharedLocks := system.NewProjectLocks()
+	manager.SetProjectLocks(sharedLocks)
+
+	lock := sharedLocks.Lock("homestead-custom")
+	lock.Lock()
+	defer lock.Unlock()
+
+	if err := manager.UpdateContainer(context.Background(), "a1b2c3d4e5f6"); !errors.Is(err, ErrUpdateInProgress) {
+		t.Fatalf("expected ErrUpdateInProgress when shared project lock is held, got %v", err)
+	}
+}

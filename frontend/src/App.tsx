@@ -735,7 +735,6 @@ function HomesteadApp(): JSX.Element {
         onStart={(containerID) => void handleContainerOperation(containerID, 'starting')}
         onStop={(containerID) => void handleContainerOperation(containerID, 'stopping')}
         onRestart={(containerID) => void handleContainerOperation(containerID, 'restarting')}
-        onUpdate={openUpdateContainer}
         onImport={(containerID) => void handleContainerOperation(containerID, 'importing')}
         onSelect={(container) => openContainerDetails(container, 'primary')}
         onLogs={(container) => openContainerDetails(container, 'logs')}

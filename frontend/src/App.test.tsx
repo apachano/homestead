@@ -789,11 +789,19 @@ describe('application lifecycle controls', () => {
     await waitFor(() => expect(api.checkContainerUpdates).toHaveBeenCalledTimes(1));
 
     expect(screen.getByText('Update available')).toBeTruthy();
-    const disabledBtn = screen.getByRole('button', { name: 'Update pantry-db' }) as HTMLButtonElement;
+    // Update button is kept inside the modal, not directly on the list card.
+    expect(screen.queryByRole('button', { name: 'Update pantry-web' })).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'View pantry-db details' }));
+    const dbModal = await screen.findByRole('dialog', { name: 'pantry-db' });
+    const disabledBtn = within(dbModal).getByRole('button', { name: 'Update pantry-db' }) as HTMLButtonElement;
     expect(disabledBtn.disabled).toBe(true);
     expect(disabledBtn.getAttribute('title')).toBe('Image is pinned by SHA-256 digest');
+    fireEvent.click(within(dbModal).getByRole('button', { name: 'Close' }));
 
-    fireEvent.click(screen.getByRole('button', { name: 'Update pantry-web' }));
+    fireEvent.click(screen.getByRole('button', { name: 'View pantry-web details' }));
+    const webModal = await screen.findByRole('dialog', { name: 'pantry-web' });
+    fireEvent.click(within(webModal).getByRole('button', { name: 'Update pantry-web' }));
     const confirmModal = await screen.findByRole('dialog', { name: 'Update container pantry-web?' });
     expect(within(confirmModal).getByText('Single-container stack update warning')).toBeTruthy();
     fireEvent.click(within(confirmModal).getByRole('button', { name: 'Pull & update container' }));

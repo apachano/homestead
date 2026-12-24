@@ -35,6 +35,7 @@ export interface ContainerTelemetry {
   readonly update_status?: ContainerUpdateStatus;
   readonly update_checked_at?: string;
   readonly update_message?: string;
+  readonly update_in_progress?: boolean;
   readonly cpu_percent: number;
   readonly memory_bytes: number;
   readonly network_rx_bytes: number;
@@ -82,6 +83,7 @@ export function isContainerTelemetry(value: unknown): value is ContainerTelemetr
     (value.update_status === undefined || CONTAINER_UPDATE_STATUSES.some((status) => status === value.update_status)) &&
     (value.update_checked_at === undefined || typeof value.update_checked_at === 'string') &&
     (value.update_message === undefined || typeof value.update_message === 'string') &&
+    (value.update_in_progress === undefined || typeof value.update_in_progress === 'boolean') &&
     typeof value.cpu_percent === 'number' &&
     Number.isFinite(value.cpu_percent) &&
     typeof value.memory_bytes === 'number' &&

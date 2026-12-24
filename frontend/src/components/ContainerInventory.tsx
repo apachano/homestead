@@ -17,7 +17,6 @@ interface ContainerInventoryProps {
   readonly onStart: (containerID: string) => void;
   readonly onStop: (containerID: string) => void;
   readonly onRestart?: (containerID: string) => void;
-  readonly onUpdate?: (container: ContainerTelemetry) => void;
   readonly onImport: (containerID: string) => void;
   readonly onSelect?: (container: ContainerTelemetry) => void;
   readonly onLogs?: (container: ContainerTelemetry) => void;
@@ -52,7 +51,9 @@ export function ContainerInventory(props: ContainerInventoryProps): JSX.Element 
           )}>
             {(container) => {
               const operation = (): ContainerOperation | undefined => props.pending()[container.id];
-              const isBusy = (): boolean => operation() !== undefined;
+              const isUpdating = (): boolean =>
+                operation() === 'updating' || container.update_in_progress === true;
+              const isBusy = (): boolean => operation() !== undefined || container.update_in_progress === true;
               const isActive = (): boolean => container.status === 'running' || container.status === 'paused';
               const isProtectedInfrastructure = (): boolean =>
                 container.origin === 'homestead' && !container.app_name && container.project_name === 'homestead';
@@ -104,8 +105,8 @@ export function ContainerInventory(props: ContainerInventoryProps): JSX.Element 
                         {container.name}
                       </button>
                     </Show>
-                    <span class={container.status === 'running' ? appStyles.statusRunning : appStyles.status}>
-                      {container.status}
+                    <span class={container.status === 'running' && !isUpdating() ? appStyles.statusRunning : appStyles.status}>
+                      {isUpdating() ? 'updating' : container.status}
                     </span>
                   </div>
                   <p>
@@ -141,18 +142,6 @@ export function ContainerInventory(props: ContainerInventoryProps): JSX.Element 
                         onClick={(event) => stopAndRun(event, () => props.onRestart?.(container.id))}
                       >
                         {operation() === 'restarting' ? 'Restarting...' : 'Restart'}
-                      </button>
-                    </Show>
-                    <Show when={props.onUpdate}>
-                      <button
-                        type="button"
-                        class={container.update_status === 'available' ? sharedStyles.primaryAction : sharedStyles.secondaryAction}
-                        aria-label={`${operation() === 'updating' ? 'Updating' : 'Update'} ${container.name}`}
-                        title={container.can_update === false ? container.update_disabled_reason : undefined}
-                        disabled={isBusy() || !props.dockerReachable() || container.can_update === false}
-                        onClick={(event) => stopAndRun(event, () => props.onUpdate?.(container))}
-                      >
-                        {operation() === 'updating' ? 'Updating...' : 'Update'}
                       </button>
                     </Show>
                     <Show when={props.onLogs}>

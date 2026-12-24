@@ -124,6 +124,14 @@ func NewRouter(cfg config.Config, state *system.StateStore, manager *compose.Man
 		lanAccessChecker = access[0]
 	}
 	dockerManager := docker.NewManager(cfg, state)
+	sharedLocks := system.NewProjectLocks()
+	dockerManager.SetProjectLocks(sharedLocks)
+	if manager != nil {
+		manager.SetProjectLocks(sharedLocks)
+		manager.SetOnProjectUpdated(func(projectName string) {
+			go dockerManager.InvalidateAndRefreshProject(projectName)
+		})
+	}
 	router := &Router{
 		cfg: cfg, state: state, manager: manager,
 		containerList: dockerManager, containerOps: dockerManager, containerDeleter: dockerManager,

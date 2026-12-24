@@ -69,17 +69,41 @@ func (request DeployRequest) Validate() error {
 	return nil
 }
 
-// Manager executes Docker Compose operations with per-app locks.
+// Manager executes Docker Compose operations with per-project locks.
 type Manager struct {
-	cfg     config.Config
-	state   *system.StateStore
-	locks   map[string]*sync.Mutex
-	lockMux sync.Mutex
+	cfg              config.Config
+	state            *system.StateStore
+	projectLocks     *system.ProjectLocks
+	onProjectUpdated func(projectName string)
+	locks            map[string]*sync.Mutex
+	lockMux          sync.Mutex
 }
 
 // NewManager creates a compose manager.
 func NewManager(cfg config.Config, state *system.StateStore) *Manager {
-	return &Manager{cfg: cfg, state: state, locks: make(map[string]*sync.Mutex)}
+	return &Manager{
+		cfg:          cfg,
+		state:        state,
+		projectLocks: system.NewProjectLocks(),
+		locks:        make(map[string]*sync.Mutex),
+	}
+}
+
+// SetProjectLocks replaces the lock registry so compose and docker managers serialize on the same project mutexes.
+func (manager *Manager) SetProjectLocks(locks *system.ProjectLocks) {
+	if locks == nil {
+		return
+	}
+	manager.lockMux.Lock()
+	manager.projectLocks = locks
+	manager.lockMux.Unlock()
+}
+
+// SetOnProjectUpdated registers a hook called after a stack update succeeds so cached container digests refresh.
+func (manager *Manager) SetOnProjectUpdated(hook func(projectName string)) {
+	manager.lockMux.Lock()
+	manager.onProjectUpdated = hook
+	manager.lockMux.Unlock()
 }
 
 // AppMetadata describes server-assigned ownership fields persisted with a deployed app.
@@ -202,6 +226,12 @@ func (manager *Manager) Update(name string) error {
 		app.LastError = ""
 		if err := manager.state.PutApp(name, app); err != nil {
 			slog.Error("could not persist running state after app update", "app", name, "error", err)
+		}
+		manager.lockMux.Lock()
+		hook := manager.onProjectUpdated
+		manager.lockMux.Unlock()
+		if hook != nil {
+			hook("homestead-" + name)
 		}
 	}()
 	return nil
@@ -513,9 +543,14 @@ func (manager *Manager) app(name string) (system.AppRecord, bool) {
 	return app, exists
 }
 
-// lock returns the stable per-app mutex used to serialize lifecycle operations.
+// lock returns the stable per-project mutex used to serialize Compose operations.
 func (manager *Manager) lock(name string) *sync.Mutex {
 	manager.lockMux.Lock()
+	registry := manager.projectLocks
+	if registry != nil {
+		manager.lockMux.Unlock()
+		return registry.Lock("homestead-" + name)
+	}
 	defer manager.lockMux.Unlock()
 	if lock, exists := manager.locks[name]; exists {
 		return lock
@@ -535,8 +570,14 @@ func (manager *Manager) IsBusy(name string) bool {
 	return false
 }
 
-// ActiveOperations returns sorted app names whose lifecycle locks are currently held.
+// ActiveOperations returns sorted app names whose shared project locks are currently held.
 func (manager *Manager) ActiveOperations() []string {
+	manager.lockMux.Lock()
+	registry := manager.projectLocks
+	manager.lockMux.Unlock()
+	if registry != nil {
+		return registry.ActiveWithPrefix("homestead-")
+	}
 	manager.lockMux.Lock()
 	defer manager.lockMux.Unlock()
 	active := make([]string, 0)
