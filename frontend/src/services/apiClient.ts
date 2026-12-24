@@ -1,4 +1,4 @@
-import type { AppLogs, AppStack, ImportedApp, MarketplaceApp, SystemState } from '@/types/appTypes';
+import type { AppComposeFile, AppLogs, AppStack, ImportedApp, MarketplaceApp, SystemState } from '@/types/appTypes';
 import { isContainerTelemetry, type ContainerTelemetry } from '@/types/containerTypes';
 import type { UpdateChannel, UpdateStatus } from '@/types/updateTypes';
 import { isRecord } from '@/utils/typeGuards';
@@ -150,6 +150,47 @@ export async function getAppLogs(appName: string, signal?: AbortSignal): Promise
 }
 
 /**
+ * Fetches the stored docker-compose.yml and editability metadata for a managed app.
+ * @param appName - Application identifier.
+ * @param signal - Optional request cancellation signal.
+ * @returns The stored Compose file and editability details.
+ * @throws If the API request fails.
+ */
+export async function getAppCompose(appName: string, signal?: AbortSignal): Promise<AppComposeFile> {
+  const request: RequestInit = {};
+  if (signal) request.signal = signal;
+  const response = await fetch(`/api/apps/${encodeURIComponent(appName)}/compose`, request);
+  if (!response.ok) throw new Error('Could not load application Compose file');
+  return await response.json() as AppComposeFile;
+}
+
+/**
+ * Validates and asynchronously applies an updated docker-compose.yml for a custom app.
+ * @param appName - Application identifier.
+ * @param compose - Replacement Compose YAML document.
+ * @returns A promise that resolves when the update is accepted.
+ * @throws HomesteadApiError if policy validation fails or the app is read-only/busy.
+ */
+export async function updateAppCompose(appName: string, compose: string): Promise<void> {
+  await mutate('PUT', `/api/apps/${encodeURIComponent(appName)}/compose`, { compose });
+}
+
+/**
+ * Fetches the stored normalized Compose copy for an imported project (read-only).
+ * @param projectName - Docker Compose project name.
+ * @param signal - Optional request cancellation signal.
+ * @returns The read-only imported Compose document.
+ * @throws If the API request fails.
+ */
+export async function getImportCompose(projectName: string, signal?: AbortSignal): Promise<AppComposeFile> {
+  const request: RequestInit = {};
+  if (signal) request.signal = signal;
+  const response = await fetch(`/api/imports/${encodeURIComponent(projectName)}/compose`, request);
+  if (!response.ok) throw new Error('Could not load imported Compose file');
+  return await response.json() as AppComposeFile;
+}
+
+/**
  * Fetches the approved apps from the local marketplace catalog.
  * @returns Public catalog entries without deployment templates.
  * @throws If the API request fails.
@@ -200,6 +241,15 @@ export async function stopApp(appName: string): Promise<void> {
 }
 
 /**
+ * Restarts a running application stack.
+ * @param appName - Application identifier.
+ * @returns A promise that resolves when the restart is accepted.
+ */
+export async function restartApp(appName: string): Promise<void> {
+  await mutate('POST', `/api/apps/${encodeURIComponent(appName)}/restart`);
+}
+
+/**
  * Starts a Docker container by ID.
  * @param containerID - Docker container ID.
  * @returns A promise that resolves when the start is accepted.
@@ -215,6 +265,15 @@ export async function startContainer(containerID: string): Promise<void> {
  */
 export async function stopContainer(containerID: string): Promise<void> {
   await mutate('POST', `/api/containers/${encodeURIComponent(containerID)}/stop`);
+}
+
+/**
+ * Restarts a non-infrastructure Docker container by ID.
+ * @param containerID - Docker container ID.
+ * @returns A promise that resolves when the restart is accepted.
+ */
+export async function restartContainer(containerID: string): Promise<void> {
+  await mutate('POST', `/api/containers/${encodeURIComponent(containerID)}/restart`);
 }
 
 /**

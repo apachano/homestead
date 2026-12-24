@@ -23,6 +23,8 @@ import {
   importContainer,
   installMarketplaceApp,
   renameServer,
+  restartApp,
+  restartContainer,
   startApp,
   startContainer,
   stopApp,
@@ -49,7 +51,7 @@ function readDismissedUpdateVersion(): string {
 
 /** Locally displayed lifecycle state while the API operation settles. */
 interface PendingAppOperation {
-  readonly status: Extract<AppStatus, 'starting' | 'stopping' | 'deleting'>;
+  readonly status: Extract<AppStatus, 'starting' | 'stopping' | 'restarting' | 'deleting'>;
   readonly missingPolls: number;
 }
 
@@ -85,6 +87,7 @@ function HomesteadApp(): JSX.Element {
   const [marketplaceLoaded, setMarketplaceLoaded] = createSignal(false);
   const [page, setPage] = createSignal<'dashboard' | 'marketplace'>('dashboard');
   const [selectedAppName, setSelectedAppName] = createSignal('');
+  const [selectedImportProject, setSelectedImportProject] = createSignal('');
   const [pendingMarketplaceInstalls, setPendingMarketplaceInstalls] = createSignal<Record<string, boolean>>({});
   const [pendingOperations, setPendingOperations] = createSignal<Record<string, PendingAppOperation>>({});
   const [pendingContainerOperations, setPendingContainerOperations] =
@@ -99,12 +102,18 @@ function HomesteadApp(): JSX.Element {
   const [serverName, setServerName] = createSignal('');
   /** Resolves the selected app against the latest polled app state. */
   const selectedApp = (): AppStack | undefined => apps().find((app) => app.app_name === selectedAppName());
+  /** Resolves the selected imported project against the latest polled imports. */
+  const selectedImportedApp = (): ImportedApp | undefined =>
+    importedApps().find((imported) => imported.project_name === selectedImportProject());
+  /** Returns discovered containers belonging to a Compose project name. */
+  const containersForProject = (projectName: string): ContainerTelemetry[] =>
+    containers().filter((container) => container.project_name === projectName);
   /** Reports transitional state used to disable app actions and settings. */
   const isAppBusy = (app: AppStack): boolean =>
     pendingOperations()[app.app_name] !== undefined ||
     app.operation_in_progress ||
     app.status === 'deploying' || app.status === 'starting' ||
-    app.status === 'stopping' || app.status === 'deleting';
+    app.status === 'stopping' || app.status === 'restarting' || app.status === 'deleting';
   /** Prefers the locally pending status while the server reports an older snapshot. */
   const displayedAppStatus = (app: AppStack): AppStatus =>
     pendingOperations()[app.app_name]?.status ?? app.status;
@@ -148,6 +157,10 @@ function HomesteadApp(): JSX.Element {
       if (selectedAppName() && !updatedApps.some((app) => app.app_name === selectedAppName())) {
         setSelectedAppName('');
       }
+      if (selectedImportProject()) {
+        const stillImported = importedApps().some((imp) => imp.project_name === selectedImportProject());
+        if (!stillImported) setSelectedImportProject('');
+      }
       setPendingOperations((current) => {
         const next = { ...current };
         for (const [appName, operation] of Object.entries(current)) {
@@ -162,6 +175,7 @@ function HomesteadApp(): JSX.Element {
           }
           const reachedTarget =
             (operation.status === 'starting' && app.status === 'running') ||
+            (operation.status === 'restarting' && app.status === 'running') ||
             (operation.status === 'stopping' && app.status === 'stopped');
           const isComplete = !app.operation_in_progress && (app.status === 'failed' || reachedTarget);
           if (isComplete) {
@@ -266,7 +280,7 @@ function HomesteadApp(): JSX.Element {
     }
   };
 
-  /** Starts, stops, or imports a discovered Docker container. */
+  /** Starts, stops, restarts, or imports a discovered Docker container. */
   const handleContainerOperation = async (
     containerID: string,
     operation: ContainerOperation,
@@ -275,11 +289,15 @@ function HomesteadApp(): JSX.Element {
     try {
       if (operation === 'starting') await startContainer(containerID);
       else if (operation === 'stopping') await stopContainer(containerID);
+      else if (operation === 'restarting') await restartContainer(containerID);
       else await importContainer(containerID);
       setError('');
+      setAppActionError('');
       await refresh();
     } catch (operationError) {
-      setError(operationError instanceof Error ? operationError.message : 'Container operation failed');
+      const message = operationError instanceof Error ? operationError.message : 'Container operation failed';
+      if (selectedAppName() || selectedImportProject()) setAppActionError(message);
+      else setError(message);
     } finally {
       setPendingContainerOperations((current) => {
         const next = { ...current };
@@ -316,7 +334,15 @@ function HomesteadApp(): JSX.Element {
   /** Opens details for a selected application card. */
   const openAppDetails = (appName: string): void => {
     setAppActionError('');
+    setSelectedImportProject('');
     setSelectedAppName(appName);
+  };
+
+  /** Opens details for an imported Compose project card. */
+  const openImportedDetails = (projectName: string): void => {
+    setAppActionError('');
+    setSelectedAppName('');
+    setSelectedImportProject(projectName);
   };
 
   /** Saves routing settings for the app currently shown in the details dialog. */
@@ -337,6 +363,12 @@ function HomesteadApp(): JSX.Element {
   const stopSelectedApp = (): void => {
     const app = selectedApp();
     if (app) void handleLifecycle(stopApp, app.app_name, 'stopping', setAppActionError);
+  };
+
+  /** Restarts the app currently shown in the details dialog. */
+  const restartSelectedApp = (): void => {
+    const app = selectedApp();
+    if (app) void handleLifecycle(restartApp, app.app_name, 'restarting', setAppActionError);
   };
 
   /**
@@ -541,31 +573,27 @@ function HomesteadApp(): JSX.Element {
         </For>
         <For each={[...importedApps()].sort((left, right) => left.project_name.localeCompare(right.project_name))}>
           {(imported) => (
-            <article class={styles.card}>
+            <article
+              class={`${styles.card} ${styles.clickableCard}`}
+              onClick={() => openImportedDetails(imported.project_name)}
+            >
               <div class={styles.cardHeader}>
-                <h3>{imported.project_name}</h3>
+                <button
+                  type="button"
+                  class={styles.appTitleButton}
+                  aria-label={`View ${imported.project_name} details`}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    openImportedDetails(imported.project_name);
+                  }}
+                >
+                  {imported.project_name}
+                </button>
                 <span class={styles.status}>Imported</span>
               </div>
               <p>
                 <b>Containers:</b> {imported.container_count}
               </p>
-              <button
-                type="button"
-                class={sharedStyles.secondaryAction}
-                aria-label={`Delete imported app ${imported.project_name}`}
-                disabled={!system().docker_reachable}
-                onClick={() => {
-                  setDeleteError('');
-                  setDeleteTarget({
-                    kind: 'imported-app',
-                    name: imported.project_name,
-                    projectName: imported.project_name,
-                    containerCount: imported.container_count,
-                  });
-                }}
-              >
-                Delete app
-              </button>
             </article>
           )}
         </For>
@@ -586,6 +614,7 @@ function HomesteadApp(): JSX.Element {
         dockerReachable={() => system().docker_reachable}
         onStart={(containerID) => void handleContainerOperation(containerID, 'starting')}
         onStop={(containerID) => void handleContainerOperation(containerID, 'stopping')}
+        onRestart={(containerID) => void handleContainerOperation(containerID, 'restarting')}
         onImport={(containerID) => void handleContainerOperation(containerID, 'importing')}
         onDelete={openDeleteContainer}
       />
@@ -623,6 +652,9 @@ function HomesteadApp(): JSX.Element {
         {(app) => (
           <AppDetailsModal
             app={app}
+            containers={() => containersForProject(`homestead-${app().app_name}`)}
+            pendingContainers={pendingContainerOperations}
+            dockerReachable={() => system().docker_reachable}
             busy={() => isAppBusy(app())}
             status={() => displayedAppStatus(app())}
             actionError={appActionError}
@@ -632,8 +664,42 @@ function HomesteadApp(): JSX.Element {
             }}
             onStart={startSelectedApp}
             onStop={stopSelectedApp}
+            onRestart={restartSelectedApp}
             onDelete={deleteSelectedApp}
             onSaveConfiguration={saveSelectedAppConfiguration}
+            onComposeApplied={() => void refresh()}
+            onStartContainer={(containerID) => void handleContainerOperation(containerID, 'starting')}
+            onStopContainer={(containerID) => void handleContainerOperation(containerID, 'stopping')}
+            onRestartContainer={(containerID) => void handleContainerOperation(containerID, 'restarting')}
+          />
+        )}
+      </Show>
+      <Show when={selectedImportedApp()}>
+        {(imported) => (
+          <AppDetailsModal
+            importedApp={imported}
+            containers={() => containersForProject(imported().project_name)}
+            pendingContainers={pendingContainerOperations}
+            dockerReachable={() => system().docker_reachable}
+            busy={() => false}
+            actionError={appActionError}
+            onClose={() => {
+              setAppActionError('');
+              setSelectedImportProject('');
+            }}
+            onDelete={() => {
+              setDeleteError('');
+              setDeleteTarget({
+                kind: 'imported-app',
+                name: imported().project_name,
+                projectName: imported().project_name,
+                containerCount: imported().container_count,
+              });
+            }}
+            onComposeApplied={() => void refresh()}
+            onStartContainer={(containerID) => void handleContainerOperation(containerID, 'starting')}
+            onStopContainer={(containerID) => void handleContainerOperation(containerID, 'stopping')}
+            onRestartContainer={(containerID) => void handleContainerOperation(containerID, 'restarting')}
           />
         )}
       </Show>

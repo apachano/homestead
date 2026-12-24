@@ -40,19 +40,21 @@ func StaticFS() fs.FS {
 
 // Router serves the JSON API and embedded web application.
 type Router struct {
-	cfg           config.Config
-	state         *system.StateStore
-	manager       *compose.Manager
-	containerList containerLister
-	containers    containerLifecycle
-	imports       importManager
-	catalog       marketplace.Catalog
-	mux           *http.ServeMux
-	static        http.Handler
-	lanAccess     *LANAccess
-	updater       UpdaterClient
-	checker       UpdateChecker
-	updates       *updateBroker
+	cfg                 config.Config
+	state               *system.StateStore
+	manager             *compose.Manager
+	containerList       containerLister
+	containerOps        containerPower
+	containerDeleter    containerDeleter
+	imports             importManager
+	importComposeReader importComposeReader
+	catalog             marketplace.Catalog
+	mux                 *http.ServeMux
+	static              http.Handler
+	lanAccess           *LANAccess
+	updater             UpdaterClient
+	checker             UpdateChecker
+	updates             *updateBroker
 }
 
 // containerLister retrieves discovered Docker containers for inventory and telemetry.
@@ -60,10 +62,15 @@ type containerLister interface {
 	List(context.Context) ([]docker.Container, error)
 }
 
-// containerLifecycle performs start, stop, and single-container deletion operations.
-type containerLifecycle interface {
+// containerPower performs non-destructive container lifecycle operations.
+type containerPower interface {
 	Start(context.Context, string) error
 	Stop(context.Context, string) error
+	Restart(context.Context, string) error
+}
+
+// containerDeleter removes single unmanaged or single-container imported containers.
+type containerDeleter interface {
 	Delete(context.Context, string) (docker.DeleteResult, error)
 }
 
@@ -72,6 +79,11 @@ type importManager interface {
 	ListImportedApps(context.Context) ([]docker.ImportedApp, error)
 	DeleteImportedProject(context.Context, string) error
 	Import(context.Context, string) (system.ImportedProject, string, error)
+}
+
+// importComposeReader reads the stored normalized Compose document for an imported project.
+type importComposeReader interface {
+	ReadImportedCompose(string) (string, error)
 }
 
 // NewRouter creates the API router.
@@ -87,7 +99,8 @@ func NewRouter(cfg config.Config, state *system.StateStore, manager *compose.Man
 	dockerManager := docker.NewManager(cfg, state)
 	router := &Router{
 		cfg: cfg, state: state, manager: manager,
-		containerList: dockerManager, containers: dockerManager, imports: dockerManager,
+		containerList: dockerManager, containerOps: dockerManager, containerDeleter: dockerManager,
+		imports: dockerManager, importComposeReader: dockerManager,
 		catalog: catalog, mux: http.NewServeMux(), lanAccess: lanAccessChecker,
 		updates: newUpdateBroker(),
 	}
@@ -114,18 +127,23 @@ func (router *Router) routes() {
 	router.mux.HandleFunc("GET /api/updates/events", router.handleUpdateEvents)
 	router.mux.HandleFunc("GET /api/apps", router.handleApps)
 	router.mux.HandleFunc("GET /api/imports", router.handleImports)
+	router.mux.HandleFunc("GET /api/imports/{project}/compose", router.handleGetImportCompose)
 	router.mux.HandleFunc("DELETE /api/imports/{project}", router.handleDeleteImport)
 	router.mux.HandleFunc("GET /api/containers", router.handleContainers)
 	router.mux.HandleFunc("POST /api/containers/{id}/start", router.handleStartContainer)
 	router.mux.HandleFunc("POST /api/containers/{id}/stop", router.handleStopContainer)
+	router.mux.HandleFunc("POST /api/containers/{id}/restart", router.handleRestartContainer)
 	router.mux.HandleFunc("DELETE /api/containers/{id}", router.handleDeleteContainer)
 	router.mux.HandleFunc("POST /api/containers/{id}/import", router.handleImportContainer)
 	router.mux.HandleFunc("GET /api/apps/{name}/logs", router.handleAppLogs)
+	router.mux.HandleFunc("GET /api/apps/{name}/compose", router.handleGetAppCompose)
+	router.mux.HandleFunc("PUT /api/apps/{name}/compose", router.handleUpdateAppCompose)
 	router.mux.HandleFunc("POST /api/apps", router.handleDeploy)
 	router.mux.HandleFunc("GET /api/marketplace", router.handleMarketplace)
 	router.mux.HandleFunc("POST /api/marketplace/{id}/install", router.handleMarketplaceInstall)
 	router.mux.HandleFunc("POST /api/apps/{name}/start", router.handleStart)
 	router.mux.HandleFunc("POST /api/apps/{name}/stop", router.handleStop)
+	router.mux.HandleFunc("POST /api/apps/{name}/restart", router.handleRestart)
 	router.mux.HandleFunc("DELETE /api/apps/{name}", router.handleDelete)
 	router.mux.HandleFunc("PATCH /api/apps/{name}/mdns", router.handleUpdateDomain)
 	router.mux.HandleFunc("GET /api/telemetry", router.handleTelemetry)
@@ -390,6 +408,28 @@ func (router *Router) handleImports(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, imports)
 }
 
+// handleGetImportCompose returns the stored normalized Compose file for an imported project (read-only).
+func (router *Router) handleGetImportCompose(w http.ResponseWriter, r *http.Request) {
+	document, err := router.importComposeReader.ReadImportedCompose(r.PathValue("project"))
+	if err != nil {
+		switch {
+		case errors.Is(err, docker.ErrContainerNotFound):
+			writeServiceError(w, http.StatusNotFound, "imported project not found")
+		case errors.Is(err, docker.ErrInvalidCompose):
+			writeServiceError(w, http.StatusUnprocessableEntity, "stored Compose file exceeds size limit")
+		default:
+			writeInternalError(w, err)
+		}
+		return
+	}
+	writeJSON(w, http.StatusOK, compose.ComposeFile{
+		Compose:        document,
+		Source:         "imported",
+		Writable:       false,
+		ReadOnlyReason: "Imported project — edit the original file on disk",
+	})
+}
+
 // handleDeleteImport removes an imported project's containers and Homestead record.
 func (router *Router) handleDeleteImport(w http.ResponseWriter, r *http.Request) {
 	if err := router.imports.DeleteImportedProject(r.Context(), r.PathValue("project")); err != nil {
@@ -410,7 +450,7 @@ func (router *Router) handleDeleteImport(w http.ResponseWriter, r *http.Request)
 // handleDeleteContainer removes a single unmanaged or single-container imported container,
 // or delegates a single-container Homestead app deletion to compose.Manager.
 func (router *Router) handleDeleteContainer(w http.ResponseWriter, r *http.Request) {
-	result, err := router.containers.Delete(r.Context(), r.PathValue("id"))
+	result, err := router.containerDeleter.Delete(r.Context(), r.PathValue("id"))
 	if err != nil {
 		switch {
 		case errors.Is(err, docker.ErrInvalidContainerID):
@@ -461,12 +501,17 @@ func (router *Router) handleContainers(w http.ResponseWriter, r *http.Request) {
 
 // handleStartContainer starts any discovered container by its Docker ID.
 func (router *Router) handleStartContainer(w http.ResponseWriter, r *http.Request) {
-	router.containerLifecycle(w, r, router.containers.Start)
+	router.containerLifecycle(w, r, router.containerOps.Start)
 }
 
 // handleStopContainer stops any discovered container by its Docker ID.
 func (router *Router) handleStopContainer(w http.ResponseWriter, r *http.Request) {
-	router.containerLifecycle(w, r, router.containers.Stop)
+	router.containerLifecycle(w, r, router.containerOps.Stop)
+}
+
+// handleRestartContainer restarts any discovered non-infrastructure container by its Docker ID.
+func (router *Router) handleRestartContainer(w http.ResponseWriter, r *http.Request) {
+	router.containerLifecycle(w, r, router.containerOps.Restart)
 }
 
 // containerLifecycle applies a container lifecycle operation and writes its HTTP response.
@@ -483,7 +528,7 @@ func (router *Router) containerLifecycle(
 		case errors.Is(err, docker.ErrContainerNotFound):
 			writeServiceError(w, http.StatusNotFound, "container not found")
 		case errors.Is(err, docker.ErrProtectedContainer):
-			writeServiceError(w, http.StatusConflict, "Homestead infrastructure containers cannot be stopped")
+			writeServiceError(w, http.StatusConflict, "Homestead infrastructure containers cannot be stopped or restarted")
 		case errors.Is(err, docker.ErrDockerUnavailable):
 			writeServiceError(w, http.StatusServiceUnavailable, "Docker container operation is unavailable")
 		default:
@@ -541,6 +586,38 @@ func (router *Router) handleAppLogs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, appLogsResponse{Logs: logs, Truncated: truncated})
+}
+
+// handleGetAppCompose returns an app's stored Compose YAML and editability metadata.
+func (router *Router) handleGetAppCompose(w http.ResponseWriter, r *http.Request) {
+	file, err := router.manager.ReadCompose(r.PathValue("name"))
+	if err != nil {
+		if errors.Is(err, compose.ErrNotFound) {
+			writeManagerError(w, err)
+			return
+		}
+		writeInternalError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, file)
+}
+
+// updateComposeRequest contains the replacement Compose YAML submitted by PUT /api/apps/{name}/compose.
+type updateComposeRequest struct {
+	Compose string `json:"compose"`
+}
+
+// handleUpdateAppCompose validates and asynchronously applies an updated Compose file for a custom app.
+func (router *Router) handleUpdateAppCompose(w http.ResponseWriter, r *http.Request) {
+	request, err := decodeJSON[updateComposeRequest](w, r)
+	if err != nil {
+		return
+	}
+	if err := router.manager.UpdateCompose(r.PathValue("name"), request.Compose); err != nil {
+		writeManagerError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]string{"status": "updating"})
 }
 
 // handleDeploy validates a Compose request and schedules its deployment.
@@ -613,6 +690,11 @@ func (router *Router) handleStart(w http.ResponseWriter, r *http.Request) {
 // handleStop schedules an application stop operation.
 func (router *Router) handleStop(w http.ResponseWriter, r *http.Request) {
 	router.lifecycle(w, r, router.manager.Stop)
+}
+
+// handleRestart schedules an application restart operation.
+func (router *Router) handleRestart(w http.ResponseWriter, r *http.Request) {
+	router.lifecycle(w, r, router.manager.Restart)
 }
 
 // lifecycle applies a start or stop operation and writes its HTTP result.
@@ -691,6 +773,10 @@ func writeInternalError(w http.ResponseWriter, err error) {
 func writeManagerError(w http.ResponseWriter, err error) {
 	if errors.Is(err, compose.ErrConflict) {
 		writeServiceError(w, http.StatusConflict, "operation already in progress")
+		return
+	}
+	if errors.Is(err, compose.ErrReadOnly) {
+		writeServiceError(w, http.StatusConflict, err.Error())
 		return
 	}
 	if errors.Is(err, compose.ErrNotFound) {

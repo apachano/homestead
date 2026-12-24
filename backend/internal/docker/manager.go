@@ -301,6 +301,54 @@ func (manager *Manager) Stop(ctx context.Context, id string) error {
 	return nil
 }
 
+// Restart restarts a container by its Docker ID, rejecting Homestead infrastructure containers.
+func (manager *Manager) Restart(ctx context.Context, id string) error {
+	if !containerIDPattern.MatchString(id) {
+		return ErrInvalidContainerID
+	}
+	labels, err := manager.inspectLabels(ctx, id)
+	if err != nil {
+		return err
+	}
+	if labels["com.docker.compose.project"] == "homestead" {
+		return ErrProtectedContainer
+	}
+	if _, err := manager.run(ctx, commandRequest{
+		timeout: 30 * time.Second, arguments: []string{"restart", "--time", "10", id},
+	}); err != nil {
+		return dockerCommandError("restart Docker container", err)
+	}
+	return nil
+}
+
+// ReadImportedCompose returns the stored normalized Compose copy for an imported project.
+func (manager *Manager) ReadImportedCompose(projectName string) (string, error) {
+	if !projectNamePattern.MatchString(projectName) {
+		return "", ErrContainerNotFound
+	}
+	imported, exists := manager.state.Snapshot().ImportedProjects[projectName]
+	if !exists {
+		return "", ErrContainerNotFound
+	}
+	composePath := filepath.Join(manager.cfg.DataDir, "imports", imported.AppName, "docker-compose.yml")
+	sourceFile, err := os.Open(composePath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return "", ErrContainerNotFound
+		}
+		return "", fmt.Errorf("open imported Compose file: %w", err)
+	}
+	defer func() { _ = sourceFile.Close() }()
+	data, err := io.ReadAll(io.LimitReader(sourceFile, maxComposeBytes+1))
+	if err != nil {
+		return "", fmt.Errorf("read imported Compose file: %w", err)
+	}
+	if len(data) > maxComposeBytes {
+		return "", fmt.Errorf("%w: imported Compose file exceeds %d bytes", ErrInvalidCompose, maxComposeBytes)
+	}
+	return string(data), nil
+}
+
 // Delete removes an unmanaged or single-container imported container without deleting volumes.
 // For a single-container Homestead-deployed app, it returns DelegatedAppName so the API routes
 // deletion through compose.Manager to keep routes, workspace, and state synchronized.

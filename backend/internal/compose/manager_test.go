@@ -2,10 +2,12 @@ package compose
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"homestead/internal/config"
 	"homestead/internal/system"
@@ -104,5 +106,95 @@ func TestActiveOperationsReturnsSortedLockedApps(t *testing.T) {
 	got := manager.ActiveOperations()
 	if len(got) != 2 || got[0] != "alpha" || got[1] != "zeta" {
 		t.Fatalf("ActiveOperations() = %v, want [alpha zeta]", got)
+	}
+}
+
+func TestReadAndUpdateComposeOwnershipAndRollback(t *testing.T) {
+	root := t.TempDir()
+	dataDir := filepath.Join(root, "data")
+	state, err := system.NewStateStore(filepath.Join(dataDir, "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := state.PutApp("custom-app", system.AppRecord{
+		Domain: "custom", Port: 8080, Status: "running", Source: "custom",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := state.PutApp("market-app", system.AppRecord{
+		Domain: "market", Port: 8081, Status: "running", Source: "marketplace", MarketplaceID: "nginx-demo",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	originalYAML := "services:\n  web:\n    image: nginx:1.25-alpine\n"
+	for _, name := range []string{"custom-app", "market-app"} {
+		dir := filepath.Join(dataDir, "apps", name)
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "docker-compose.yml"), []byte(originalYAML), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	manager := NewManager(config.Config{DataDir: dataDir, DockerHost: "tcp://127.0.0.1:2375"}, state)
+
+	customFile, err := manager.ReadCompose("custom-app")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !customFile.Writable || customFile.Source != "custom" || customFile.Compose != originalYAML {
+		t.Fatalf("unexpected custom compose metadata: %+v", customFile)
+	}
+
+	marketFile, err := manager.ReadCompose("market-app")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if marketFile.Writable || marketFile.ReadOnlyReason == "" {
+		t.Fatalf("marketplace compose must be read-only with reason: %+v", marketFile)
+	}
+	if err := manager.UpdateCompose("market-app", "services:\n  web:\n    image: nginx:latest\n"); !errors.Is(err, ErrReadOnly) {
+		t.Fatalf("UpdateCompose(marketplace) = %v, want ErrReadOnly", err)
+	}
+	if err := manager.UpdateCompose("custom-app", "services:\n  web:\n    image: nginx\n    privileged: true\n"); err == nil {
+		t.Fatal("expected policy violation to fail synchronously")
+	}
+
+	binDir := t.TempDir()
+	failingDocker := filepath.Join(binDir, "docker")
+	if err := os.WriteFile(failingDocker, []byte("#!/bin/sh\necho 'boom' >&2\nexit 1\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	updatedYAML := "services:\n  web:\n    image: nginx:1.27-alpine\n"
+	if err := manager.UpdateCompose("custom-app", updatedYAML); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for manager.IsBusy("custom-app") && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	restored, err := os.ReadFile(filepath.Join(dataDir, "apps", "custom-app", "docker-compose.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(restored) != originalYAML {
+		t.Fatalf("Compose file was not restored after failure: got %q, want %q", string(restored), originalYAML)
+	}
+	if manager.state.Snapshot().Apps["custom-app"].Status != "failed" {
+		t.Fatalf("expected failed status after compose up failure, got %q", manager.state.Snapshot().Apps["custom-app"].Status)
+	}
+}
+
+func TestRestartMissingAppReturnsNotFound(t *testing.T) {
+	state, err := system.NewStateStore(filepath.Join(t.TempDir(), "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager := NewManager(config.Config{DataDir: t.TempDir(), DockerHost: "tcp://127.0.0.1:2375"}, state)
+	if err := manager.Restart("missing"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("Restart(missing) = %v, want ErrNotFound", err)
 	}
 }

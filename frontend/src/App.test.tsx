@@ -7,17 +7,23 @@ const api = vi.hoisted(() => ({
   deleteApp: vi.fn(),
   deployApp: vi.fn(),
   getApps: vi.fn(),
+  getAppCompose: vi.fn(),
   getAppLogs: vi.fn(),
   getContainers: vi.fn(),
+  getImportCompose: vi.fn(),
+  getImportedApps: vi.fn(),
   getMarketplace: vi.fn(),
   getSystem: vi.fn(),
   importContainer: vi.fn(),
   installMarketplaceApp: vi.fn(),
   renameServer: vi.fn(),
+  restartApp: vi.fn(),
+  restartContainer: vi.fn(),
   startApp: vi.fn(),
   startContainer: vi.fn(),
   stopApp: vi.fn(),
   stopContainer: vi.fn(),
+  updateAppCompose: vi.fn(),
   updateDomain: vi.fn(),
 }));
 
@@ -43,8 +49,23 @@ describe('application lifecycle controls', () => {
       operation_in_progress: false,
     }]);
     api.getMarketplace.mockResolvedValue([]);
+    api.getImportedApps.mockResolvedValue([]);
     api.getAppLogs.mockResolvedValue({ logs: 'sample app logs', truncated: false });
+    api.getAppCompose.mockResolvedValue({
+      compose: 'services:\n  web:\n    image: nginx:alpine\n',
+      source: 'custom',
+      writable: true,
+    });
+    api.getImportCompose.mockResolvedValue({
+      compose: 'services:\n  db:\n    image: postgres:16\n',
+      source: 'imported',
+      writable: false,
+      read_only_reason: 'Imported project — edit the original file on disk',
+    });
     api.stopApp.mockResolvedValue(undefined);
+    api.restartApp.mockResolvedValue(undefined);
+    api.restartContainer.mockResolvedValue(undefined);
+    api.updateAppCompose.mockResolvedValue(undefined);
     api.installMarketplaceApp.mockResolvedValue(undefined);
     api.updateDomain.mockResolvedValue(undefined);
   });
@@ -519,5 +540,71 @@ describe('application lifecycle controls', () => {
 
     fireEvent.input(within(dialog).getByPlaceholderText('nginx'), { target: { value: 'myapp' } });
     expect(within(dialog).getAllByText('Use a lowercase DNS label with 1-32 characters')).toHaveLength(1);
+  });
+
+  it('lists app containers in Configuration tab, restarts app, and edits Compose', async () => {
+    api.getContainers.mockResolvedValue([
+      {
+        id: '111111111111',
+        name: 'homestead-media-web-1',
+        image: 'jellyfin/jellyfin:latest',
+        app_name: 'media',
+        project_name: 'homestead-media',
+        origin: 'homestead',
+        status: 'running',
+        can_import: false,
+        cpu_percent: 0,
+        memory_bytes: 0,
+        network_rx_bytes: 0,
+        network_tx_bytes: 0,
+      },
+    ]);
+
+    render(() => <App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'View media details' }));
+    const dialog = await screen.findByRole('dialog');
+
+    expect(within(dialog).getByText('Containers (1)')).toBeTruthy();
+    expect(within(dialog).getByText('homestead-media-web-1')).toBeTruthy();
+    expect(within(dialog).getByText('jellyfin/jellyfin:latest')).toBeTruthy();
+
+    fireEvent.click(within(dialog).getByRole('tab', { name: 'Compose' }));
+    const editor = await within(dialog).findByRole('textbox', { name: 'docker-compose.yml' }) as HTMLTextAreaElement;
+    expect(editor.readOnly).toBe(false);
+    fireEvent.input(editor, { target: { value: 'services:\n  web:\n    image: nginx:latest\n' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Save & Apply' }));
+    await waitFor(() => expect(api.updateAppCompose).toHaveBeenCalledWith(
+      'media',
+      'services:\n  web:\n    image: nginx:latest\n',
+    ));
+
+    fireEvent.click(within(dialog).getByRole('tab', { name: 'Configuration' }));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Restart' }));
+    await waitFor(() => expect(api.restartApp).toHaveBeenCalledWith('media'));
+  });
+
+  it('disables Restart on Homestead infrastructure containers', async () => {
+    api.getContainers.mockResolvedValue([
+      {
+        id: '444444444444',
+        name: 'homestead-docker-socket-proxy-1',
+        app_name: '',
+        project_name: 'homestead',
+        origin: 'homestead',
+        status: 'running',
+        can_import: false,
+        cpu_percent: 0,
+        memory_bytes: 0,
+        network_rx_bytes: 0,
+        network_tx_bytes: 0,
+      },
+    ]);
+
+    render(() => <App />);
+    const restartButton = await screen.findByRole('button', {
+      name: 'Restart homestead-docker-socket-proxy-1',
+    }) as HTMLButtonElement;
+    expect(restartButton.disabled).toBe(true);
+    expect(restartButton.getAttribute('title')).toBe('Homestead infrastructure containers cannot be restarted');
   });
 });

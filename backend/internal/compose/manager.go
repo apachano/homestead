@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -23,12 +24,23 @@ var (
 	ErrConflict = errors.New("conflict")
 	// ErrNotFound indicates that an app does not exist.
 	ErrNotFound = errors.New("not found")
+	// ErrReadOnly indicates that an app's Compose file is managed by the Marketplace and cannot be edited directly.
+	ErrReadOnly = errors.New("marketplace-managed app Compose is read-only; detach to customize")
 )
 
 const (
-	maxAppLogBytes = 1 << 20
-	maxAppLogLines = 200
+	maxAppLogBytes      = 1 << 20
+	maxAppLogLines      = 200
+	maxComposeFileBytes = 1 << 20
 )
+
+// ComposeFile is the API representation of an application's Compose document.
+type ComposeFile struct {
+	Compose        string `json:"compose"`
+	Source         string `json:"source"`
+	Writable       bool   `json:"writable"`
+	ReadOnlyReason string `json:"read_only_reason,omitempty"`
+}
 
 // DeployRequest contains a compose deployment request.
 type DeployRequest struct {
@@ -134,6 +146,154 @@ func (manager *Manager) Start(name string) error {
 // Stop stops an existing application.
 func (manager *Manager) Stop(name string) error {
 	return manager.lifecycle(name, "stopping", "stopped", "stop")
+}
+
+// Restart restarts an existing application stack.
+func (manager *Manager) Restart(name string) error {
+	return manager.lifecycle(name, "restarting", "running", "restart")
+}
+
+// ReadCompose returns the stored docker-compose.yml for a managed application along with editability metadata.
+func (manager *Manager) ReadCompose(name string) (ComposeFile, error) {
+	if !system.IsValidDNSLabel(name) {
+		return ComposeFile{}, ErrNotFound
+	}
+	app, exists := manager.app(name)
+	if !exists {
+		return ComposeFile{}, ErrNotFound
+	}
+	composePath := filepath.Join(manager.cfg.DataDir, "apps", name, "docker-compose.yml")
+	sourceFile, err := os.Open(composePath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return ComposeFile{}, ErrNotFound
+		}
+		return ComposeFile{}, fmt.Errorf("open app Compose file: %w", err)
+	}
+	defer func() { _ = sourceFile.Close() }()
+	data, err := io.ReadAll(io.LimitReader(sourceFile, maxComposeFileBytes+1))
+	if err != nil {
+		return ComposeFile{}, fmt.Errorf("read app Compose file: %w", err)
+	}
+	if len(data) > maxComposeFileBytes {
+		return ComposeFile{}, fmt.Errorf("app Compose file exceeds %d bytes", maxComposeFileBytes)
+	}
+	source := app.Source
+	if source == "" {
+		source = "custom"
+	}
+	if source == "marketplace" {
+		return ComposeFile{
+			Compose:        string(data),
+			Source:         source,
+			Writable:       false,
+			ReadOnlyReason: "Managed by Marketplace — detach to customize",
+		}, nil
+	}
+	return ComposeFile{
+		Compose:  string(data),
+		Source:   source,
+		Writable: true,
+	}, nil
+}
+
+// UpdateCompose validates and atomically applies a new docker-compose.yml for a custom application.
+// If docker compose up fails, the previous Compose file is restored automatically.
+func (manager *Manager) UpdateCompose(name, composeYAML string) error {
+	if !system.IsValidDNSLabel(name) {
+		return ErrNotFound
+	}
+	app, exists := manager.app(name)
+	if !exists {
+		return ErrNotFound
+	}
+	if app.Source == "marketplace" {
+		return ErrReadOnly
+	}
+	if strings.TrimSpace(composeYAML) == "" {
+		return fmt.Errorf("compose cannot be empty")
+	}
+	if len(composeYAML) > maxComposeFileBytes {
+		return fmt.Errorf("compose exceeds %d bytes", maxComposeFileBytes)
+	}
+	if err := ValidatePolicy(name, composeYAML, manager.cfg.DataDir, app.Port); err != nil {
+		return err
+	}
+	lock := manager.lock(name)
+	if !lock.TryLock() {
+		return ErrConflict
+	}
+	appDir := filepath.Join(manager.cfg.DataDir, "apps", name)
+	composePath := filepath.Join(appDir, "docker-compose.yml")
+	previousYAML, err := os.ReadFile(composePath)
+	if err != nil {
+		lock.Unlock()
+		if errors.Is(err, os.ErrNotExist) {
+			return ErrNotFound
+		}
+		return fmt.Errorf("read existing Compose file: %w", err)
+	}
+	if err := writeFileAtomic(composePath, []byte(composeYAML), 0o600); err != nil {
+		lock.Unlock()
+		return fmt.Errorf("write updated Compose file: %w", err)
+	}
+	go func() {
+		defer lock.Unlock()
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+		defer cancel()
+		app.Status = "deploying"
+		app.LastError = ""
+		_ = manager.state.PutApp(name, app)
+		if err := manager.run(ctx, appDir, "up", "-d", "--remove-orphans"); err != nil {
+			restoreErr := writeFileAtomic(composePath, previousYAML, 0o600)
+			app.Status = "failed"
+			if restoreErr != nil {
+				app.LastError = fmt.Sprintf("%s (failed to restore previous Compose: %v)", err.Error(), restoreErr)
+			} else {
+				app.LastError = err.Error()
+			}
+			_ = manager.state.PutApp(name, app)
+			return
+		}
+		app.Status = "running"
+		app.LastError = ""
+		_ = manager.state.PutApp(name, app)
+	}()
+	return nil
+}
+
+// writeFileAtomic replaces path with data using a sibling temp file and rename.
+func writeFileAtomic(path string, data []byte, mode os.FileMode) error {
+	tempFile, err := os.CreateTemp(filepath.Dir(path), ".compose-*.tmp")
+	if err != nil {
+		return err
+	}
+	tempPath := tempFile.Name()
+	cleanup := func() { _ = os.Remove(tempPath) }
+	if err := tempFile.Chmod(mode); err != nil {
+		_ = tempFile.Close()
+		cleanup()
+		return err
+	}
+	if _, err := tempFile.Write(data); err != nil {
+		_ = tempFile.Close()
+		cleanup()
+		return err
+	}
+	if err := tempFile.Sync(); err != nil {
+		_ = tempFile.Close()
+		cleanup()
+		return err
+	}
+	if err := tempFile.Close(); err != nil {
+		cleanup()
+		return err
+	}
+	if err := os.Rename(tempPath, path); err != nil {
+		cleanup()
+		return err
+	}
+	return nil
 }
 
 // Delete removes an application and retains state on teardown failure.
