@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -243,23 +244,41 @@ func (manager *Manager) UpdateCompose(name, composeYAML string) error {
 		defer cancel()
 		app.Status = "deploying"
 		app.LastError = ""
-		_ = manager.state.PutApp(name, app)
-		if err := manager.run(ctx, appDir, "up", "-d", "--remove-orphans"); err != nil {
-			restoreErr := writeFileAtomic(composePath, previousYAML, 0o600)
-			app.Status = "failed"
-			if restoreErr != nil {
-				app.LastError = fmt.Sprintf("%s (failed to restore previous Compose: %v)", err.Error(), restoreErr)
-			} else {
-				app.LastError = err.Error()
+		if err := manager.state.PutApp(name, app); err != nil {
+			slog.Error("could not persist deploying state for Compose update", "app", name, "error", err)
+			if restoreErr := writeFileAtomic(composePath, previousYAML, 0o600); restoreErr != nil {
+				slog.Error("could not restore previous Compose after state write failure", "app", name, "error", restoreErr)
 			}
-			_ = manager.state.PutApp(name, app)
+			return
+		}
+		if err := manager.run(ctx, appDir, "up", "-d", "--remove-orphans"); err != nil {
+			app.Status = "failed"
+			app.LastError = manager.rollbackCompose(appDir, composePath, previousYAML, err)
+			if saveErr := manager.state.PutApp(name, app); saveErr != nil {
+				slog.Error("could not persist failed state after Compose rollback", "app", name, "error", saveErr)
+			}
 			return
 		}
 		app.Status = "running"
 		app.LastError = ""
-		_ = manager.state.PutApp(name, app)
+		if err := manager.state.PutApp(name, app); err != nil {
+			slog.Error("could not persist running state after Compose update", "app", name, "error", err)
+		}
 	}()
 	return nil
+}
+
+// rollbackCompose restores previousYAML and reapplies it so Docker does not remain partially updated.
+func (manager *Manager) rollbackCompose(appDir, composePath string, previousYAML []byte, cause error) string {
+	if restoreErr := writeFileAtomic(composePath, previousYAML, 0o600); restoreErr != nil {
+		return fmt.Sprintf("%s (failed to restore previous Compose: %v)", cause.Error(), restoreErr)
+	}
+	rollbackCtx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	if reapplyErr := manager.run(rollbackCtx, appDir, "up", "-d", "--remove-orphans"); reapplyErr != nil {
+		return fmt.Sprintf("%s (previous Compose restored, but rollback apply failed: %v)", cause.Error(), reapplyErr)
+	}
+	return fmt.Sprintf("%s (previous Compose restored and re-applied)", cause.Error())
 }
 
 // writeFileAtomic replaces path with data using a sibling temp file and rename.

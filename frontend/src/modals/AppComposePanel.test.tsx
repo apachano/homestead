@@ -1,4 +1,5 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@solidjs/testing-library';
+import { createSignal } from 'solid-js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const api = vi.hoisted(() => ({
@@ -70,5 +71,42 @@ describe('AppComposePanel', () => {
 
     expect(await screen.findByText('Imported project — edit the original file on disk')).toBeTruthy();
     expect(api.getImportCompose).toHaveBeenCalledWith('pantry', expect.any(AbortSignal));
+  });
+
+  it('keeps draft separate from loaded compose and reloads after async apply completes', async () => {
+    const [busy, setBusy] = createSignal(false);
+    api.getAppCompose
+      .mockResolvedValueOnce({
+        compose: 'services:\n  web:\n    image: nginx:1.25\n',
+        source: 'custom',
+        writable: true,
+      })
+      .mockResolvedValueOnce({
+        compose: 'services:\n  web:\n    image: nginx:1.25\n',
+        source: 'custom',
+        writable: true,
+      });
+    api.updateAppCompose.mockResolvedValue(undefined);
+
+    render(() => (
+      <AppComposePanel kind="managed" identifier="custom" busy={busy} onApplied={vi.fn()} />
+    ));
+
+    const editor = await screen.findByRole('textbox', { name: 'docker-compose.yml' }) as HTMLTextAreaElement;
+    fireEvent.input(editor, { target: { value: 'services:\n  web:\n    image: nginx:1.27\n' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save & Apply' }));
+
+    await waitFor(() => expect(api.updateAppCompose).toHaveBeenCalledTimes(1));
+    expect(screen.getByRole('status').textContent).toContain('Applying changes');
+    expect((screen.getByRole('button', { name: 'Applying...' }) as HTMLButtonElement).disabled).toBe(true);
+
+    setBusy(true);
+    setBusy(false);
+
+    await waitFor(() => expect(api.getAppCompose).toHaveBeenCalledTimes(2));
+    await waitFor(() => {
+      const currentEditor = screen.getByRole('textbox', { name: 'docker-compose.yml' }) as HTMLTextAreaElement;
+      expect(currentEditor.value).toBe('services:\n  web:\n    image: nginx:1.25\n');
+    });
   });
 });

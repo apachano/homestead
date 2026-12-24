@@ -50,6 +50,28 @@ export function AppDetailsModal(props: AppDetailsModalProps): JSX.Element {
   const isManaged = (): boolean => props.app !== undefined;
   const title = (): string => props.app?.().app_name ?? props.importedApp?.().project_name ?? '';
   const composeIdentifier = (): string => props.app?.().app_name ?? props.importedApp?.().project_name ?? '';
+  let tabListElement: HTMLDivElement | undefined;
+
+  const availableTabs = (): readonly ('configuration' | 'compose' | 'logs')[] =>
+    isManaged() ? ['configuration', 'compose', 'logs'] : ['configuration', 'compose'];
+
+  /** Implements roving keyboard navigation across visible tabs per the ARIA tab pattern. */
+  const handleTabKeydown = (event: KeyboardEvent): void => {
+    const tabs = availableTabs();
+    const currentIndex = tabs.indexOf(activeTab());
+    let nextIndex = currentIndex;
+    if (event.key === 'ArrowRight') nextIndex = (currentIndex + 1) % tabs.length;
+    else if (event.key === 'ArrowLeft') nextIndex = (currentIndex - 1 + tabs.length) % tabs.length;
+    else if (event.key === 'Home') nextIndex = 0;
+    else if (event.key === 'End') nextIndex = tabs.length - 1;
+    else return;
+
+    event.preventDefault();
+    const nextTab = tabs[nextIndex];
+    if (!nextTab) return;
+    setActiveTab(nextTab);
+    tabListElement?.querySelector<HTMLButtonElement>(`#${nextTab}-tab`)?.focus();
+  };
 
   return (
     <div class={sharedStyles.modalBackdrop} onClick={handleBackdropClick}>
@@ -74,11 +96,18 @@ export function AppDetailsModal(props: AppDetailsModalProps): JSX.Element {
           </Show>
           <button type="button" class={sharedStyles.modalCloseButton} aria-label="Close" onClick={props.onClose}>×</button>
         </header>
-        <div class={styles.tabs} role="tablist" aria-label="Application details">
+        <div
+          ref={tabListElement}
+          class={styles.tabs}
+          role="tablist"
+          aria-label="Application details"
+          onKeyDown={handleTabKeydown}
+        >
           <button
             type="button"
             id="configuration-tab"
             role="tab"
+            tabIndex={activeTab() === 'configuration' ? 0 : -1}
             aria-selected={activeTab() === 'configuration'}
             aria-controls="configuration-panel"
             class={activeTab() === 'configuration' ? styles.activeTab : styles.tab}
@@ -90,6 +119,7 @@ export function AppDetailsModal(props: AppDetailsModalProps): JSX.Element {
             type="button"
             id="compose-tab"
             role="tab"
+            tabIndex={activeTab() === 'compose' ? 0 : -1}
             aria-selected={activeTab() === 'compose'}
             aria-controls="compose-panel"
             class={activeTab() === 'compose' ? styles.activeTab : styles.tab}
@@ -102,6 +132,7 @@ export function AppDetailsModal(props: AppDetailsModalProps): JSX.Element {
               type="button"
               id="logs-tab"
               role="tab"
+              tabIndex={activeTab() === 'logs' ? 0 : -1}
               aria-selected={activeTab() === 'logs'}
               aria-controls="logs-panel"
               class={activeTab() === 'logs' ? styles.activeTab : styles.tab}

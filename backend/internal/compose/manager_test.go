@@ -162,8 +162,10 @@ func TestReadAndUpdateComposeOwnershipAndRollback(t *testing.T) {
 	}
 
 	binDir := t.TempDir()
+	callLog := filepath.Join(t.TempDir(), "calls.log")
+	script := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> " + callLog + "\necho 'boom' >&2\nexit 1\n"
 	failingDocker := filepath.Join(binDir, "docker")
-	if err := os.WriteFile(failingDocker, []byte("#!/bin/sh\necho 'boom' >&2\nexit 1\n"), 0o700); err != nil {
+	if err := os.WriteFile(failingDocker, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
@@ -185,6 +187,13 @@ func TestReadAndUpdateComposeOwnershipAndRollback(t *testing.T) {
 	}
 	if manager.state.Snapshot().Apps["custom-app"].Status != "failed" {
 		t.Fatalf("expected failed status after compose up failure, got %q", manager.state.Snapshot().Apps["custom-app"].Status)
+	}
+	loggedCalls, err := os.ReadFile(callLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Count(string(loggedCalls), "up -d --remove-orphans"); got != 2 {
+		t.Fatalf("expected initial apply + rollback reapply (2 calls), got %d:\n%s", got, string(loggedCalls))
 	}
 }
 

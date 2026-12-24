@@ -622,4 +622,30 @@ describe('application lifecycle controls', () => {
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Delete app media?' })).toBeNull());
     expect(screen.getByRole('dialog', { name: 'media' })).toBeTruthy();
   });
+
+  it('supports roving tabIndex and arrow/home/end keyboard navigation in AppDetailsModal', async () => {
+    render(() => <App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'View media details' }));
+    const dialog = await screen.findByRole('dialog', { name: 'media' });
+    const configTab = within(dialog).getByRole('tab', { name: 'Configuration' });
+    const composeTab = within(dialog).getByRole('tab', { name: 'Compose' });
+    const logsTab = within(dialog).getByRole('tab', { name: 'Logs' });
+
+    expect(configTab.tabIndex).toBe(0);
+    expect(composeTab.tabIndex).toBe(-1);
+    expect(logsTab.tabIndex).toBe(-1);
+
+    fireEvent.keyDown(configTab, { key: 'ArrowRight' });
+    expect(composeTab.getAttribute('aria-selected')).toBe('true');
+    expect(composeTab.tabIndex).toBe(0);
+    expect(document.activeElement).toBe(composeTab);
+
+    fireEvent.keyDown(composeTab, { key: 'End' });
+    expect(logsTab.getAttribute('aria-selected')).toBe('true');
+    expect(document.activeElement).toBe(logsTab);
+
+    fireEvent.keyDown(logsTab, { key: 'Home' });
+    expect(configTab.getAttribute('aria-selected')).toBe('true');
+    expect(document.activeElement).toBe(configTab);
+  });
 });

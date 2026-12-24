@@ -1,4 +1,4 @@
-import { createSignal, onCleanup, onMount, Show, type Accessor, type JSX } from 'solid-js';
+import { createEffect, createSignal, onCleanup, onMount, Show, type Accessor, type JSX } from 'solid-js';
 
 import { getAppCompose, getImportCompose, updateAppCompose } from '@/services/apiClient';
 import { sharedStyles } from '@/styles/sharedStyles';
@@ -24,9 +24,11 @@ export function AppComposePanel(props: AppComposePanelProps): JSX.Element {
   const [draft, setDraft] = createSignal('');
   const [isLoading, setIsLoading] = createSignal(true);
   const [isSaving, setIsSaving] = createSignal(false);
+  const [awaitingApply, setAwaitingApply] = createSignal(false);
   const [error, setError] = createSignal('');
   const [notice, setNotice] = createSignal('');
   let activeRequest: AbortController | undefined;
+  let sawBusyDuringApply = false;
 
   /** Loads the stored Compose document for the selected app or imported project. */
   const loadCompose = async (): Promise<void> => {
@@ -82,7 +84,8 @@ export function AppComposePanel(props: AppComposePanelProps): JSX.Element {
     setIsSaving(true);
     try {
       await updateAppCompose(props.identifier, draft());
-      setLoaded((current) => current ? { ...current, compose: draft() } : current);
+      sawBusyDuringApply = props.busy();
+      setAwaitingApply(true);
       setNotice('Compose update accepted. Applying changes...');
       props.onApplied();
     } catch (saveError) {
@@ -91,6 +94,20 @@ export function AppComposePanel(props: AppComposePanelProps): JSX.Element {
       setIsSaving(false);
     }
   };
+
+  createEffect((): void => {
+    if (!awaitingApply()) return;
+    if (props.busy()) {
+      sawBusyDuringApply = true;
+      return;
+    }
+    if (sawBusyDuringApply) {
+      sawBusyDuringApply = false;
+      setAwaitingApply(false);
+      setNotice('Apply finished. Reloaded active Compose file.');
+      void loadCompose();
+    }
+  });
 
   const isWritable = (): boolean => loaded()?.writable === true;
   const isDirty = (): boolean => loaded() !== undefined && draft() !== loaded()?.compose;
@@ -118,7 +135,7 @@ export function AppComposePanel(props: AppComposePanelProps): JSX.Element {
             <button
               type="button"
               class={sharedStyles.secondaryAction}
-              disabled={!isDirty() || isSaving() || props.busy()}
+              disabled={!isDirty() || isSaving() || awaitingApply() || props.busy()}
               onClick={handleReset}
             >
               Reset
@@ -126,10 +143,10 @@ export function AppComposePanel(props: AppComposePanelProps): JSX.Element {
             <button
               type="button"
               class={sharedStyles.primaryAction}
-              disabled={!isDirty() || isSaving() || props.busy()}
+              disabled={!isDirty() || isSaving() || awaitingApply() || props.busy()}
               onClick={() => void handleSave()}
             >
-              {isSaving() ? 'Applying...' : 'Save & Apply'}
+              {isSaving() || awaitingApply() ? 'Applying...' : 'Save & Apply'}
             </button>
           </Show>
         </div>
@@ -144,7 +161,7 @@ export function AppComposePanel(props: AppComposePanelProps): JSX.Element {
       <Show when={notice()}>
         <div class={sharedStyles.calloutInfo} role="status">{notice()}</div>
       </Show>
-      <Show when={!isLoading()} fallback={<p class={styles.mutedMessage} role="status">Loading Compose file...</p>}>
+      <Show when={!isLoading() || loaded() !== undefined} fallback={<p class={styles.mutedMessage} role="status">Loading Compose file...</p>}>
         <textarea
           class={styles.composeEditor}
           aria-label="docker-compose.yml"

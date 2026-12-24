@@ -24,6 +24,10 @@ var allowedServiceKeys = map[string]bool{
 	"network_mode": true, "volumes_from": true,
 }
 
+var allowedCapabilities = map[string]bool{
+	"NET_BIND_SERVICE": true,
+}
+
 // ValidatePolicy rejects unsafe Compose configuration before files are written.
 func ValidatePolicy(appName, composeYAML, dataDir string, hostPort int) error {
 	if !system.IsValidDNSLabel(appName) {
@@ -60,6 +64,16 @@ func ValidatePolicy(appName, composeYAML, dataDir string, hostPort int) error {
 			}
 			if allowed && key == "privileged" && value == true {
 				return fmt.Errorf("service %q key \"privileged\" is denied", serviceName)
+			}
+			if key == "cap_add" {
+				if err := validateCapAdd(serviceName, value); err != nil {
+					return err
+				}
+			}
+			if key == "env_file" {
+				if err := validateEnvFiles(serviceName, value, appDir); err != nil {
+					return err
+				}
 			}
 		}
 		if err := validateHostNamespaces(serviceName, service); err != nil {
@@ -130,29 +144,98 @@ func validateVolumes(serviceName string, service map[string]interface{}, appDir 
 		if strings.TrimSpace(source) == "/var/run/docker.sock" {
 			return fmt.Errorf("service %q cannot mount the Docker socket", serviceName)
 		}
-		if !filepath.IsAbs(source) {
-			source = filepath.Join(appDir, source)
-		}
-		if _, err := os.Stat(source); err != nil {
-			absolute, absoluteErr := filepath.Abs(source)
-			if absoluteErr == nil {
-				source = absolute
-			}
-		} else {
-			resolved, err := filepath.EvalSymlinks(source)
-			if err != nil {
-				return fmt.Errorf("service %q volume source %q cannot be resolved", serviceName, source)
-			}
-			source = resolved
-		}
-		absoluteAppDir, err := filepath.Abs(appDir)
-		if err != nil {
+		if err := ensureWithinAppDir(serviceName, "bind mount", source, appDir); err != nil {
 			return err
 		}
-		relative, err := filepath.Rel(absoluteAppDir, filepath.Clean(source))
-		if err != nil || relative == ".." || strings.HasPrefix(relative, ".."+string(os.PathSeparator)) {
-			return fmt.Errorf("service %q bind mount %q is outside the app directory", serviceName, source)
+	}
+	return nil
+}
+
+// validateCapAdd permits only explicitly allowlisted Linux capabilities.
+func validateCapAdd(serviceName string, value interface{}) error {
+	entries, ok := value.([]interface{})
+	if !ok {
+		return fmt.Errorf("service %q cap_add must be a list of capability names", serviceName)
+	}
+	for _, raw := range entries {
+		capability, ok := raw.(string)
+		if !ok {
+			return fmt.Errorf("service %q cap_add entries must be strings", serviceName)
 		}
+		normalized := strings.ToUpper(strings.TrimSpace(capability))
+		normalized = strings.TrimPrefix(normalized, "CAP_")
+		if !allowedCapabilities[normalized] {
+			return fmt.Errorf("service %q capability %q is denied", serviceName, capability)
+		}
+	}
+	return nil
+}
+
+// validateEnvFiles ensures every env_file reference stays inside the application's workspace.
+func validateEnvFiles(serviceName string, value interface{}, appDir string) error {
+	checkPath := func(rawPath string) error {
+		trimmed := strings.TrimSpace(rawPath)
+		if trimmed == "" {
+			return fmt.Errorf("service %q env_file path cannot be empty", serviceName)
+		}
+		return ensureWithinAppDir(serviceName, "env_file", trimmed, appDir)
+	}
+	switch typed := value.(type) {
+	case string:
+		return checkPath(typed)
+	case []interface{}:
+		for _, raw := range typed {
+			switch item := raw.(type) {
+			case string:
+				if err := checkPath(item); err != nil {
+					return err
+				}
+			case map[string]interface{}:
+				pathValue, ok := item["path"].(string)
+				if !ok {
+					return fmt.Errorf("service %q env_file mapping must include a string path", serviceName)
+				}
+				if err := checkPath(pathValue); err != nil {
+					return err
+				}
+			default:
+				return fmt.Errorf("service %q env_file entries must be paths or mappings", serviceName)
+			}
+		}
+		return nil
+	default:
+		return fmt.Errorf("service %q env_file must be a path or list of paths", serviceName)
+	}
+}
+
+// ensureWithinAppDir rejects absolute or relative paths (including symlinks) that escape appDir.
+func ensureWithinAppDir(serviceName, kind, rawPath, appDir string) error {
+	source := rawPath
+	if !filepath.IsAbs(source) {
+		source = filepath.Join(appDir, source)
+	}
+	if _, err := os.Stat(source); err != nil {
+		absolute, absoluteErr := filepath.Abs(source)
+		if absoluteErr == nil {
+			source = absolute
+		}
+	} else {
+		resolved, err := filepath.EvalSymlinks(source)
+		if err != nil {
+			return fmt.Errorf("service %q %s %q cannot be resolved", serviceName, kind, source)
+		}
+		source = resolved
+	}
+	absoluteAppDir, err := filepath.Abs(appDir)
+	if err != nil {
+		return err
+	}
+	if resolvedAppDir, err := filepath.EvalSymlinks(absoluteAppDir); err == nil {
+		absoluteAppDir = resolvedAppDir
+	}
+	relative, err := filepath.Rel(absoluteAppDir, filepath.Clean(source))
+	if err != nil || relative == ".." || strings.HasPrefix(relative, ".."+string(os.PathSeparator)) {
+		return fmt.Errorf("service %q %s %q is outside the app directory", serviceName, kind, source)
 	}
 	return nil
 }
