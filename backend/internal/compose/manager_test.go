@@ -342,10 +342,11 @@ func TestUpgradeMarketplaceSuccessAndRollback(t *testing.T) {
 		t.Fatalf("expected onProjectUpdated hook for homestead-nginx-demo, got %q", refreshed)
 	}
 
-	// Rollback case when docker compose up fails after pull succeeds
+	// Rollback case when docker compose up fails once and rollback reapply succeeds
 	failUpDir := t.TempDir()
 	failUpLog := filepath.Join(failUpDir, "calls.log")
-	failUpScript := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> " + failUpLog + "\ncase \"$*\" in\n  *\" up \"*) echo 'up failed' >&2; exit 1 ;;\nesac\nexit 0\n"
+	failOnceMarker := filepath.Join(failUpDir, "failed-once")
+	failUpScript := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> " + failUpLog + "\ncase \"$*\" in\n  *\" up \"*)\n    if [ ! -f " + failOnceMarker + " ]; then\n      touch " + failOnceMarker + "\n      echo 'up failed' >&2\n      exit 1\n    fi\n    ;;\nesac\nexit 0\n"
 	if err := os.WriteFile(filepath.Join(failUpDir, "docker"), []byte(failUpScript), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -367,8 +368,8 @@ func TestUpgradeMarketplaceSuccessAndRollback(t *testing.T) {
 		t.Fatalf("expected rollback to restore %q, got %q", newYAML, string(restoredYAML))
 	}
 	failedApp := state.Snapshot().Apps["nginx-demo"]
-	if failedApp.Status != "failed" || failedApp.MarketplaceVersion != "1.1.0" {
-		t.Fatalf("failed upgrade should keep version 1.1.0 and mark failed: %+v", failedApp)
+	if failedApp.Status != "running" || failedApp.MarketplaceVersion != "1.1.0" || failedApp.UpdateError == "" {
+		t.Fatalf("rolled-back upgrade should stay running v1.1.0 with update_error: %+v", failedApp)
 	}
 	calls, err := os.ReadFile(failUpLog)
 	if err != nil {
@@ -376,5 +377,29 @@ func TestUpgradeMarketplaceSuccessAndRollback(t *testing.T) {
 	}
 	if count := strings.Count(string(calls), "up -d --remove-orphans"); count != 2 {
 		t.Fatalf("expected initial apply + rollback reapply (2 calls), got %d:\n%s", count, string(calls))
+	}
+
+	// Pull failure case (missing image tag) keeps running status and produces readable message
+	failPullDir := t.TempDir()
+	failPullScript := "#!/bin/sh\necho 'app Pulling Error failed to resolve reference \"docker.io/library/alpine:does-not-exist-uat\": not found' >&2\nexit 1\n"
+	if err := os.WriteFile(filepath.Join(failPullDir, "docker"), []byte(failPullScript), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", failPullDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	missingImgYAML := "services:\n  web:\n    image: alpine:does-not-exist-uat\n    ports:\n      - \"127.0.0.1:8082:80\"\n"
+	if err := manager.UpgradeMarketplace("nginx-demo", missingImgYAML, "nginx-demo", "1.3.0"); err != nil {
+		t.Fatal(err)
+	}
+	deadline = time.Now().Add(3 * time.Second)
+	for manager.IsBusy("nginx-demo") && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	pullFailedApp := state.Snapshot().Apps["nginx-demo"]
+	if pullFailedApp.Status != "running" || pullFailedApp.MarketplaceVersion != "1.1.0" {
+		t.Fatalf("pull failure should stay running v1.1.0: %+v", pullFailedApp)
+	}
+	if !strings.Contains(pullFailedApp.UpdateError, `alpine:does-not-exist-uat`) || !strings.Contains(pullFailedApp.UpdateError, "still running") {
+		t.Fatalf("expected readable pull error, got %q", pullFailedApp.UpdateError)
 	}
 }

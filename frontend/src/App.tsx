@@ -716,14 +716,20 @@ function HomesteadApp(): JSX.Element {
                   <p>
                     <b>Source:</b> Marketplace{app.marketplace_version ? ` v${app.marketplace_version}` : ''}
                   </p>
-                  <Show when={app.marketplace_upgrade_available && app.marketplace_latest_version}>
-                    <UpdateStatusPill
-                      status="available"
-                      label={`Upgrade available (v${app.marketplace_version} → v${app.marketplace_latest_version})`}
-                    />
-                  </Show>
                 </Show>
-                <Show when={app.last_error}><p class={styles.appError}>{app.last_error}</p></Show>
+                <Show when={app.update_error || (app.source === 'marketplace' && app.marketplace_upgrade_available && app.marketplace_latest_version)}>
+                  <div class={styles.badgeRow}>
+                    <Show when={app.update_error}>
+                      <span class={styles.statusFailed}>Update failed</span>
+                    </Show>
+                    <Show when={app.source === 'marketplace' && app.marketplace_upgrade_available && app.marketplace_latest_version}>
+                      <UpdateStatusPill
+                        status="available"
+                        label={`Upgrade available (v${app.marketplace_version} → v${app.marketplace_latest_version})`}
+                      />
+                    </Show>
+                  </div>
+                </Show>
               </article>
             );
           }}

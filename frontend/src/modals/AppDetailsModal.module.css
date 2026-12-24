@@ -164,6 +164,10 @@
   color: var(--color-danger);
 }
 
+.errorDetail {
+  margin: var(--space-xs) 0 0;
+}
+
 .successMessage {
   margin: 0;
   color: var(--color-running);
@@ -319,7 +323,8 @@
 
 .statusPill,
 .statusPillRunning,
-.statusPillUpdating {
+.statusPillUpdating,
+.statusPillFailed {
   border-radius: 999px;
   padding: 2px 8px;
   text-transform: uppercase;
@@ -335,6 +340,10 @@
 
 .statusPillUpdating {
   background: var(--color-primary);
+}
+
+.statusPillFailed {
+  background: var(--color-danger);
 }
 
 .detailGrid {

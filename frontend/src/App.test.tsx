@@ -941,4 +941,34 @@ describe('application lifecycle controls', () => {
     fireEvent.click(within(upgradeDialog).getByRole('button', { name: 'Upgrade to v1.1.0' }));
     await waitFor(() => expect(api.upgradeMarketplaceApp).toHaveBeenCalledWith('nginx-demo'));
   });
+
+  it('shows Update failed badge on card without dumping raw error, and displays error inside modal', async () => {
+    api.getApps.mockResolvedValue([{
+      app_name: 'uat-market-rollback',
+      domain: 'uat-market-rollback',
+      port: 19086,
+      status: 'running',
+      last_error: '',
+      update_error: 'Could not pull image "alpine:does-not-exist-uat" because that tag was not found. Your previous version is still running.',
+      operation_in_progress: false,
+      source: 'marketplace',
+      marketplace_id: 'uat-market-rollback',
+      marketplace_version: '1.0.0',
+      marketplace_latest_version: '1.1.0',
+      marketplace_upgrade_available: true,
+    }]);
+
+    render(() => <App />);
+    const cardBadge = await screen.findByText('Update failed');
+    expect(cardBadge.className).toContain('statusFailed');
+    expect(screen.getByText('running')).toBeTruthy();
+    expect(screen.queryByText(/Could not pull image/)).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'View uat-market-rollback details' }));
+    const modal = await screen.findByRole('dialog', { name: 'uat-market-rollback' });
+    expect(within(modal).getByRole('alert').textContent).toContain('Could not pull image "alpine:does-not-exist-uat"');
+    expect(within(modal).getByText('Update failed', { selector: 'span' }).className).toContain('statusPillFailed');
+    expect((within(modal).getByRole('button', { name: 'Stop' }) as HTMLButtonElement).disabled).toBe(false);
+    expect((within(modal).getByRole('button', { name: 'Restart' }) as HTMLButtonElement).disabled).toBe(false);
+  });
 });

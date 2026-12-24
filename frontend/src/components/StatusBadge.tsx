@@ -16,6 +16,7 @@ export interface StatusBadgeProps {
  */
 export function StatusBadge(props: StatusBadgeProps): JSX.Element {
   const statusClass = (): string | undefined => {
+    if (props.status() === 'failed') return styles.statusFailed;
     if (props.status() === 'updating') return styles.statusUpdating;
     if (props.status() === 'running' && !props.busy()) return styles.statusRunning;
     return styles.status;

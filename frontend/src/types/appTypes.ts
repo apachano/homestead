@@ -28,6 +28,7 @@ export interface AppStack {
   readonly port: number;
   readonly status: AppStatus;
   readonly last_error: string;
+  readonly update_error?: string;
   readonly operation_in_progress: boolean;
   readonly source?: 'marketplace' | 'custom';
   readonly marketplace_id?: string;

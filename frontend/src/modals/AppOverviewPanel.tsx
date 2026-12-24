@@ -96,6 +96,18 @@ export function AppOverviewPanel(props: AppOverviewPanelProps): JSX.Element {
 
   return (
     <div class={styles.overview}>
+      <Show when={props.app?.()?.update_error}>
+        <div class={sharedStyles.calloutDanger} role="alert">
+          <strong>Update failed</strong>
+          <p class={styles.errorDetail}>{props.app?.()?.update_error}</p>
+        </div>
+      </Show>
+      <Show when={props.app?.()?.status === 'failed' && props.app?.()?.last_error}>
+        <div class={sharedStyles.calloutDanger} role="alert">
+          <strong>App failed</strong>
+          <p class={styles.errorDetail}>{props.app?.()?.last_error}</p>
+        </div>
+      </Show>
       <Show
         when={props.app?.()}
         fallback={

@@ -420,6 +420,7 @@ type appResponse struct {
 	Port                        int    `json:"port"`
 	Status                      string `json:"status"`
 	LastError                   string `json:"last_error"`
+	UpdateError                 string `json:"update_error,omitempty"`
 	OperationInProgress         bool   `json:"operation_in_progress"`
 	Source                      string `json:"source,omitempty"`
 	MarketplaceID               string `json:"marketplace_id,omitempty"`
@@ -440,6 +441,7 @@ func (router *Router) handleApps(w http.ResponseWriter, r *http.Request) {
 		resp := appResponse{
 			AppName: name, Domain: app.Domain, Port: app.Port,
 			Status: app.Status, LastError: app.LastError,
+			UpdateError:         app.UpdateError,
 			OperationInProgress: router.manager.IsBusy(name),
 			Source:              source,
 			MarketplaceID:       app.MarketplaceID,

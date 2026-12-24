@@ -32,6 +32,7 @@ type AppRecord struct {
 	Port               int    `json:"port"`
 	Status             string `json:"status"`
 	LastError          string `json:"last_error"`
+	UpdateError        string `json:"update_error,omitempty"`
 	Source             string `json:"source,omitempty"`
 	MarketplaceID      string `json:"marketplace_id,omitempty"`
 	MarketplaceVersion string `json:"marketplace_version,omitempty"`
