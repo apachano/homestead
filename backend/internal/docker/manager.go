@@ -765,11 +765,7 @@ func (manager *Manager) run(ctx context.Context, request commandRequest) ([]byte
 	commandContext, cancel := context.WithTimeout(ctx, request.timeout)
 	defer cancel()
 	request.name = "docker"
-	request.environment = []string{
-		"PATH=" + os.Getenv("PATH"),
-		"HOME=" + os.Getenv("HOME"),
-		"DOCKER_HOST=" + manager.cfg.DockerHost,
-	}
+	request.environment = config.DockerEnv(manager.cfg.DockerHost)
 	output, err := manager.runner.Output(commandContext, request)
 	if err != nil {
 		return nil, err

@@ -7,13 +7,11 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"regexp"
 	"strings"
 
 	"homestead/internal/compose"
+	"homestead/internal/system"
 )
-
-var catalogIDPattern = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$`)
 
 // App describes an approved marketplace entry and its server-owned deployment template.
 type App struct {
@@ -93,7 +91,7 @@ func (catalog Catalog) Validate(dataDir string) error {
 	domains := make(map[string]struct{}, len(catalog.Apps))
 	ports := make(map[int]struct{}, len(catalog.Apps))
 	for index, app := range catalog.Apps {
-		if !catalogIDPattern.MatchString(app.ID) {
+		if !system.IsValidDNSLabel(app.ID) {
 			return fmt.Errorf("apps[%d].id must be a lowercase slug", index)
 		}
 		if strings.TrimSpace(app.Name) == "" || strings.TrimSpace(app.Description) == "" ||

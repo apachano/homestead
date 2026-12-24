@@ -51,18 +51,18 @@ export function DeleteContainerModal(props: DeleteContainerModalProps): JSX.Elem
   };
 
   return (
-    <div class={styles.backdrop} onClick={handleBackdropClick}>
+    <div class={sharedStyles.modalBackdrop} onClick={handleBackdropClick}>
       <section
-        class={styles.dialog}
+        class={sharedStyles.modalDialog}
         ref={setDialogElement}
         role="dialog"
         aria-modal="true"
         aria-labelledby="delete-container-title"
         tabindex="-1"
       >
-        <header class={styles.header}>
+        <header class={sharedStyles.modalHeader}>
           <div>
-            <p class={styles.eyebrow}>Confirm deletion</p>
+            <p class={sharedStyles.eyebrow}>Confirm deletion</p>
             <h2 id="delete-container-title">{titleText()}</h2>
           </div>
           <button type="button" class={sharedStyles.modalCloseButton} aria-label="Close" onClick={props.onClose}>
@@ -79,7 +79,7 @@ export function DeleteContainerModal(props: DeleteContainerModalProps): JSX.Elem
         </Show>
 
         <Show when={props.target.kind === 'managed-app'}>
-          <div class={styles.dangerBox} role="alert">
+          <div class={`${sharedStyles.calloutDanger} ${styles.calloutStack}`} role="alert">
             <strong>All app data and volumes will be permanently deleted.</strong>
             <ul class={styles.riskList}>
               <li>Stops and removes all containers in this app stack.</li>
@@ -90,7 +90,7 @@ export function DeleteContainerModal(props: DeleteContainerModalProps): JSX.Elem
         </Show>
 
         <Show when={props.target.kind === 'imported-app'}>
-          <div class={styles.warningBox} role="alert">
+          <div class={`${sharedStyles.calloutNotice} ${styles.calloutStack}`} role="alert">
             <strong>Imported app — external files and volumes are preserved.</strong>
             <ul class={styles.riskList}>
               <li>
@@ -105,7 +105,7 @@ export function DeleteContainerModal(props: DeleteContainerModalProps): JSX.Elem
         </Show>
 
         <Show when={props.target.kind === 'foreign-container'}>
-          <div class={styles.warningBox} role="alert">
+          <div class={`${sharedStyles.calloutNotice} ${styles.calloutStack}`} role="alert">
             <strong>This container is not managed by Homestead. Deletion cannot be undone.</strong>
             <ul class={styles.riskList}>
               <li>Only the container itself is removed (stops gracefully first if running).</li>
@@ -125,7 +125,7 @@ export function DeleteContainerModal(props: DeleteContainerModalProps): JSX.Elem
           </div>
         </Show>
 
-        <div class={styles.actions}>
+        <div class={sharedStyles.modalActions}>
           <button type="button" class={sharedStyles.secondaryAction} disabled={props.isDeleting} onClick={props.onClose}>
             Cancel
           </button>

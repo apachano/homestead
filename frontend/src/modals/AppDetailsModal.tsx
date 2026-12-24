@@ -2,6 +2,7 @@ import { createSignal, Show, type Accessor, type JSX } from 'solid-js';
 
 import { StatusBadge } from '@/components/StatusBadge';
 import { useFocusTrap } from '@/hooks/useFocusTrap';
+import { sharedStyles } from '@/styles/sharedStyles';
 import type { AppStack, AppStatus } from '@/types/appTypes';
 import styles from './AppDetailsModal.module.css';
 import { AppLogsPanel } from './AppLogsPanel';
@@ -30,7 +31,7 @@ export function AppDetailsModal(props: AppDetailsModalProps): JSX.Element {
   };
 
   return (
-    <div class={styles.backdrop} onClick={handleBackdropClick}>
+    <div class={sharedStyles.modalBackdrop} onClick={handleBackdropClick}>
       <section
         class={styles.dialog}
         ref={setDialogElement}
@@ -41,11 +42,11 @@ export function AppDetailsModal(props: AppDetailsModalProps): JSX.Element {
       >
         <header class={styles.header}>
           <div>
-            <p class={styles.eyebrow}>Application</p>
+            <p class={sharedStyles.eyebrow}>Application</p>
             <h2 id="app-details-title">{props.app().app_name}</h2>
           </div>
           <StatusBadge status={props.status} busy={props.busy} />
-          <button type="button" class={styles.closeButton} aria-label="Close" onClick={props.onClose}>×</button>
+          <button type="button" class={sharedStyles.modalCloseButton} aria-label="Close" onClick={props.onClose}>×</button>
         </header>
         <div class={styles.tabs} role="tablist" aria-label="Application details">
           <button

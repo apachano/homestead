@@ -11,9 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"os"
 	"os/exec"
-	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -39,9 +37,6 @@ func StaticFS() fs.FS {
 	}
 	return staticFS
 }
-
-// serverNamePattern limits configured system names to safe DNS labels.
-var serverNamePattern = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$`)
 
 // Router serves the JSON API and embedded web application.
 type Router struct {
@@ -323,7 +318,7 @@ type renameRequest struct {
 
 // Validate ensures the requested server name is a safe DNS label.
 func (request renameRequest) Validate() error {
-	if !serverNamePattern.MatchString(request.ServerName) {
+	if !system.IsValidDNSLabel(request.ServerName) {
 		return errors.New("server_name must be a lowercase DNS label")
 	}
 	return nil
@@ -708,7 +703,7 @@ func writeManagerError(w http.ResponseWriter, err error) {
 // dockerReachable checks whether the Docker CLI can query the configured endpoint.
 func dockerReachable(dockerHost string) bool {
 	command := exec.Command("docker", "info")
-	command.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + os.Getenv("HOME"), "DOCKER_HOST=" + dockerHost}
+	command.Env = config.DockerEnv(dockerHost)
 	return command.Run() == nil
 }
 
@@ -747,10 +742,9 @@ func (router *Router) handleTelemetry(w http.ResponseWriter, r *http.Request) {
 			slog.Error("could not encode Docker telemetry snapshot", "error", err)
 			return
 		}
-		if _, err := w.Write([]byte("data: " + string(payload) + "\n\n")); err != nil {
+		if err := writeSSEData(w, flusher, payload); err != nil {
 			return
 		}
-		flusher.Flush()
 	}
 	sendSnapshot()
 	for {
@@ -760,8 +754,9 @@ func (router *Router) handleTelemetry(w http.ResponseWriter, r *http.Request) {
 		case <-ticker.C:
 			sendSnapshot()
 		case <-heartbeat.C:
-			_, _ = w.Write([]byte(": keepalive\n\n"))
-			flusher.Flush()
+			if err := writeSSEKeepalive(w, flusher); err != nil {
+				return
+			}
 		}
 	}
 }

@@ -11,6 +11,7 @@ import {
   setUpdateChannel,
 } from '@/services/apiClient';
 import { isUpdateChannel, UPDATE_CHANNELS, type UpdateStatus } from '@/types/updateTypes';
+import { sharedStyles } from '@/styles/sharedStyles';
 import styles from './UpdateModal.module.css';
 
 const RECONNECT_POLL_MS = 1000;
@@ -162,21 +163,21 @@ export function UpdateModal(props: UpdateModalProps): JSX.Element {
   };
 
   return (
-    <div class={styles.backdrop} onClick={handleBackdropClick}>
+    <div class={sharedStyles.modalBackdrop} onClick={handleBackdropClick}>
       <section
-        class={styles.dialog}
+        class={sharedStyles.modalDialog}
         ref={setDialogElement}
         role="dialog"
         aria-modal="true"
         aria-labelledby="update-modal-title"
         tabindex="-1"
       >
-        <header class={styles.header}>
+        <header class={sharedStyles.modalHeader}>
           <div>
-            <p class={styles.eyebrow}>Homestead Manager Updates</p>
+            <p class={sharedStyles.eyebrow}>Homestead Manager Updates</p>
             <h2 id="update-modal-title">v{props.status()?.current_version || 'dev'}</h2>
           </div>
-          <button type="button" class={styles.closeButton} aria-label="Close" onClick={props.onClose}>
+          <button type="button" class={sharedStyles.modalCloseButton} aria-label="Close" onClick={props.onClose}>
             ×
           </button>
         </header>
@@ -211,36 +212,36 @@ export function UpdateModal(props: UpdateModalProps): JSX.Element {
         </Show>
 
         <Show when={!props.status()?.updater_available}>
-          <div class={styles.notice}>
+          <div class={sharedStyles.calloutNotice}>
             Automated updater service is not installed on this host yet.
           </div>
         </Show>
         <Show when={hasActiveOps()}>
-          <div class={styles.notice}>
+          <div class={sharedStyles.calloutNotice}>
             Waiting for active app operations ({props.status()?.active_operations.join(', ')}) to finish before updating.
           </div>
         </Show>
         <Show when={props.status()?.check_error}>
-          <div class={styles.notice}>{props.status()?.check_error}</div>
+          <div class={sharedStyles.calloutNotice}>{props.status()?.check_error}</div>
         </Show>
         <Show when={progressText()}>
-          <div class={styles.progress} role="status">{progressText()}</div>
+          <div class={sharedStyles.calloutInfo} role="status">{progressText()}</div>
         </Show>
         <Show when={errorMessage()}>
-          <div class={styles.error} role="alert">{errorMessage()}</div>
+          <div class={sharedStyles.calloutDanger} role="alert">{errorMessage()}</div>
         </Show>
 
-        <div class={styles.actions}>
-          <button type="button" class={styles.secondaryAction} disabled={isChecking() || isWorking()} onClick={() => void handleCheck()}>
+        <div class={sharedStyles.modalActions}>
+          <button type="button" class={sharedStyles.secondaryAction} disabled={isChecking() || isWorking()} onClick={() => void handleCheck()}>
             {isChecking() ? 'Checking...' : 'Check now'}
           </button>
           <Show when={props.status()?.previous_version}>
-            <button type="button" class={styles.secondaryAction} disabled={!canRollback()} onClick={() => void handleRollback()}>
+            <button type="button" class={sharedStyles.secondaryAction} disabled={!canRollback()} onClick={() => void handleRollback()}>
               Roll back to v{props.status()?.previous_version}
             </button>
           </Show>
           <Show when={props.status()?.available_update}>
-            <button type="button" class={styles.primaryAction} disabled={!canApply()} onClick={() => void handleApply()}>
+            <button type="button" class={sharedStyles.primaryAction} disabled={!canApply()} onClick={() => void handleApply()}>
               {isWorking() ? 'Updating...' : `Update to v${props.status()?.available_update?.version}`}
             </button>
           </Show>

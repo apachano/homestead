@@ -1,5 +1,6 @@
 import { createSignal, Show, type Accessor, type JSX } from 'solid-js';
 
+import { sharedStyles } from '@/styles/sharedStyles';
 import type { AppStack } from '@/types/appTypes';
 import { validateDomain, validatePort } from '@/utils/formValidators';
 import styles from './AppDetailsModal.module.css';
@@ -83,7 +84,7 @@ export function AppOverviewPanel(props: AppOverviewPanelProps): JSX.Element {
           </label>
         </div>
         <Show when={hasUnsavedChanges() || isSaving()}>
-          <button type="button" class={styles.secondaryButton} disabled={props.busy() || isSaving()}
+          <button type="button" class={sharedStyles.secondaryAction} disabled={props.busy() || isSaving()}
             onClick={() => void handleSave()}>
             {isSaving() ? 'Saving...' : 'Save configuration'}
           </button>
@@ -94,11 +95,11 @@ export function AppOverviewPanel(props: AppOverviewPanelProps): JSX.Element {
       <div class={styles.lifecycle}>
         <h3>App actions</h3>
         <div class={styles.actions}>
-          <button type="button" class={styles.secondaryButton}
+          <button type="button" class={sharedStyles.secondaryAction}
             disabled={props.busy() || props.app().status !== 'stopped'} onClick={props.onStart}>Start</button>
-          <button type="button" class={styles.secondaryButton}
+          <button type="button" class={sharedStyles.secondaryAction}
             disabled={props.busy() || props.app().status !== 'running'} onClick={props.onStop}>Stop</button>
-          <button type="button" class={styles.dangerButton}
+          <button type="button" class={sharedStyles.dangerAction}
             disabled={props.busy()} onClick={props.onDelete}>Delete</button>
         </div>
       </div>

@@ -1,6 +1,7 @@
 import { For, Show, type Accessor, type JSX } from 'solid-js';
 
 import appStyles from '@/App.module.css';
+import { sharedStyles } from '@/styles/sharedStyles';
 import type { ContainerOperation, ContainerTelemetry } from '@/types/containerTypes';
 
 import styles from './ContainerInventory.module.css';
@@ -79,7 +80,7 @@ export function ContainerInventory(props: ContainerInventoryProps): JSX.Element 
                   <div class={styles.actions}>
                     <button
                       type="button"
-                      class={appStyles.secondaryButton}
+                      class={sharedStyles.secondaryAction}
                       aria-label={`${isActive() ? 'Stop' : 'Start'} ${container.name}`}
                       title={stopIsProtected() ? 'Homestead infrastructure containers cannot be stopped' : undefined}
                       disabled={isBusy() || !props.dockerReachable() || !canStartOrStop() || stopIsProtected()}
@@ -90,7 +91,7 @@ export function ContainerInventory(props: ContainerInventoryProps): JSX.Element 
                     <Show when={container.origin === 'foreign' && container.can_import}>
                       <button
                         type="button"
-                        class={appStyles.secondaryButton}
+                        class={sharedStyles.secondaryAction}
                         aria-label={`${operation() === 'importing' ? 'Importing' : 'Import'} ${container.name}`}
                         disabled={isBusy() || !props.dockerReachable()}
                         onClick={() => props.onImport(container.id)}
@@ -101,7 +102,7 @@ export function ContainerInventory(props: ContainerInventoryProps): JSX.Element 
                     <Show when={props.onDelete}>
                       <button
                         type="button"
-                        class={appStyles.secondaryButton}
+                        class={sharedStyles.secondaryAction}
                         aria-label={`${operation() === 'deleting' ? 'Deleting' : 'Delete'} ${container.name}`}
                         title={deleteDisabledReason()}
                         disabled={isBusy() || !props.dockerReachable() || !canDelete()}

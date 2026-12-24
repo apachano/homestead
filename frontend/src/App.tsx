@@ -28,6 +28,7 @@ import {
   stopContainer,
   updateDomain,
 } from '@/services/apiClient';
+import { sharedStyles } from '@/styles/sharedStyles';
 import type { AppStack, AppStatus, ImportedApp, MarketplaceApp, SystemState } from '@/types/appTypes';
 import type { ContainerOperation, ContainerTelemetry } from '@/types/containerTypes';
 import type { UpdateStatus } from '@/types/updateTypes';
@@ -412,7 +413,7 @@ function HomesteadApp(): JSX.Element {
     <main class={styles.shell}>
       <header class={styles.header}>
         <div>
-          <p class={styles.eyebrow}>Homestead Manager</p>
+          <p class={sharedStyles.eyebrow}>Homestead Manager</p>
           <h1>{page() === 'marketplace' ? 'Marketplace' : system().is_configured ? system().server_name : 'Initial setup'}</h1>
         </div>
         <nav class={styles.navigation} aria-label="Main navigation">
@@ -434,16 +435,16 @@ function HomesteadApp(): JSX.Element {
           </button>
         </nav>
         <div class={styles.headerActions}>
-          <button type="button" class={styles.secondaryButton} onClick={() => setUpdateModalOpen(true)}>
+          <button type="button" class={sharedStyles.secondaryAction} onClick={() => setUpdateModalOpen(true)}>
             {updateStatus()?.available_update
               ? `Update v${updateStatus()?.available_update?.version}`
               : 'Updates'}
           </button>
-          <button type="button" class={styles.secondaryButton} onClick={() => setMode(mode() === 'dark' ? 'light' : 'dark')}>
+          <button type="button" class={sharedStyles.secondaryAction} onClick={() => setMode(mode() === 'dark' ? 'light' : 'dark')}>
             {mode() === 'dark' ? 'Light' : 'Dark'} theme
           </button>
           <Show when={page() === 'dashboard'}>
-            <button type="button" class={styles.primaryButton} onClick={() => setDeployOpen(true)}>+ Deploy Stack</button>
+            <button type="button" class={sharedStyles.primaryAction} onClick={() => setDeployOpen(true)}>+ Deploy Stack</button>
           </Show>
         </div>
       </header>
@@ -489,7 +490,7 @@ function HomesteadApp(): JSX.Element {
           </div>
           <div class={styles.inlineForm}>
             <input aria-label="Server name" value={serverName()} onInput={(event) => setServerName(event.currentTarget.value)} placeholder="mycloud" />
-            <button type="button" class={styles.primaryButton} onClick={() => void handleRename()}>Save name</button>
+            <button type="button" class={sharedStyles.primaryAction} onClick={() => void handleRename()}>Save name</button>
           </div>
         </section>
       </Show>
@@ -540,7 +541,7 @@ function HomesteadApp(): JSX.Element {
               </p>
               <button
                 type="button"
-                class={styles.secondaryButton}
+                class={sharedStyles.secondaryAction}
                 aria-label={`Delete imported app ${imported.project_name}`}
                 disabled={!system().docker_reachable}
                 onClick={() =>
@@ -628,7 +629,7 @@ function MarketplacePage(props: {
   return (
     <section>
       <div class={styles.marketplaceIntro}>
-        <p class={styles.eyebrow}>Curated for Homestead</p>
+        <p class={sharedStyles.eyebrow}>Curated for Homestead</p>
         <h2>Approved apps</h2>
         <p>Install an app with one click. The available list is managed by this server's local catalog.</p>
       </div>
@@ -654,7 +655,7 @@ function MarketplacePage(props: {
                     </p>
                     <button
                       type="button"
-                      class={styles.primaryButton}
+                      class={sharedStyles.primaryAction}
                       disabled={isInstalling() || isInstalled() || !props.dockerReachable()}
                       onClick={() => props.onInstall(entry.id)}
                     >
@@ -706,17 +707,17 @@ function DeployModal(props: DeployModalProps): JSX.Element {
   };
 
   return (
-    <div class={styles.modalBackdrop} onClick={(event) => event.target === event.currentTarget && props.onClose()}>
+    <div class={sharedStyles.modalBackdrop} onClick={(event) => event.target === event.currentTarget && props.onClose()}>
       <section class={styles.modal} role="dialog" aria-modal="true" aria-labelledby="deploy-title">
         <div class={styles.cardHeader}>
           <h2 id="deploy-title">Deploy Compose Stack</h2>
-          <button type="button" class={styles.secondaryButton} aria-label="Close" onClick={props.onClose}>×</button>
+          <button type="button" class={sharedStyles.modalCloseButton} aria-label="Close" onClick={props.onClose}>×</button>
         </div>
         <label>App name<input value={appName()} onInput={(event) => setAppName(event.currentTarget.value)} placeholder="nginx" /></label>
         <label>Local domain<input value={domain()} onInput={(event) => setDomain(event.currentTarget.value)} placeholder="portal" /></label>
         <label>Loopback port<input type="number" value={port()} onInput={(event) => setPort(Number(event.currentTarget.value))} /></label>
         <label>docker-compose.yml<textarea value={compose()} onInput={(event) => setCompose(event.currentTarget.value)} rows={12} /></label>
-        <button type="button" class={styles.primaryButton} onClick={() => void handleDeploy()}>Deploy</button>
+        <button type="button" class={sharedStyles.primaryAction} onClick={() => void handleDeploy()}>Deploy</button>
       </section>
     </div>
   );

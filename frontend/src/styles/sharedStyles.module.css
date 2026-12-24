@@ -1,3 +1,12 @@
+.primaryAction {
+  background: var(--color-primary);
+  color: var(--color-on-accent);
+  border: 1px solid var(--color-primary);
+  border-radius: var(--space-sm);
+  padding: var(--space-sm) var(--space-md);
+  cursor: pointer;
+}
+
 .secondaryAction {
   background: transparent;
   color: var(--color-text);
@@ -10,12 +19,13 @@
 .dangerAction {
   background: var(--color-danger);
   color: var(--color-on-accent);
-  border: 0;
+  border: 1px solid var(--color-danger);
   border-radius: var(--space-sm);
   padding: var(--space-sm) var(--space-md);
   cursor: pointer;
 }
 
+.primaryAction:disabled,
 .secondaryAction:disabled,
 .dangerAction:disabled {
   opacity: 0.6;
@@ -29,4 +39,85 @@
   border-radius: var(--space-sm);
   padding: var(--space-xs) var(--space-sm);
   cursor: pointer;
+}
+
+.modalBackdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  display: grid;
+  place-items: center;
+  padding: var(--space-md);
+  background: var(--color-overlay);
+}
+
+.modalDialog {
+  width: min(560px, 100%);
+  max-width: 100%;
+  box-sizing: border-box;
+  background: var(--color-panel);
+  color: var(--color-text);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-card);
+  padding: var(--space-lg);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-md);
+}
+
+.modalHeader {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: var(--space-md);
+}
+
+.modalHeader h2 {
+  margin: var(--space-xs) 0 0;
+  overflow-wrap: anywhere;
+}
+
+.modalActions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-sm);
+  flex-wrap: wrap;
+}
+
+.eyebrow {
+  margin: 0;
+  color: var(--color-muted);
+  text-transform: uppercase;
+  font-size: 0.75rem;
+  letter-spacing: 0.08em;
+}
+
+.calloutNotice {
+  background: var(--color-surface);
+  border: 1px solid var(--color-warning);
+  border-radius: var(--space-sm);
+  padding: var(--space-sm) var(--space-md);
+  overflow-wrap: anywhere;
+  min-width: 0;
+  font-size: 0.9rem;
+}
+
+.calloutDanger {
+  background: var(--color-surface);
+  border: 1px solid var(--color-danger);
+  border-radius: var(--space-sm);
+  padding: var(--space-sm) var(--space-md);
+  overflow-wrap: anywhere;
+  min-width: 0;
+  font-size: 0.9rem;
+}
+
+.calloutInfo {
+  background: var(--color-surface);
+  border: 1px solid var(--color-primary);
+  border-radius: var(--space-sm);
+  padding: var(--space-md);
+  overflow-wrap: anywhere;
+  min-width: 0;
+  font-size: 0.9rem;
 }

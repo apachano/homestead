@@ -200,10 +200,18 @@ func (router *Router) handleUpdateStatus(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, http.StatusOK, response)
 }
 
-// handleUpdateCheck triggers an immediate signed manifest check.
-func (router *Router) handleUpdateCheck(w http.ResponseWriter, r *http.Request) {
+// requireUpdatesEnabled writes a 409 error and returns false when self-updates are disabled.
+func (router *Router) requireUpdatesEnabled(w http.ResponseWriter) bool {
 	if !router.cfg.UpdateEnabled {
 		writeServiceError(w, http.StatusConflict, "updates are disabled on this server")
+		return false
+	}
+	return true
+}
+
+// handleUpdateCheck triggers an immediate signed manifest check.
+func (router *Router) handleUpdateCheck(w http.ResponseWriter, r *http.Request) {
+	if !router.requireUpdatesEnabled(w) {
 		return
 	}
 	if router.checker == nil {
@@ -218,8 +226,7 @@ func (router *Router) handleUpdateCheck(w http.ResponseWriter, r *http.Request) 
 
 // handleUpdateChannel persists a new update channel and triggers an immediate check.
 func (router *Router) handleUpdateChannel(w http.ResponseWriter, r *http.Request) {
-	if !router.cfg.UpdateEnabled {
-		writeServiceError(w, http.StatusConflict, "updates are disabled on this server")
+	if !router.requireUpdatesEnabled(w) {
 		return
 	}
 	if router.updates.isRunning() {
@@ -249,8 +256,7 @@ func (router *Router) handleUpdateChannel(w http.ResponseWriter, r *http.Request
 
 // handleUpdateApply initiates a signed manager update via homestead-updater.
 func (router *Router) handleUpdateApply(w http.ResponseWriter, r *http.Request) {
-	if !router.cfg.UpdateEnabled {
-		writeServiceError(w, http.StatusConflict, "updates are disabled on this server")
+	if !router.requireUpdatesEnabled(w) {
 		return
 	}
 	request, err := decodeJSON[applyUpdateRequest](w, r)
@@ -339,10 +345,9 @@ func (router *Router) handleUpdateEvents(w http.ResponseWriter, r *http.Request)
 				return
 			}
 		case <-heartbeat.C:
-			if _, err := w.Write([]byte(": keepalive\n\n")); err != nil {
+			if err := writeSSEKeepalive(w, flusher); err != nil {
 				return
 			}
-			flusher.Flush()
 		}
 	}
 }
@@ -353,7 +358,21 @@ func writeSSEEvent(w http.ResponseWriter, flusher http.Flusher, event updater.Pr
 	if err != nil {
 		return err
 	}
+	return writeSSEData(w, flusher, payload)
+}
+
+// writeSSEData writes and flushes a single SSE data frame.
+func writeSSEData(w http.ResponseWriter, flusher http.Flusher, payload []byte) error {
 	if _, err := w.Write([]byte("data: " + string(payload) + "\n\n")); err != nil {
+		return err
+	}
+	flusher.Flush()
+	return nil
+}
+
+// writeSSEKeepalive writes and flushes an SSE comment heartbeat frame.
+func writeSSEKeepalive(w http.ResponseWriter, flusher http.Flusher) error {
+	if _, err := w.Write([]byte(": keepalive\n\n")); err != nil {
 		return err
 	}
 	flusher.Flush()

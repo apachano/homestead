@@ -17,14 +17,14 @@ export class HomesteadApiError extends Error {
 }
 
 /**
- * Sends a JSON mutation and converts API errors into HomesteadApiError.
- * @param method - HTTP mutation method.
+ * Sends a JSON API request and raises HomesteadApiError on non-2xx responses.
+ * @param method - HTTP method.
  * @param path - API endpoint path.
  * @param body - Optional JSON request payload.
- * @returns A promise that resolves when the server accepts the request.
+ * @returns The fetch Response when the request succeeds.
  * @throws HomesteadApiError when the response is not successful.
  */
-async function mutate(method: string, path: string, body?: unknown): Promise<void> {
+async function sendJSON(method: string, path: string, body?: unknown): Promise<Response> {
   const init: RequestInit = {
     method,
     headers: { 'Content-Type': 'application/json' },
@@ -48,6 +48,32 @@ async function mutate(method: string, path: string, body?: unknown): Promise<voi
       : response.statusText || `HTTP ${response.status}`;
     throw new HomesteadApiError(code, message);
   }
+  return response;
+}
+
+/**
+ * Sends a JSON mutation and discards the accepted response body.
+ * @param method - HTTP mutation method.
+ * @param path - API endpoint path.
+ * @param body - Optional JSON request payload.
+ * @returns A promise that resolves when the server accepts the request.
+ * @throws HomesteadApiError when the response is not successful.
+ */
+async function mutate(method: string, path: string, body?: unknown): Promise<void> {
+  await sendJSON(method, path, body);
+}
+
+/**
+ * Sends a JSON request and parses its JSON response body.
+ * @param method - HTTP method.
+ * @param path - API endpoint path.
+ * @param body - Optional JSON request payload.
+ * @returns Parsed JSON payload typed as T.
+ * @throws HomesteadApiError when the response is not successful.
+ */
+async function requestJSON<T>(method: string, path: string, body?: unknown): Promise<T> {
+  const response = await sendJSON(method, path, body);
+  return await response.json() as T;
 }
 
 /**
@@ -267,15 +293,7 @@ export async function getUpdateStatus(): Promise<UpdateStatus> {
  * @throws If the check request fails.
  */
 export async function checkForUpdates(): Promise<UpdateStatus> {
-  const response = await fetch('/api/updates/check', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-  });
-  if (!response.ok) {
-    const payload = await response.json() as { error?: ApiError };
-    throw new HomesteadApiError(payload.error?.code ?? 'HTTP_ERROR', payload.error?.message ?? response.statusText);
-  }
-  return await response.json() as UpdateStatus;
+  return await requestJSON<UpdateStatus>('POST', '/api/updates/check');
 }
 
 /**
@@ -285,16 +303,7 @@ export async function checkForUpdates(): Promise<UpdateStatus> {
  * @throws HomesteadApiError if the server rejects the change.
  */
 export async function setUpdateChannel(channel: UpdateChannel): Promise<UpdateStatus> {
-  const response = await fetch('/api/updates/channel', {
-    method: 'PATCH',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ channel }),
-  });
-  if (!response.ok) {
-    const payload = await response.json() as { error?: ApiError };
-    throw new HomesteadApiError(payload.error?.code ?? 'HTTP_ERROR', payload.error?.message ?? response.statusText);
-  }
-  return await response.json() as UpdateStatus;
+  return await requestJSON<UpdateStatus>('PATCH', '/api/updates/channel', { channel });
 }
 
 /**
