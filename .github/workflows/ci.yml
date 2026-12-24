@@ -39,6 +39,11 @@ jobs:
             exit 1
           fi
 
+      - name: Prepare embedded static directory
+        run: |
+          mkdir -p backend/internal/api/static
+          : > backend/internal/api/static/placeholder.txt
+
       - name: Lint (go vet)
         working-directory: backend
         run: go vet ./...
