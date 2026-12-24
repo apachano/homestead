@@ -14,6 +14,7 @@ export const sharedStyles = {
   calloutNotice: styles.calloutNotice,
   calloutDanger: styles.calloutDanger,
   calloutInfo: styles.calloutInfo,
+  fieldError: styles.fieldError,
 } as const;
 
 /** Union of all available shared style role names. */

@@ -767,7 +767,7 @@ function DeployModal(props: DeployModalProps): JSX.Element {
             placeholder="nginx"
           />
           <Show when={fieldErrors().appName}>
-            <span id="deploy-app-name-error" class={styles.fieldError} role="alert">{fieldErrors().appName}</span>
+            <span id="deploy-app-name-error" class={sharedStyles.fieldError} role="alert">{fieldErrors().appName}</span>
           </Show>
         </label>
         <label>
@@ -783,7 +783,7 @@ function DeployModal(props: DeployModalProps): JSX.Element {
             placeholder="portal"
           />
           <Show when={fieldErrors().domain}>
-            <span id="deploy-domain-error" class={styles.fieldError} role="alert">{fieldErrors().domain}</span>
+            <span id="deploy-domain-error" class={sharedStyles.fieldError} role="alert">{fieldErrors().domain}</span>
           </Show>
         </label>
         <label>
@@ -799,7 +799,7 @@ function DeployModal(props: DeployModalProps): JSX.Element {
             }}
           />
           <Show when={fieldErrors().port}>
-            <span id="deploy-port-error" class={styles.fieldError} role="alert">{fieldErrors().port}</span>
+            <span id="deploy-port-error" class={sharedStyles.fieldError} role="alert">{fieldErrors().port}</span>
           </Show>
         </label>
         <label>
@@ -815,7 +815,7 @@ function DeployModal(props: DeployModalProps): JSX.Element {
             rows={12}
           />
           <Show when={fieldErrors().compose}>
-            <span id="deploy-compose-error" class={styles.fieldError} role="alert">{fieldErrors().compose}</span>
+            <span id="deploy-compose-error" class={sharedStyles.fieldError} role="alert">{fieldErrors().compose}</span>
           </Show>
         </label>
         <Show when={submitError()}>
