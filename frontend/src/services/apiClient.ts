@@ -1,5 +1,5 @@
 import type { AppComposeFile, AppLogs, AppStack, ImportedApp, MarketplaceApp, SystemState } from '@/types/appTypes';
-import { isContainerTelemetry, type ContainerTelemetry } from '@/types/containerTypes';
+import { isContainerTelemetry, type ContainerDetails, type ContainerTelemetry } from '@/types/containerTypes';
 import type { UpdateChannel, UpdateStatus } from '@/types/updateTypes';
 import { isRecord } from '@/utils/typeGuards';
 
@@ -174,6 +174,42 @@ export async function getContainerLogs(
   const response = await fetch(`/api/containers/${encodeURIComponent(containerID)}/logs${query}`, request);
   if (!response.ok) throw new Error('Could not load container logs');
   return await response.json() as AppLogs;
+}
+
+/**
+ * Fetches non-secret inspection details for one Docker container.
+ * @param containerID - Docker container ID.
+ * @param signal - Optional request cancellation signal.
+ * @returns Container inspection metadata for the Details tab.
+ * @throws If the API request fails.
+ */
+export async function getContainerDetails(
+  containerID: string,
+  signal?: AbortSignal,
+): Promise<ContainerDetails> {
+  const request: RequestInit = {};
+  if (signal) request.signal = signal;
+  const response = await fetch(`/api/containers/${encodeURIComponent(containerID)}/details`, request);
+  if (!response.ok) throw new Error('Could not load container details');
+  return await response.json() as ContainerDetails;
+}
+
+/**
+ * Fetches the read-only external Compose source for an unmanaged container (or empty when unavailable).
+ * @param containerID - Docker container ID.
+ * @param signal - Optional request cancellation signal.
+ * @returns Read-only Compose document and explanation.
+ * @throws If the API request fails.
+ */
+export async function getContainerCompose(
+  containerID: string,
+  signal?: AbortSignal,
+): Promise<AppComposeFile> {
+  const request: RequestInit = {};
+  if (signal) request.signal = signal;
+  const response = await fetch(`/api/containers/${encodeURIComponent(containerID)}/compose`, request);
+  if (!response.ok) throw new Error('Could not load container Compose file');
+  return await response.json() as AppComposeFile;
 }
 
 /**

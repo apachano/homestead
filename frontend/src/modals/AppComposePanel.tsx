@@ -1,13 +1,13 @@
 import { createEffect, createSignal, onCleanup, onMount, Show, type Accessor, type JSX } from 'solid-js';
 
-import { getAppCompose, getImportCompose, updateAppCompose } from '@/services/apiClient';
+import { getAppCompose, getContainerCompose, getImportCompose, updateAppCompose } from '@/services/apiClient';
 import { sharedStyles } from '@/styles/sharedStyles';
 import type { AppComposeFile } from '@/types/appTypes';
 import styles from './AppDetailsModal.module.css';
 
 /** Inputs needed to display and optionally edit an application's Compose file. */
 interface AppComposePanelProps {
-  readonly kind: 'managed' | 'imported';
+  readonly kind: 'managed' | 'imported' | 'container';
   readonly identifier: string;
   readonly busy: Accessor<boolean>;
   readonly onApplied: () => void;
@@ -40,7 +40,9 @@ export function AppComposePanel(props: AppComposePanelProps): JSX.Element {
     try {
       const result = props.kind === 'managed'
         ? await getAppCompose(props.identifier, request.signal)
-        : await getImportCompose(props.identifier, request.signal);
+        : props.kind === 'imported'
+          ? await getImportCompose(props.identifier, request.signal)
+          : await getContainerCompose(props.identifier, request.signal);
       setLoaded(result);
       setDraft(result.compose);
     } catch (loadError) {
@@ -126,7 +128,7 @@ export function AppComposePanel(props: AppComposePanelProps): JSX.Element {
             : 'Read-only view of the stored docker-compose.yml.'}
         </p>
         <div class={styles.actions}>
-          <Show when={loaded()}>
+          <Show when={loaded() && draft().length > 0}>
             <button type="button" class={sharedStyles.secondaryAction} onClick={() => void handleCopy()}>
               Copy
             </button>
@@ -166,6 +168,7 @@ export function AppComposePanel(props: AppComposePanelProps): JSX.Element {
           class={styles.composeEditor}
           aria-label="docker-compose.yml"
           value={draft()}
+          placeholder={!isWritable() && !draft() ? 'No Compose file available.' : undefined}
           readOnly={!isWritable()}
           spellcheck={false}
           onInput={(event) => {
