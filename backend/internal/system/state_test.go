@@ -66,3 +66,32 @@ func TestStateStoreDefaultsLegacySchemaVersion(t *testing.T) {
 		t.Fatalf("unexpected migrated state: %+v", state)
 	}
 }
+
+func TestStateStoreDeleteImportedProjectAndAppSource(t *testing.T) {
+	store, err := NewStateStore(filepath.Join(t.TempDir(), "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.PutApp("nginx", AppRecord{
+		Domain: "nginx", Port: 8082, Status: "running",
+		Source: "marketplace", MarketplaceID: "nginx-demo", MarketplaceVersion: "1.0.0",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.PutImportedProject("pantry", ImportedProject{AppName: "pantry-1234"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.DeleteImportedProject("pantry"); err != nil {
+		t.Fatal(err)
+	}
+	snap := store.Snapshot()
+	if _, exists := snap.ImportedProjects["pantry"]; exists {
+		t.Fatal("expected imported project to be removed")
+	}
+	if got := snap.Apps["nginx"]; got.Source != "marketplace" || got.MarketplaceVersion != "1.0.0" {
+		t.Fatalf("unexpected app metadata: %+v", got)
+	}
+	if err := store.DeleteImportedProject("missing"); err != ErrNotFound {
+		t.Fatalf("expected ErrNotFound, got %v", err)
+	}
+}

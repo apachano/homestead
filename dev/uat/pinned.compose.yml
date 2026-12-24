@@ -1,0 +1,6 @@
+services:
+  app:
+    # Pinned to an immutable digest supplied by uat.sh so Update stays disabled.
+    image: ${HOMESTEAD_UAT_PINNED_IMAGE}
+    command: ["sleep", "2147483647"]
+    restart: unless-stopped

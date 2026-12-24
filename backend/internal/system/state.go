@@ -19,10 +19,13 @@ var (
 
 // AppRecord describes persisted application metadata.
 type AppRecord struct {
-	Domain    string `json:"domain"`
-	Port      int    `json:"port"`
-	Status    string `json:"status"`
-	LastError string `json:"last_error"`
+	Domain             string `json:"domain"`
+	Port               int    `json:"port"`
+	Status             string `json:"status"`
+	LastError          string `json:"last_error"`
+	Source             string `json:"source,omitempty"`
+	MarketplaceID      string `json:"marketplace_id,omitempty"`
+	MarketplaceVersion string `json:"marketplace_version,omitempty"`
 }
 
 // ImportedProject records a Compose project adopted from an existing container.
@@ -161,6 +164,17 @@ func (store *StateStore) PutImportedProject(projectName string, project Imported
 		return err
 	}
 	return nil
+}
+
+// DeleteImportedProject removes an imported Compose project record.
+func (store *StateStore) DeleteImportedProject(projectName string) error {
+	store.mutex.Lock()
+	defer store.mutex.Unlock()
+	if _, exists := store.state.ImportedProjects[projectName]; !exists {
+		return ErrNotFound
+	}
+	delete(store.state.ImportedProjects, projectName)
+	return store.saveLocked(store.state)
 }
 
 // Save atomically replaces the state file.

@@ -21,6 +21,7 @@ type App struct {
 	Name        string `json:"name"`
 	Description string `json:"description"`
 	Category    string `json:"category"`
+	Version     string `json:"version,omitempty"`
 	AppName     string `json:"app_name"`
 	Domain      string `json:"domain"`
 	Port        int    `json:"port"`
@@ -43,6 +44,7 @@ type catalogEntry struct {
 	Name        string `json:"name"`
 	Description string `json:"description"`
 	Category    string `json:"category"`
+	Version     string `json:"version"`
 	AppName     string `json:"app_name"`
 	Domain      string `json:"domain"`
 	Port        int    `json:"port"`
@@ -74,8 +76,8 @@ func Load(path, dataDir string) (Catalog, error) {
 	for _, entry := range fileContents.Apps {
 		catalog.Apps = append(catalog.Apps, App{
 			ID: entry.ID, Name: entry.Name, Description: entry.Description,
-			Category: entry.Category, AppName: entry.AppName, Domain: entry.Domain,
-			Port: entry.Port, Compose: entry.Compose,
+			Category: entry.Category, Version: entry.Version, AppName: entry.AppName,
+			Domain: entry.Domain, Port: entry.Port, Compose: entry.Compose,
 		})
 	}
 	if err := catalog.Validate(dataDir); err != nil {

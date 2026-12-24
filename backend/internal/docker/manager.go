@@ -35,8 +35,10 @@ var (
 	ErrInvalidCompose = errors.New("invalid Compose project")
 	// ErrContainerNotFound indicates that a Docker container does not exist.
 	ErrContainerNotFound = errors.New("Docker container not found")
-	// ErrProtectedContainer indicates that a Homestead infrastructure container cannot be stopped.
+	// ErrProtectedContainer indicates that a Homestead infrastructure container cannot be stopped or deleted.
 	ErrProtectedContainer = errors.New("Homestead infrastructure container is protected")
+	// ErrPartOfStack indicates that a container belongs to a multi-container managed stack and cannot be deleted alone.
+	ErrPartOfStack = errors.New("container belongs to a multi-container stack and must be deleted as a stack")
 	// ErrDockerUnavailable indicates that the Docker API rejected or failed a request.
 	ErrDockerUnavailable = errors.New("Docker container API unavailable")
 )
@@ -55,17 +57,32 @@ var (
 
 // Container is the dashboard representation of one Docker container.
 type Container struct {
-	ID          string  `json:"id"`
-	Name        string  `json:"name"`
-	AppName     string  `json:"app_name"`
-	ProjectName string  `json:"project_name"`
-	Origin      string  `json:"origin"`
-	Status      string  `json:"status"`
-	CanImport   bool    `json:"can_import"`
-	CPUPercent  float64 `json:"cpu_percent"`
-	MemoryBytes uint64  `json:"memory_bytes"`
-	NetworkRx   uint64  `json:"network_rx_bytes"`
-	NetworkTx   uint64  `json:"network_tx_bytes"`
+	ID                   string  `json:"id"`
+	Name                 string  `json:"name"`
+	Image                string  `json:"image"`
+	AppName              string  `json:"app_name"`
+	ProjectName          string  `json:"project_name"`
+	Origin               string  `json:"origin"`
+	Status               string  `json:"status"`
+	CanImport            bool    `json:"can_import"`
+	CanDelete            bool    `json:"can_delete"`
+	DeleteDisabledReason string  `json:"delete_disabled_reason"`
+	CPUPercent           float64 `json:"cpu_percent"`
+	MemoryBytes          uint64  `json:"memory_bytes"`
+	NetworkRx            uint64  `json:"network_rx_bytes"`
+	NetworkTx            uint64  `json:"network_tx_bytes"`
+}
+
+// DeleteResult reports whether container deletion completed or must delegate to compose.Manager.
+type DeleteResult struct {
+	DelegatedAppName string
+}
+
+// ImportedApp summarizes one imported Compose project and its discovered container count.
+type ImportedApp struct {
+	ProjectName    string `json:"project_name"`
+	AppName        string `json:"app_name"`
+	ContainerCount int    `json:"container_count"`
 }
 
 // Manager lists Docker containers and records imported Compose projects.
@@ -166,6 +183,7 @@ type composeSourceCacheEntry struct {
 type dockerContainer struct {
 	ID     string `json:"ID"`
 	Names  string `json:"Names"`
+	Image  string `json:"Image"`
 	State  string `json:"State"`
 	Labels string `json:"Labels"`
 }
@@ -188,7 +206,15 @@ func (manager *Manager) List(ctx context.Context) ([]Container, error) {
 	}
 
 	state := manager.state.Snapshot()
-	result := make([]Container, 0)
+	type rawEntry struct {
+		raw         dockerContainer
+		labels      map[string]string
+		projectName string
+		appName     string
+		managed     bool
+	}
+	entries := make([]rawEntry, 0)
+	projectCounts := make(map[string]int)
 	decoder := json.NewDecoder(bytes.NewReader(output))
 	for {
 		var raw dockerContainer
@@ -203,13 +229,40 @@ func (manager *Manager) List(ctx context.Context) ([]Container, error) {
 		labels := parseLabels(raw.Labels)
 		projectName := labels["com.docker.compose.project"]
 		appName, managed := manager.managedAppName(projectName, state)
+		if projectName != "" {
+			projectCounts[projectName]++
+		}
+		entries = append(entries, rawEntry{
+			raw: raw, labels: labels, projectName: projectName, appName: appName, managed: managed,
+		})
+	}
+	result := make([]Container, 0, len(entries))
+	for _, entry := range entries {
+		canDelete, deleteReason := deleteEligibility(
+			entry.projectName, entry.appName, entry.managed, entry.raw.State, projectCounts[entry.projectName],
+		)
 		result = append(result, Container{
-			ID: raw.ID, Name: raw.Names, AppName: appName,
-			ProjectName: projectName, Origin: origin(managed), Status: raw.State,
-			CanImport: !managed && manager.hasComposeSource(labels),
+			ID: entry.raw.ID, Name: entry.raw.Names, Image: entry.raw.Image, AppName: entry.appName,
+			ProjectName: entry.projectName, Origin: origin(entry.managed), Status: entry.raw.State,
+			CanImport: !entry.managed && manager.hasComposeSource(entry.labels),
+			CanDelete: canDelete, DeleteDisabledReason: deleteReason,
 		})
 	}
 	return result, nil
+}
+
+// deleteEligibility determines whether a single container may be deleted directly.
+func deleteEligibility(projectName string, appName string, managed bool, status string, stackCount int) (bool, string) {
+	if projectName == "homestead" {
+		return false, "Homestead infrastructure containers cannot be deleted"
+	}
+	if status == "removing" {
+		return false, "Container is already being removed"
+	}
+	if managed && appName != "" && stackCount > 1 {
+		return false, fmt.Sprintf("Part of the %s stack (%d containers). Delete the whole app from the Apps section.", appName, stackCount)
+	}
+	return true, ""
 }
 
 // Start starts a container by its Docker ID, independent of its origin.
@@ -246,6 +299,278 @@ func (manager *Manager) Stop(ctx context.Context, id string) error {
 		return dockerCommandError("stop Docker container", err)
 	}
 	return nil
+}
+
+// Delete removes an unmanaged or single-container imported container without deleting volumes.
+// For a single-container Homestead-deployed app, it returns DelegatedAppName so the API routes
+// deletion through compose.Manager to keep routes, workspace, and state synchronized.
+func (manager *Manager) Delete(ctx context.Context, id string) (DeleteResult, error) {
+	if !containerIDPattern.MatchString(id) {
+		return DeleteResult{}, ErrInvalidContainerID
+	}
+	info, err := manager.inspectContainer(ctx, id)
+	if err != nil {
+		return DeleteResult{}, err
+	}
+	projectName := info.Labels["com.docker.compose.project"]
+	if projectName == "homestead" {
+		return DeleteResult{}, ErrProtectedContainer
+	}
+	state := manager.state.Snapshot()
+	if strings.HasPrefix(projectName, "homestead-") {
+		appName := strings.TrimPrefix(projectName, "homestead-")
+		if _, exists := state.Apps[appName]; exists && manager.isManagedAppContainer(appName, info.Labels) {
+			count, err := manager.projectContainerCount(ctx, projectName)
+			if err != nil {
+				return DeleteResult{}, err
+			}
+			if count > 1 {
+				return DeleteResult{}, ErrPartOfStack
+			}
+			return DeleteResult{DelegatedAppName: appName}, nil
+		}
+	}
+	if imported, exists := state.ImportedProjects[projectName]; exists {
+		count, err := manager.projectContainerCount(ctx, projectName)
+		if err != nil {
+			return DeleteResult{}, err
+		}
+		if count > 1 {
+			return DeleteResult{}, ErrPartOfStack
+		}
+		if err := manager.stopAndRemoveContainer(ctx, id, info.Active); err != nil {
+			return DeleteResult{}, err
+		}
+		if err := manager.cleanupImportedProject(projectName, imported.AppName); err != nil {
+			return DeleteResult{}, err
+		}
+		return DeleteResult{}, nil
+	}
+	if err := manager.stopAndRemoveContainer(ctx, id, info.Active); err != nil {
+		return DeleteResult{}, err
+	}
+	return DeleteResult{}, nil
+}
+
+// ListImportedApps returns all imported Compose projects with their current container counts.
+func (manager *Manager) ListImportedApps(ctx context.Context) ([]ImportedApp, error) {
+	state := manager.state.Snapshot()
+	counts := make(map[string]int)
+	if len(state.ImportedProjects) > 0 {
+		containers, err := manager.List(ctx)
+		if err != nil {
+			return nil, err
+		}
+		for _, container := range containers {
+			if container.ProjectName != "" {
+				counts[container.ProjectName]++
+			}
+		}
+	}
+	apps := make([]ImportedApp, 0, len(state.ImportedProjects))
+	for projectName, imported := range state.ImportedProjects {
+		apps = append(apps, ImportedApp{
+			ProjectName:    projectName,
+			AppName:        imported.AppName,
+			ContainerCount: counts[projectName],
+		})
+	}
+	return apps, nil
+}
+
+// DeleteImportedProject removes every container belonging to an imported Compose project and
+// clears Homestead's import record while preserving external Compose files and Docker volumes.
+func (manager *Manager) DeleteImportedProject(ctx context.Context, projectName string) error {
+	if !projectNamePattern.MatchString(projectName) {
+		return ErrContainerNotFound
+	}
+	state := manager.state.Snapshot()
+	imported, exists := state.ImportedProjects[projectName]
+	if !exists {
+		return ErrContainerNotFound
+	}
+	ids, err := manager.projectContainerIDs(ctx, projectName)
+	if err != nil {
+		return err
+	}
+	for _, id := range ids {
+		info, err := manager.inspectContainer(ctx, id)
+		if errors.Is(err, ErrContainerNotFound) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if err := manager.stopAndRemoveContainer(ctx, id, info.Active); err != nil {
+			return err
+		}
+	}
+	if err := manager.cleanupImportedProject(projectName, imported.AppName); err != nil {
+		return err
+	}
+	return nil
+}
+
+// cleanupImportedProject removes the stored Compose copy before clearing the persisted import record.
+func (manager *Manager) cleanupImportedProject(projectName, appName string) error {
+	importDir := filepath.Join(manager.cfg.DataDir, "imports", appName)
+	if err := os.RemoveAll(importDir); err != nil {
+		return fmt.Errorf("remove imported project directory %s: %w", importDir, err)
+	}
+	if err := manager.state.DeleteImportedProject(projectName); err != nil && !errors.Is(err, system.ErrNotFound) {
+		return fmt.Errorf("delete imported project state %s: %w", projectName, err)
+	}
+	return nil
+}
+
+// isManagedAppContainer verifies that a container's Compose metadata matches the persisted Homestead app workspace.
+func (manager *Manager) isManagedAppContainer(appName string, labels map[string]string) bool {
+	if appName == "" || appName == "." || appName == ".." || filepath.Base(appName) != appName {
+		return false
+	}
+	if labels["com.docker.compose.project"] != "homestead-"+appName {
+		return false
+	}
+	if strings.EqualFold(labels["com.docker.compose.oneoff"], "true") {
+		return false
+	}
+	workingDir := labels["com.docker.compose.project.working_dir"]
+	configFiles := labels["com.docker.compose.project.config_files"]
+	service := labels["com.docker.compose.service"]
+	if workingDir == "" || configFiles == "" || strings.Contains(configFiles, ",") || service == "" {
+		return false
+	}
+	expectedDir := filepath.Join(manager.cfg.DataDir, "apps", appName)
+	expectedFile := filepath.Join(expectedDir, "docker-compose.yml")
+	if !sameCanonicalPath(workingDir, expectedDir) || !sameCanonicalPath(configFiles, expectedFile) {
+		return false
+	}
+	return composeHasService(expectedFile, service)
+}
+
+// sameCanonicalPath reports whether two filesystem paths resolve to the same canonical location.
+func sameCanonicalPath(left, right string) bool {
+	canonicalLeft, err := canonicalPath(left)
+	if err != nil {
+		return false
+	}
+	canonicalRight, err := canonicalPath(right)
+	if err != nil {
+		return false
+	}
+	return canonicalLeft == canonicalRight
+}
+
+// canonicalPath resolves symlinks when available and returns a cleaned absolute path.
+func canonicalPath(path string) (string, error) {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return "", err
+	}
+	resolved, err := filepath.EvalSymlinks(abs)
+	if err != nil {
+		return filepath.Clean(abs), nil
+	}
+	return resolved, nil
+}
+
+// composeHasService reports whether composeFile parses cleanly within maxComposeBytes and defines service.
+func composeHasService(composeFile, service string) bool {
+	source, err := os.Open(composeFile)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = source.Close() }()
+	document, err := io.ReadAll(io.LimitReader(source, maxComposeBytes+1))
+	if err != nil || len(document) > maxComposeBytes {
+		return false
+	}
+	var parsed struct {
+		Services map[string]yaml.Node `yaml:"services"`
+	}
+	if err := yaml.Unmarshal(document, &parsed); err != nil {
+		return false
+	}
+	_, exists := parsed.Services[service]
+	return exists
+}
+
+type inspectedContainer struct {
+	Labels map[string]string
+	Active bool
+}
+
+// inspectContainer retrieves labels and active running/paused state for a container.
+func (manager *Manager) inspectContainer(ctx context.Context, id string) (inspectedContainer, error) {
+	output, err := manager.run(ctx, commandRequest{
+		timeout: 10 * time.Second,
+		arguments: []string{
+			"inspect", "--format={{json .Config.Labels}}\n{{.State.Running}}\n{{.State.Paused}}", id,
+		},
+	})
+	if err != nil {
+		return inspectedContainer{}, dockerCommandError("inspect Docker container", err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(output)), "\n")
+	if len(lines) < 3 {
+		return inspectedContainer{}, fmt.Errorf("%w: unexpected inspect output", ErrDockerUnavailable)
+	}
+	var labels map[string]string
+	if err := json.Unmarshal([]byte(lines[0]), &labels); err != nil {
+		return inspectedContainer{}, fmt.Errorf("%w: decode Docker container labels: %v", ErrDockerUnavailable, err)
+	}
+	if labels == nil {
+		labels = make(map[string]string)
+	}
+	active := strings.TrimSpace(lines[1]) == "true" || strings.TrimSpace(lines[2]) == "true"
+	return inspectedContainer{Labels: labels, Active: active}, nil
+}
+
+// stopAndRemoveContainer stops an active container gracefully and removes only the container.
+func (manager *Manager) stopAndRemoveContainer(ctx context.Context, id string, active bool) error {
+	if active {
+		if _, err := manager.run(ctx, commandRequest{
+			timeout: 30 * time.Second, arguments: []string{"stop", "--time", "10", id},
+		}); err != nil {
+			return dockerCommandError("stop Docker container", err)
+		}
+	}
+	if _, err := manager.run(ctx, commandRequest{
+		timeout: 30 * time.Second, arguments: []string{"rm", id},
+	}); err != nil {
+		return dockerCommandError("remove Docker container", err)
+	}
+	return nil
+}
+
+// projectContainerIDs lists container IDs belonging to a Docker Compose project label.
+func (manager *Manager) projectContainerIDs(ctx context.Context, projectName string) ([]string, error) {
+	output, err := manager.run(ctx, commandRequest{
+		timeout: 10 * time.Second,
+		arguments: []string{
+			"ps", "--all", "--filter", "label=com.docker.compose.project=" + projectName, "--format", "{{.ID}}",
+		},
+	})
+	if err != nil {
+		return nil, fmt.Errorf("%w: list project containers: %w", ErrDockerUnavailable, err)
+	}
+	ids := make([]string, 0)
+	for _, line := range strings.Split(strings.TrimSpace(string(output)), "\n") {
+		id := strings.TrimSpace(line)
+		if id != "" {
+			ids = append(ids, id)
+		}
+	}
+	return ids, nil
+}
+
+// projectContainerCount returns the number of containers in a Compose project.
+func (manager *Manager) projectContainerCount(ctx context.Context, projectName string) (int, error) {
+	ids, err := manager.projectContainerIDs(ctx, projectName)
+	if err != nil {
+		return 0, err
+	}
+	return len(ids), nil
 }
 
 // Import stores a normalized, existing Compose project in Homestead without recreating it.

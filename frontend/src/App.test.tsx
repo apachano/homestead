@@ -165,13 +165,14 @@ describe('application lifecycle controls', () => {
 
   it('requests app deletion from its details popup', async () => {
     api.deleteApp.mockResolvedValue(undefined);
-    vi.stubGlobal('confirm', vi.fn(() => true));
 
     render(() => <App />);
     await screen.findByText('running');
     await fireEvent.click(screen.getByRole('button', { name: 'View media details' }));
     await screen.findByRole('dialog');
     await fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
+    await screen.findByText('Delete app media?');
+    await fireEvent.click(screen.getByRole('button', { name: 'Delete app' }));
 
     await waitFor(() => expect(api.deleteApp).toHaveBeenCalledWith('media'));
   });

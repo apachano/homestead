@@ -19,6 +19,16 @@ export interface AppStack {
   readonly status: AppStatus;
   readonly last_error: string;
   readonly operation_in_progress: boolean;
+  readonly source?: 'marketplace' | 'custom';
+  readonly marketplace_id?: string;
+  readonly marketplace_version?: string;
+}
+
+/** Imported external Compose project surfaced alongside Homestead apps. */
+export interface ImportedApp {
+  readonly project_name: string;
+  readonly app_name: string;
+  readonly container_count: number;
 }
 
 /** Bounded application log output returned by the logs endpoint. */
