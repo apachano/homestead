@@ -1,0 +1,8 @@
+services:
+  app:
+    # uat.sh tags an older busybox release as busybox:latest before running
+    # `docker compose up --pull never`, so registry digest checks detect a real
+    # upstream update for busybox:latest without requiring a custom registry.
+    image: busybox:latest
+    command: ["sleep", "2147483647"]
+    restart: unless-stopped
