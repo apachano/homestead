@@ -9,7 +9,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -18,9 +17,6 @@ import (
 	"homestead/internal/config"
 	"homestead/internal/system"
 )
-
-// appNamePattern restricts app identifiers to safe lowercase DNS-label syntax.
-var appNamePattern = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$`)
 
 var (
 	// ErrConflict indicates that an operation is already running for an app.
@@ -45,10 +41,10 @@ type DeployRequest struct {
 // Validate validates deployment request fields.
 // Validate checks that deployment request fields are safe to persist and execute.
 func (request DeployRequest) Validate() error {
-	if !appNamePattern.MatchString(request.AppName) {
+	if !system.IsValidDNSLabel(request.AppName) {
 		return fmt.Errorf("invalid app_name")
 	}
-	if !domainPattern.MatchString(request.Domain) {
+	if !system.IsValidDNSLabel(request.Domain) {
 		return fmt.Errorf("invalid domain")
 	}
 	if request.Port < 1 || request.Port > 65535 {
@@ -59,9 +55,6 @@ func (request DeployRequest) Validate() error {
 	}
 	return nil
 }
-
-// domainPattern restricts host labels to lowercase DNS-label syntax.
-var domainPattern = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$`)
 
 // Manager executes Docker Compose operations with per-app locks.
 type Manager struct {
@@ -180,7 +173,7 @@ func (manager *Manager) Delete(name string) error {
 
 // UpdateDomain updates persisted domain and port metadata.
 func (manager *Manager) UpdateDomain(name, domain string, port int) error {
-	if !domainPattern.MatchString(domain) {
+	if !system.IsValidDNSLabel(domain) {
 		return fmt.Errorf("invalid domain")
 	}
 	if port < 1 || port > 65535 {
@@ -197,7 +190,7 @@ func (manager *Manager) UpdateDomain(name, domain string, port int) error {
 
 // Logs returns a bounded tail of an application's Compose logs.
 func (manager *Manager) Logs(ctx context.Context, name string) (string, bool, error) {
-	if !appNamePattern.MatchString(name) {
+	if !system.IsValidDNSLabel(name) {
 		return "", false, ErrNotFound
 	}
 	if _, exists := manager.app(name); !exists {
@@ -214,11 +207,7 @@ func (manager *Manager) Logs(ctx context.Context, name string) (string, bool, er
 	defer cancel()
 	command := exec.CommandContext(commandCtx, "docker", commandArgs...)
 	command.Dir = appDir
-	command.Env = []string{
-		"PATH=" + os.Getenv("PATH"),
-		"HOME=" + os.Getenv("HOME"),
-		"DOCKER_HOST=" + manager.cfg.DockerHost,
-	}
+	command.Env = config.DockerEnv(manager.cfg.DockerHost)
 	output := limitedBuffer{limit: maxAppLogBytes}
 	errorOutput := limitedBuffer{limit: 64 << 10}
 	command.Stdout = &output
@@ -332,11 +321,7 @@ func (manager *Manager) run(ctx context.Context, appDir string, args ...string) 
 	commandArgs := append([]string{"compose", "-p", "homestead-" + filepath.Base(appDir), "-f", filepath.Join(appDir, "docker-compose.yml")}, args...)
 	command := exec.CommandContext(ctx, "docker", commandArgs...)
 	command.Dir = appDir
-	command.Env = []string{
-		"PATH=" + os.Getenv("PATH"),
-		"HOME=" + os.Getenv("HOME"),
-		"DOCKER_HOST=" + manager.cfg.DockerHost,
-	}
+	command.Env = config.DockerEnv(manager.cfg.DockerHost)
 	output, err := command.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("docker compose failed: %w: %s", err, string(output))

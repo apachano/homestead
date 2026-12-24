@@ -55,4 +55,18 @@ describe('DeleteContainerModal', () => {
     expect(screen.getByText('Delete app nginx-demo?')).toBeTruthy();
     expect(screen.getByText(/All app data and volumes will be permanently deleted/)).toBeTruthy();
   });
+
+  it('renders delete errors inline inside the modal', () => {
+    render(() => (
+      <DeleteContainerModal
+        target={{ kind: 'foreign-container', name: 'pantry-db', id: 'a1b2c3d4e5f6' }}
+        error="container belongs to a multi-container stack"
+        onConfirm={vi.fn()}
+        onClose={vi.fn()}
+      />
+    ));
+
+    const errorAlert = screen.getByText('container belongs to a multi-container stack');
+    expect(errorAlert.getAttribute('role')).toBe('alert');
+  });
 });

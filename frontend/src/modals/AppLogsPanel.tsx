@@ -1,6 +1,7 @@
 import { createSignal, onCleanup, onMount, Show, type JSX } from 'solid-js';
 
 import { getAppLogs } from '@/services/apiClient';
+import { sharedStyles } from '@/styles/sharedStyles';
 import styles from './AppDetailsModal.module.css';
 
 /** Identity needed to request an app's recent logs. */
@@ -45,7 +46,7 @@ export function AppLogsPanel(props: AppLogsPanelProps): JSX.Element {
     <section class={styles.logsPanel} aria-label="Application logs">
       <div class={styles.logToolbar}>
         <p>Up to 200 lines per service, capped at 1 MiB.</p>
-        <button type="button" class={styles.secondaryButton} disabled={isLoading()} onClick={() => void loadLogs()}>
+        <button type="button" class={sharedStyles.secondaryAction} disabled={isLoading()} onClick={() => void loadLogs()}>
           {isLoading() ? 'Refreshing...' : 'Refresh logs'}
         </button>
       </div>

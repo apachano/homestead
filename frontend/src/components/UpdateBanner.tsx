@@ -1,5 +1,6 @@
 import { Show, type Accessor, type JSX } from 'solid-js';
 
+import { sharedStyles } from '@/styles/sharedStyles';
 import type { UpdateStatus } from '@/types/updateTypes';
 import styles from './UpdateBanner.module.css';
 
@@ -45,7 +46,7 @@ export function UpdateBanner(props: UpdateBannerProps): JSX.Element {
               </p>
             </div>
             <div class={styles.actions}>
-              <button type="button" class={styles.secondaryAction} onClick={props.onOpenModal}>
+              <button type="button" class={sharedStyles.secondaryAction} onClick={props.onOpenModal}>
                 View details
               </button>
             </div>
@@ -60,10 +61,10 @@ export function UpdateBanner(props: UpdateBannerProps): JSX.Element {
               <p>No reboot required. Running containers will not restart.</p>
             </div>
             <div class={styles.actions}>
-              <button type="button" class={styles.secondaryAction} onClick={handleDismiss}>
+              <button type="button" class={sharedStyles.secondaryAction} onClick={handleDismiss}>
                 Remind me later
               </button>
-              <button type="button" class={styles.primaryAction} onClick={props.onOpenModal}>
+              <button type="button" class={sharedStyles.primaryAction} onClick={props.onOpenModal}>
                 View update
               </button>
             </div>

@@ -8,6 +8,8 @@ import (
 	"strings"
 
 	"gopkg.in/yaml.v3"
+
+	"homestead/internal/system"
 )
 
 // allowedServiceKeys lists Compose service keys considered by the Phase 1 policy.
@@ -24,7 +26,7 @@ var allowedServiceKeys = map[string]bool{
 
 // ValidatePolicy rejects unsafe Compose configuration before files are written.
 func ValidatePolicy(appName, composeYAML, dataDir string, hostPort int) error {
-	if !appNamePattern.MatchString(appName) {
+	if !system.IsValidDNSLabel(appName) {
 		return fmt.Errorf("invalid app_name")
 	}
 	var document map[string]interface{}

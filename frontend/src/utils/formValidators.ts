@@ -1,12 +1,22 @@
+const DNS_LABEL_PATTERN = /^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$/;
+const DNS_LABEL_ERROR = 'Use a lowercase DNS label with 1-32 characters';
+
+/**
+ * Validates a lowercase DNS label shared by app names, local domains, and server names.
+ * @param value - Candidate DNS label.
+ * @returns `null` when valid, otherwise a user-facing validation message.
+ */
+function validateDnsLabel(value: string): string | null {
+  return DNS_LABEL_PATTERN.test(value) ? null : DNS_LABEL_ERROR;
+}
+
 /**
  * Validates an application identifier used in Compose project names and URLs.
  * @param value - Candidate application name.
  * @returns `null` when valid, otherwise a user-facing validation message.
  */
 export function validateAppName(value: string): string | null {
-  return /^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$/.test(value)
-    ? null
-    : 'Use a lowercase DNS label with 1-32 characters';
+  return validateDnsLabel(value);
 }
 
 /**
@@ -15,9 +25,7 @@ export function validateAppName(value: string): string | null {
  * @returns `null` when valid, otherwise a user-facing validation message.
  */
 export function validateDomain(value: string): string | null {
-  return /^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$/.test(value)
-    ? null
-    : 'Use a lowercase DNS label with 1-32 characters';
+  return validateDnsLabel(value);
 }
 
 /**
@@ -26,7 +34,7 @@ export function validateDomain(value: string): string | null {
  * @returns `null` when valid, otherwise a user-facing validation message.
  */
 export function validateServerName(value: string): string | null {
-  return validateDomain(value);
+  return validateDnsLabel(value);
 }
 
 /**

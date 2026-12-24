@@ -1,34 +1,33 @@
 .shell { min-height: 100vh; max-width: 1180px; margin: 0 auto; padding: var(--space-xl); }
-.header { display: flex; justify-content: space-between; align-items: center; gap: var(--space-lg); margin-bottom: var(--space-lg); }
-.header h1, .card h2, .setupBanner h2 { margin: 0; }
-.eyebrow { color: var(--color-muted); margin: 0 0 var(--space-xs); text-transform: uppercase; letter-spacing: 0.08em; }
-.headerActions, .inlineForm { display: flex; gap: var(--space-sm); flex-wrap: wrap; }
-.primaryButton, .secondaryButton { border: 1px solid var(--color-border); border-radius: 8px; padding: 10px 14px; color: var(--color-text); cursor: pointer; }
-.primaryButton { background: var(--color-primary); border-color: var(--color-primary); color: #ffffff; }
-.secondaryButton { background: var(--color-panel); }
-button:disabled { background: var(--color-panel-hover); border-color: var(--color-border); color: var(--color-muted); cursor: not-allowed; }
+.header { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: var(--space-lg); margin-bottom: var(--space-lg); }
+.headerTitle { justify-self: start; min-width: 0; }
+.header h1, .card h2, .setupBanner h2 { margin: 0; overflow-wrap: anywhere; }
+.headerActions { justify-self: end; display: flex; gap: var(--space-sm); flex-wrap: wrap; }
+.inlineForm { display: flex; gap: var(--space-sm); flex-wrap: wrap; }
 .setupBanner, .errorBanner, .bannerDanger, .empty { border: 1px solid var(--color-border); background: var(--color-panel); border-radius: var(--radius-card); padding: var(--space-md); margin-bottom: var(--space-md); }
 .setupBanner { display: flex; justify-content: space-between; align-items: center; gap: var(--space-md); }
 .setupBanner p { color: var(--color-muted); margin: var(--space-xs) 0 0; }
 .inlineForm input, .modal input, .modal textarea { border: 1px solid var(--color-border); border-radius: 8px; background: var(--color-panel); color: var(--color-text); padding: 10px; }
-.errorBanner { border-color: var(--color-danger); color: #fecaca; }
+.errorBanner { border-color: var(--color-danger); color: var(--color-danger); }
 .bannerDanger { border-color: var(--color-warning); }
 .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr)); gap: var(--space-md); }
 .card { background: var(--color-panel); border: 1px solid var(--color-border); border-radius: var(--radius-card); padding: var(--space-md); }
 .clickableCard { cursor: pointer; }
+.deployCard { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--space-xs); min-height: 168px; width: 100%; background: var(--color-panel); color: var(--color-text); border: 1px dashed var(--color-border); border-radius: var(--radius-card); padding: var(--space-md); font-size: 1rem; font-weight: 600; cursor: pointer; }
+.deployCard:hover, .deployCard:focus-visible { background: var(--color-panel-hover); border-color: var(--color-primary); color: var(--color-primary); }
+.deployCardHint { color: var(--color-muted); font-size: 0.85rem; font-weight: 400; }
 .cardHeader { display: flex; justify-content: space-between; align-items: center; gap: var(--space-md); margin-bottom: var(--space-md); }
 .appTitleButton { border: 0; padding: 0; background: transparent; color: var(--color-text); font-size: 1.25rem; font-weight: 700; text-align: left; cursor: pointer; }
 .appTitleButton:hover { color: var(--color-primary); }
 .status, .statusRunning { border-radius: 999px; background: var(--color-warning); padding: 4px 8px; text-transform: uppercase; font-size: 12px; }
 .statusRunning { background: var(--color-running); }
-.appError { color: #fca5a5; }
-.modalBackdrop { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.65); display: grid; place-items: center; padding: var(--space-md); z-index: 10; }
+.appError { color: var(--color-danger); }
 .modal { width: min(680px, 100%); max-height: 90vh; overflow: auto; background: var(--color-panel); border: 1px solid var(--color-border); border-radius: var(--radius-card); padding: var(--space-lg); display: grid; gap: var(--space-md); }
 .modal label { display: grid; gap: var(--space-xs); }
 .modal textarea { resize: vertical; font-family: monospace; }
-.navigation { display: flex; gap: var(--space-xs); padding: 4px; background: var(--color-panel); border: 1px solid var(--color-border); border-radius: 10px; }
+.navigation { justify-self: center; display: flex; gap: var(--space-xs); padding: 4px; background: var(--color-panel); border: 1px solid var(--color-border); border-radius: 10px; }
 .navButton, .navButtonActive { border: 0; border-radius: 7px; padding: 9px 13px; color: var(--color-muted); background: transparent; cursor: pointer; }
-.navButtonActive { color: #ffffff; background: var(--color-primary); }
+.navButtonActive { color: var(--color-on-accent); background: var(--color-primary); }
 .marketplaceIntro { margin: 0 0 var(--space-lg); }
 .marketplaceIntro h2 { margin: 0; }
 .marketplaceIntro > p:last-child { color: var(--color-muted); margin: var(--space-xs) 0 0; }
@@ -42,9 +41,8 @@ button:disabled { background: var(--color-panel-hover); border-color: var(--colo
 .marketplaceCard > button { margin-top: auto; align-self: flex-start; }
 @media (max-width: 760px) {
   .shell { padding: var(--space-md); }
-  .header { flex-wrap: wrap; }
-  .navigation { order: 3; width: 100%; }
+  .header { grid-template-columns: 1fr auto; gap: var(--space-md); }
+  .navigation { grid-column: 1 / -1; order: 3; width: 100%; justify-self: stretch; }
   .navigation button { flex: 1; }
-  .headerActions { margin-left: auto; }
   .setupBanner { align-items: stretch; flex-direction: column; }
 }

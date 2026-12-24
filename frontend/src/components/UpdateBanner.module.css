@@ -12,16 +12,8 @@
 }
 
 .warningBanner {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: var(--space-md);
-  flex-wrap: wrap;
-  padding: var(--space-md);
-  margin-bottom: var(--space-md);
-  background: var(--color-panel);
-  border: 1px solid var(--color-warning);
-  border-radius: var(--radius-card);
+  composes: banner;
+  border-color: var(--color-warning);
 }
 
 .copy h2 {
@@ -39,22 +31,4 @@
   display: flex;
   gap: var(--space-sm);
   align-items: center;
-}
-
-.primaryAction {
-  background: var(--color-primary);
-  color: var(--color-on-accent);
-  border: 0;
-  border-radius: var(--space-sm);
-  padding: var(--space-sm) var(--space-md);
-  cursor: pointer;
-}
-
-.secondaryAction {
-  background: transparent;
-  color: var(--color-text);
-  border: 1px solid var(--color-border);
-  border-radius: var(--space-sm);
-  padding: var(--space-sm) var(--space-md);
-  cursor: pointer;
 }

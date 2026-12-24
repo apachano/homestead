@@ -32,6 +32,15 @@ func DefaultManifestURLForChannel(channel string) string {
 	return DefaultUpdateManifestURL
 }
 
+// DockerEnv returns the minimal subprocess environment needed to invoke the Docker CLI against dockerHost.
+func DockerEnv(dockerHost string) []string {
+	return []string{
+		"PATH=" + os.Getenv("PATH"),
+		"HOME=" + os.Getenv("HOME"),
+		"DOCKER_HOST=" + dockerHost,
+	}
+}
+
 // Config contains validated startup configuration.
 type Config struct {
 	DockerHost          string

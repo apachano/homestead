@@ -7,8 +7,17 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sync"
 )
+
+// dnsLabelPattern restricts app, domain, server, and catalog identifiers to lowercase DNS labels.
+var dnsLabelPattern = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$`)
+
+// IsValidDNSLabel reports whether value is a safe lowercase DNS label (1-32 characters).
+func IsValidDNSLabel(value string) bool {
+	return dnsLabelPattern.MatchString(value)
+}
 
 var (
 	// ErrNotFound indicates a missing application or state record.
