@@ -1,5 +1,6 @@
 import { createEffect, createSignal, For, onCleanup, Show, type Accessor, type JSX } from 'solid-js';
 
+import { UpdateStatusPill } from '@/components/UpdateStatusPill';
 import { getContainerDetails } from '@/services/apiClient';
 import { sharedStyles } from '@/styles/sharedStyles';
 import type { ContainerDetails, ContainerOperation, ContainerTelemetry } from '@/types/containerTypes';
@@ -14,6 +15,7 @@ interface ContainerDetailsPanelProps {
   readonly onStart: (containerID: string) => void;
   readonly onStop: (containerID: string) => void;
   readonly onRestart: (containerID: string) => void;
+  readonly onUpdate?: ((container: ContainerTelemetry) => void) | undefined;
   readonly onImport: (containerID: string) => void;
   readonly onDelete: (container: ContainerTelemetry) => void;
 }
@@ -64,7 +66,9 @@ export function ContainerDetailsPanel(props: ContainerDetailsPanelProps): JSX.El
   onCleanup((): void => activeRequest?.abort());
 
   const operation = (): ContainerOperation | undefined => props.pending()[props.container().id];
-  const isBusy = (): boolean => operation() !== undefined;
+  const isUpdating = (): boolean =>
+    operation() === 'updating' || props.container().update_in_progress === true;
+  const isBusy = (): boolean => operation() !== undefined || props.container().update_in_progress === true;
   const isActive = (): boolean => props.container().status === 'running' || props.container().status === 'paused';
   const isProtected = (): boolean =>
     props.container().origin === 'homestead' &&
@@ -163,6 +167,16 @@ export function ContainerDetailsPanel(props: ContainerDetailsPanelProps): JSX.El
             <dt class={styles.detailLabel}>Restart policy</dt>
             <dd class={styles.detailValue}>{details()?.restart_policy}</dd>
           </Show>
+
+          <Show when={props.container().update_status && props.container().update_status !== 'unknown'}>
+            <dt class={styles.detailLabel}>Image update</dt>
+            <dd class={styles.detailValue}>
+              <UpdateStatusPill
+                status={props.container().update_status}
+                message={props.container().update_message}
+              />
+            </dd>
+          </Show>
         </dl>
       </div>
 
@@ -189,6 +203,18 @@ export function ContainerDetailsPanel(props: ContainerDetailsPanelProps): JSX.El
           >
             {operation() === 'restarting' ? 'Restarting...' : 'Restart'}
           </button>
+          <Show when={props.onUpdate}>
+            <button
+              type="button"
+              class={props.container().update_status === 'available' ? sharedStyles.primaryAction : sharedStyles.secondaryAction}
+              aria-label={`${isUpdating() ? 'Updating' : 'Update'} ${props.container().name}`}
+              title={props.container().can_update === false ? props.container().update_disabled_reason : undefined}
+              disabled={isBusy() || !props.dockerReachable() || props.container().can_update === false}
+              onClick={() => props.onUpdate?.(props.container())}
+            >
+              {isUpdating() ? 'Updating...' : 'Update'}
+            </button>
+          </Show>
           <Show when={canImport()}>
             <button
               type="button"

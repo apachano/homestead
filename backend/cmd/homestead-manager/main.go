@@ -17,6 +17,7 @@ import (
 	"homestead/internal/buildinfo"
 	"homestead/internal/compose"
 	"homestead/internal/config"
+	"homestead/internal/docker"
 	"homestead/internal/system"
 	"homestead/internal/updater"
 )
@@ -82,6 +83,7 @@ func main() {
 		go checker.Run(ctx)
 	}
 	router.ConfigureUpdates(updaterClient, checker)
+	router.StartContainerUpdateScheduler(ctx, docker.DefaultContainerUpdateCheckInterval)
 
 	router.Static(api.StaticFS())
 

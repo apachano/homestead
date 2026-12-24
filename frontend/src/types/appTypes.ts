@@ -5,6 +5,7 @@ export const APP_STATUSES = [
   'starting',
   'stopping',
   'restarting',
+  'updating',
   'stopped',
   'deleting',
   'failed',

@@ -73,6 +73,13 @@ type Container struct {
 	CanImport            bool    `json:"can_import"`
 	CanDelete            bool    `json:"can_delete"`
 	DeleteDisabledReason string  `json:"delete_disabled_reason"`
+	CanUpdate            bool    `json:"can_update"`
+	UpdateDisabledReason string  `json:"update_disabled_reason"`
+	UpdateScope          string  `json:"update_scope"`
+	UpdateStatus         string  `json:"update_status"`
+	UpdateCheckedAt      string  `json:"update_checked_at,omitempty"`
+	UpdateMessage        string  `json:"update_message,omitempty"`
+	UpdateInProgress     bool    `json:"update_in_progress,omitempty"`
 	CPUPercent           float64 `json:"cpu_percent"`
 	MemoryBytes          uint64  `json:"memory_bytes"`
 	NetworkRx            uint64  `json:"network_rx_bytes"`
@@ -111,11 +118,16 @@ type ImportedApp struct {
 
 // Manager lists Docker containers and records imported Compose projects.
 type Manager struct {
-	cfg           config.Config
-	state         *system.StateStore
-	runner        commandRunner
-	sourceCacheMu sync.Mutex
-	sourceCache   map[string]composeSourceCacheEntry
+	cfg            config.Config
+	state          *system.StateStore
+	runner         commandRunner
+	registry       registryDigestFetcher
+	sourceCacheMu  sync.Mutex
+	sourceCache    map[string]composeSourceCacheEntry
+	updateMu       sync.RWMutex
+	updateCache    map[string]cachedUpdateResult
+	projectLocksMu sync.Mutex
+	projectLocks   *system.ProjectLocks
 }
 
 // commandRequest holds the execution options for one Docker CLI command.
@@ -255,8 +267,21 @@ type dockerContainer struct {
 func NewManager(cfg config.Config, state *system.StateStore) *Manager {
 	return &Manager{
 		cfg: cfg, state: state, runner: execRunner{},
-		sourceCache: make(map[string]composeSourceCacheEntry),
+		registry:     newRegistryClient(),
+		sourceCache:  make(map[string]composeSourceCacheEntry),
+		updateCache:  make(map[string]cachedUpdateResult),
+		projectLocks: system.NewProjectLocks(),
 	}
+}
+
+// SetProjectLocks attaches a shared lock registry coordinated with compose.Manager.
+func (manager *Manager) SetProjectLocks(locks *system.ProjectLocks) {
+	if locks == nil {
+		return
+	}
+	manager.projectLocksMu.Lock()
+	manager.projectLocks = locks
+	manager.projectLocksMu.Unlock()
 }
 
 // List returns running and stopped containers, including those not created by Homestead.
@@ -304,11 +329,24 @@ func (manager *Manager) List(ctx context.Context) ([]Container, error) {
 		canDelete, deleteReason := deleteEligibility(
 			entry.projectName, entry.appName, entry.managed, entry.raw.State, projectCounts[entry.projectName],
 		)
+		hasCompose := manager.hasComposeSource(entry.labels)
+		canUpdate, updateReason, updateScope := updateEligibility(
+			entry.projectName, entry.appName, entry.raw.Image, hasCompose, state,
+		)
+		cached := manager.cachedUpdate(entry.raw.ID)
+		checkedAt := ""
+		if !cached.checkedAt.IsZero() {
+			checkedAt = cached.checkedAt.Format(time.RFC3339)
+		}
 		result = append(result, Container{
 			ID: entry.raw.ID, Name: entry.raw.Names, Image: entry.raw.Image, AppName: entry.appName,
 			ProjectName: entry.projectName, Origin: origin(entry.managed), Status: entry.raw.State,
-			CanImport: !entry.managed && manager.hasComposeSource(entry.labels),
+			CanImport: !entry.managed && hasCompose,
 			CanDelete: canDelete, DeleteDisabledReason: deleteReason,
+			CanUpdate: canUpdate, UpdateDisabledReason: updateReason,
+			UpdateScope: updateScope, UpdateStatus: cached.status,
+			UpdateCheckedAt: checkedAt, UpdateMessage: cached.message,
+			UpdateInProgress: manager.isContainerUpdating(entry.raw.ID),
 		})
 	}
 	return result, nil

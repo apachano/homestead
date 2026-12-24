@@ -1,5 +1,6 @@
 import { createSignal, For, Show, type Accessor, type JSX } from 'solid-js';
 
+import { UpdateStatusPill } from '@/components/UpdateStatusPill';
 import { sharedStyles } from '@/styles/sharedStyles';
 import type { AppStack, ImportedApp } from '@/types/appTypes';
 import type { ContainerOperation, ContainerTelemetry } from '@/types/containerTypes';
@@ -18,11 +19,15 @@ interface AppOverviewPanelProps {
   readonly onStart?: () => void;
   readonly onStop?: () => void;
   readonly onRestart?: () => void;
+  readonly onUpdate?: () => void;
+  readonly onCheckUpdates?: () => void;
+  readonly isCheckingUpdates?: Accessor<boolean>;
   readonly onDelete: () => void;
   readonly onSaveConfiguration?: (domain: string, port: number) => Promise<void>;
   readonly onStartContainer: (containerID: string) => void;
   readonly onStopContainer: (containerID: string) => void;
   readonly onRestartContainer: (containerID: string) => void;
+  readonly onUpdateContainer?: ((container: ContainerTelemetry) => void) | undefined;
   readonly onViewContainerLogs?: ((containerID: string) => void) | undefined;
 }
 
@@ -147,7 +152,9 @@ export function AppOverviewPanel(props: AppOverviewPanelProps): JSX.Element {
             <For each={sortedContainers()}>
               {(container) => {
                 const operation = (): ContainerOperation | undefined => props.pendingContainers()[container.id];
-                const isContainerBusy = (): boolean => operation() !== undefined;
+                const isUpdating = (): boolean =>
+                  operation() === 'updating' || container.update_in_progress === true;
+                const isContainerBusy = (): boolean => operation() !== undefined || container.update_in_progress === true;
                 const isActive = (): boolean => container.status === 'running' || container.status === 'paused';
                 const canToggle = (): boolean =>
                   container.status !== 'restarting' && container.status !== 'removing';
@@ -155,6 +162,11 @@ export function AppOverviewPanel(props: AppOverviewPanelProps): JSX.Element {
                   if (operation() === 'starting') return 'Starting...';
                   if (operation() === 'stopping') return 'Stopping...';
                   return isActive() ? 'Stop' : 'Start';
+                };
+                const statusPillClass = (): string | undefined => {
+                  if (isUpdating()) return styles.statusPillUpdating;
+                  if (container.status === 'running') return styles.statusPillRunning;
+                  return styles.statusPill;
                 };
                 const handleToggle = (): void => {
                   if (isActive()) props.onStopContainer(container.id);
@@ -165,9 +177,10 @@ export function AppOverviewPanel(props: AppOverviewPanelProps): JSX.Element {
                     <div class={styles.containerRowMeta}>
                       <div class={styles.containerRowTitle}>
                         <strong>{container.name}</strong>
-                        <span class={container.status === 'running' ? styles.statusPillRunning : styles.statusPill}>
-                          {container.status}
+                        <span class={statusPillClass()}>
+                          {isUpdating() ? 'updating' : container.status}
                         </span>
+                        <UpdateStatusPill status={container.update_status} message={container.update_message} />
                       </div>
                       <Show when={container.image}>
                         <p class={styles.containerRowImage}>{container.image}</p>
@@ -192,6 +205,18 @@ export function AppOverviewPanel(props: AppOverviewPanelProps): JSX.Element {
                       >
                         {operation() === 'restarting' ? 'Restarting...' : 'Restart'}
                       </button>
+                      <Show when={props.onUpdateContainer}>
+                        <button
+                          type="button"
+                          class={container.update_status === 'available' ? sharedStyles.primaryAction : sharedStyles.secondaryAction}
+                          aria-label={`${isUpdating() ? 'Updating' : 'Update'} ${container.name}`}
+                          title={container.can_update === false ? container.update_disabled_reason : undefined}
+                          disabled={isContainerBusy() || !props.dockerReachable() || container.can_update === false}
+                          onClick={() => props.onUpdateContainer?.(container)}
+                        >
+                          {isUpdating() ? 'Updating...' : 'Update'}
+                        </button>
+                      </Show>
                       <Show when={props.onViewContainerLogs}>
                         <button
                           type="button"
@@ -242,6 +267,29 @@ export function AppOverviewPanel(props: AppOverviewPanelProps): JSX.Element {
                 >
                   Restart
                 </button>
+                <Show when={props.onCheckUpdates}>
+                  <button
+                    type="button"
+                    class={sharedStyles.secondaryAction}
+                    disabled={props.busy() || !props.dockerReachable() || props.isCheckingUpdates?.() === true}
+                    onClick={props.onCheckUpdates}
+                  >
+                    {props.isCheckingUpdates?.() ? 'Checking...' : 'Check for updates'}
+                  </button>
+                </Show>
+                <Show when={props.onUpdate}>
+                  <button
+                    type="button"
+                    class={sharedStyles.secondaryAction}
+                    title={app().source === 'marketplace'
+                      ? 'Managed by Marketplace — use app upgrades or detach to customize'
+                      : undefined}
+                    disabled={props.busy() || !props.dockerReachable() || app().source === 'marketplace'}
+                    onClick={props.onUpdate}
+                  >
+                    Update app
+                  </button>
+                </Show>
               </>
             )}
           </Show>

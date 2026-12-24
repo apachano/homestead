@@ -30,8 +30,12 @@ interface AppDetailsModalProps {
   readonly onStart?: () => void;
   readonly onStop?: () => void;
   readonly onRestart?: () => void;
+  readonly onUpdate?: () => void;
+  readonly onCheckUpdates?: () => void;
+  readonly isCheckingUpdates?: Accessor<boolean>;
   readonly onDelete: () => void;
   readonly onDeleteContainer?: (container: ContainerTelemetry) => void;
+  readonly onUpdateContainer?: (container: ContainerTelemetry) => void;
   readonly onImportContainer?: (containerID: string) => void;
   readonly onSaveConfiguration?: (domain: string, port: number) => Promise<void>;
   readonly onComposeApplied: () => void;
@@ -126,11 +130,21 @@ export function AppDetailsModal(props: AppDetailsModalProps): JSX.Element {
                 when={props.container?.()}
                 fallback={<span class={styles.statusPill}>Imported</span>}
               >
-                {(container) => (
-                  <span class={container().status === 'running' ? styles.statusPillRunning : styles.statusPill}>
-                    {container().status}
-                  </span>
-                )}
+                {(container) => {
+                  const isUpdating = (): boolean =>
+                    container().update_in_progress === true ||
+                    props.pendingContainers()[container().id] === 'updating';
+                  const statusPillClass = (): string | undefined => {
+                    if (isUpdating()) return styles.statusPillUpdating;
+                    if (container().status === 'running') return styles.statusPillRunning;
+                    return styles.statusPill;
+                  };
+                  return (
+                    <span class={statusPillClass()}>
+                      {isUpdating() ? 'updating' : container().status}
+                    </span>
+                  );
+                }}
               </Show>
             }
           >
@@ -205,11 +219,15 @@ export function AppDetailsModal(props: AppDetailsModalProps): JSX.Element {
                     {...(props.onStart ? { onStart: props.onStart } : {})}
                     {...(props.onStop ? { onStop: props.onStop } : {})}
                     {...(props.onRestart ? { onRestart: props.onRestart } : {})}
+                    {...(props.onUpdate ? { onUpdate: props.onUpdate } : {})}
+                    {...(props.onCheckUpdates ? { onCheckUpdates: props.onCheckUpdates } : {})}
+                    {...(props.isCheckingUpdates ? { isCheckingUpdates: props.isCheckingUpdates } : {})}
                     onDelete={props.onDelete}
                     {...(props.onSaveConfiguration ? { onSaveConfiguration: props.onSaveConfiguration } : {})}
                     onStartContainer={props.onStartContainer}
                     onStopContainer={props.onStopContainer}
                     onRestartContainer={props.onRestartContainer}
+                    onUpdateContainer={props.onUpdateContainer}
                     onViewContainerLogs={handleViewContainerLogs}
                   />
                 }
@@ -223,6 +241,7 @@ export function AppDetailsModal(props: AppDetailsModalProps): JSX.Element {
                     onStart={props.onStartContainer}
                     onStop={props.onStopContainer}
                     onRestart={props.onRestartContainer}
+                    onUpdate={props.onUpdateContainer}
                     onImport={(id) => props.onImportContainer?.(id)}
                     onDelete={(target) => props.onDeleteContainer?.(target)}
                   />

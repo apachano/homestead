@@ -15,6 +15,7 @@ import (
 )
 
 type fakeCommandRunner struct {
+	mu     sync.Mutex
 	output func(context.Context, commandRequest) ([]byte, error)
 	calls  [][]string
 }
@@ -368,7 +369,9 @@ func TestExecRunnerBoundsStdoutWhileStreaming(t *testing.T) {
 }
 
 func (runner *fakeCommandRunner) Output(ctx context.Context, request commandRequest) ([]byte, error) {
+	runner.mu.Lock()
 	runner.calls = append(runner.calls, append([]string(nil), request.arguments...))
+	runner.mu.Unlock()
 	return runner.output(ctx, request)
 }
 
