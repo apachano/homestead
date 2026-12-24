@@ -20,23 +20,31 @@ func (lister *fakeContainerLister) List(context.Context) ([]docker.Container, er
 	return lister.containers, lister.listErr
 }
 
-type fakeContainerLifecycle struct {
-	startErr     error
-	stopErr      error
+type fakeContainerPower struct {
+	startErr   error
+	stopErr    error
+	restartErr error
+}
+
+func (ops *fakeContainerPower) Start(context.Context, string) error {
+	return ops.startErr
+}
+
+func (ops *fakeContainerPower) Stop(context.Context, string) error {
+	return ops.stopErr
+}
+
+func (ops *fakeContainerPower) Restart(context.Context, string) error {
+	return ops.restartErr
+}
+
+type fakeContainerDeleter struct {
 	deleteResult docker.DeleteResult
 	deleteErr    error
 }
 
-func (lifecycle *fakeContainerLifecycle) Start(context.Context, string) error {
-	return lifecycle.startErr
-}
-
-func (lifecycle *fakeContainerLifecycle) Stop(context.Context, string) error {
-	return lifecycle.stopErr
-}
-
-func (lifecycle *fakeContainerLifecycle) Delete(context.Context, string) (docker.DeleteResult, error) {
-	return lifecycle.deleteResult, lifecycle.deleteErr
+func (deleter *fakeContainerDeleter) Delete(context.Context, string) (docker.DeleteResult, error) {
+	return deleter.deleteResult, deleter.deleteErr
 }
 
 type fakeImportManager struct {
@@ -60,10 +68,21 @@ func (manager *fakeImportManager) Import(context.Context, string) (system.Import
 	return manager.imported, manager.project, manager.importErr
 }
 
+type fakeImportComposeReader struct {
+	compose string
+	err     error
+}
+
+func (reader *fakeImportComposeReader) ReadImportedCompose(string) (string, error) {
+	return reader.compose, reader.err
+}
+
 type fakeContainerManager struct {
 	fakeContainerLister
-	fakeContainerLifecycle
+	fakeContainerPower
+	fakeContainerDeleter
 	fakeImportManager
+	fakeImportComposeReader
 }
 
 func newContainerTestRouter(t *testing.T, deps *fakeContainerManager) *Router {
@@ -73,11 +92,13 @@ func newContainerTestRouter(t *testing.T, deps *fakeContainerManager) *Router {
 		t.Fatal(err)
 	}
 	router := &Router{
-		state:         state,
-		containerList: &deps.fakeContainerLister,
-		containers:    &deps.fakeContainerLifecycle,
-		imports:       &deps.fakeImportManager,
-		mux:           http.NewServeMux(),
+		state:               state,
+		containerList:       &deps.fakeContainerLister,
+		containerOps:        &deps.fakeContainerPower,
+		containerDeleter:    &deps.fakeContainerDeleter,
+		imports:             &deps.fakeImportManager,
+		importComposeReader: &deps.fakeImportComposeReader,
+		mux:                 http.NewServeMux(),
 	}
 	router.routes()
 	return router
@@ -115,6 +136,7 @@ func TestContainerLifecycleHTTPStatuses(t *testing.T) {
 		endpoint   string
 		startErr   error
 		stopErr    error
+		restartErr error
 		wantStatus int
 	}{
 		{name: "start accepted", endpoint: "start", wantStatus: http.StatusAccepted},
@@ -126,11 +148,18 @@ func TestContainerLifecycleHTTPStatuses(t *testing.T) {
 		{name: "stop missing", endpoint: "stop", stopErr: docker.ErrContainerNotFound, wantStatus: http.StatusNotFound},
 		{name: "stop protected", endpoint: "stop", stopErr: docker.ErrProtectedContainer, wantStatus: http.StatusConflict},
 		{name: "stop unavailable", endpoint: "stop", stopErr: docker.ErrDockerUnavailable, wantStatus: http.StatusServiceUnavailable},
+		{name: "restart accepted", endpoint: "restart", wantStatus: http.StatusAccepted},
+		{name: "restart invalid ID", endpoint: "restart", restartErr: docker.ErrInvalidContainerID, wantStatus: http.StatusBadRequest},
+		{name: "restart missing", endpoint: "restart", restartErr: docker.ErrContainerNotFound, wantStatus: http.StatusNotFound},
+		{name: "restart protected", endpoint: "restart", restartErr: docker.ErrProtectedContainer, wantStatus: http.StatusConflict},
+		{name: "restart unavailable", endpoint: "restart", restartErr: docker.ErrDockerUnavailable, wantStatus: http.StatusServiceUnavailable},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			fake := &fakeContainerManager{
-				fakeContainerLifecycle: fakeContainerLifecycle{startErr: test.startErr, stopErr: test.stopErr},
+				fakeContainerPower: fakeContainerPower{
+					startErr: test.startErr, stopErr: test.stopErr, restartErr: test.restartErr,
+				},
 			}
 			router := newContainerTestRouter(t, fake)
 			request := httptest.NewRequest(
@@ -202,7 +231,7 @@ func TestDeleteContainerHTTPStatuses(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			router := newContainerTestRouter(t, &fakeContainerManager{
-				fakeContainerLifecycle: fakeContainerLifecycle{deleteErr: test.deleteErr},
+				fakeContainerDeleter: fakeContainerDeleter{deleteErr: test.deleteErr},
 			})
 			request := httptest.NewRequest(http.MethodDelete, "http://localhost/api/containers/a1b2c3d4e5f6", nil)
 			request.Header.Set("Content-Type", "application/json")
@@ -212,6 +241,34 @@ func TestDeleteContainerHTTPStatuses(t *testing.T) {
 
 			if response.Code != test.wantStatus {
 				t.Fatalf("DELETE container status = %d, want %d: %s", response.Code, test.wantStatus, response.Body)
+			}
+		})
+	}
+}
+
+func TestGetImportComposeHTTPStatuses(t *testing.T) {
+	tests := []struct {
+		name       string
+		compose    string
+		err        error
+		wantStatus int
+	}{
+		{name: "read-only compose", compose: "services:\n  web:\n    image: nginx\n", wantStatus: http.StatusOK},
+		{name: "missing import", err: docker.ErrContainerNotFound, wantStatus: http.StatusNotFound},
+		{name: "oversized compose", err: docker.ErrInvalidCompose, wantStatus: http.StatusUnprocessableEntity},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			router := newContainerTestRouter(t, &fakeContainerManager{
+				fakeImportComposeReader: fakeImportComposeReader{compose: test.compose, err: test.err},
+			})
+			request := httptest.NewRequest(http.MethodGet, "http://localhost/api/imports/pantry/compose", nil)
+			response := httptest.NewRecorder()
+
+			router.ServeHTTP(response, request)
+
+			if response.Code != test.wantStatus {
+				t.Fatalf("GET import compose status = %d, want %d: %s", response.Code, test.wantStatus, response.Body)
 			}
 		})
 	}

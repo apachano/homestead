@@ -7,6 +7,7 @@ export const sharedStyles = {
   dangerAction: styles.dangerAction,
   modalCloseButton: styles.modalCloseButton,
   modalBackdrop: styles.modalBackdrop,
+  modalBackdropTop: styles.modalBackdropTop,
   modalDialog: styles.modalDialog,
   modalHeader: styles.modalHeader,
   modalActions: styles.modalActions,

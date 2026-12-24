@@ -729,6 +729,74 @@ func TestStartRejectsInvalidContainerID(t *testing.T) {
 	}
 }
 
+func TestRestartContainerGuardsAndCommand(t *testing.T) {
+	t.Run("rejects invalid container ID", func(t *testing.T) {
+		manager := newTestManager(t, &fakeCommandRunner{output: func(context.Context, commandRequest) ([]byte, error) {
+			t.Fatal("Docker command should not run for invalid ID")
+			return nil, nil
+		}})
+		if err := manager.Restart(context.Background(), "bad"); !errors.Is(err, ErrInvalidContainerID) {
+			t.Fatalf("Restart error = %v, want ErrInvalidContainerID", err)
+		}
+	})
+
+	t.Run("rejects protected infrastructure container", func(t *testing.T) {
+		manager := newTestManager(t, &fakeCommandRunner{output: func(_ context.Context, req commandRequest) ([]byte, error) {
+			if req.arguments[0] != "inspect" {
+				t.Fatalf("unexpected command: %v", req.arguments)
+			}
+			return []byte(`{"com.docker.compose.project":"homestead"}`), nil
+		}})
+		if err := manager.Restart(context.Background(), "a1b2c3d4e5f6"); !errors.Is(err, ErrProtectedContainer) {
+			t.Fatalf("Restart error = %v, want ErrProtectedContainer", err)
+		}
+	})
+
+	t.Run("runs docker restart with timeout", func(t *testing.T) {
+		var calls [][]string
+		manager := newTestManager(t, &fakeCommandRunner{output: func(_ context.Context, req commandRequest) ([]byte, error) {
+			calls = append(calls, req.arguments)
+			if req.arguments[0] == "inspect" {
+				return []byte(`{}`), nil
+			}
+			return nil, nil
+		}})
+		if err := manager.Restart(context.Background(), "a1b2c3d4e5f6"); err != nil {
+			t.Fatal(err)
+		}
+		if len(calls) != 2 || strings.Join(calls[1], " ") != "restart --time 10 a1b2c3d4e5f6" {
+			t.Fatalf("unexpected Docker commands: %v", calls)
+		}
+	})
+}
+
+func TestReadImportedCompose(t *testing.T) {
+	manager := newTestManager(t, &fakeCommandRunner{output: func(context.Context, commandRequest) ([]byte, error) {
+		return nil, nil
+	}})
+	if _, err := manager.ReadImportedCompose("missing"); !errors.Is(err, ErrContainerNotFound) {
+		t.Fatalf("expected ErrContainerNotFound, got %v", err)
+	}
+	if err := manager.state.PutImportedProject("pantry", system.ImportedProject{AppName: "pantry-abc12345"}); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(manager.cfg.DataDir, "imports", "pantry-abc12345")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	want := "services:\n  db:\n    image: postgres:16\n"
+	if err := os.WriteFile(filepath.Join(dir, "docker-compose.yml"), []byte(want), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := manager.ReadImportedCompose("pantry")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != want {
+		t.Fatalf("ReadImportedCompose = %q, want %q", got, want)
+	}
+}
+
 func newTestManager(t *testing.T, runner commandRunner) *Manager {
 	t.Helper()
 	root := t.TempDir()

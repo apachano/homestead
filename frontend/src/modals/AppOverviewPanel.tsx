@@ -1,35 +1,53 @@
-import { createSignal, Show, type Accessor, type JSX } from 'solid-js';
+import { createSignal, For, Show, type Accessor, type JSX } from 'solid-js';
 
 import { sharedStyles } from '@/styles/sharedStyles';
-import type { AppStack } from '@/types/appTypes';
+import type { AppStack, ImportedApp } from '@/types/appTypes';
+import type { ContainerOperation, ContainerTelemetry } from '@/types/containerTypes';
 import { validateDomain, validatePort } from '@/utils/formValidators';
 import styles from './AppDetailsModal.module.css';
 
-/** Inputs and callbacks needed to render app settings and controls. */
+/** Inputs and callbacks needed to render app settings, container list, and lifecycle actions. */
 interface AppOverviewPanelProps {
-  readonly app: Accessor<AppStack>;
+  readonly app?: Accessor<AppStack>;
+  readonly importedApp?: Accessor<ImportedApp>;
+  readonly containers: Accessor<ContainerTelemetry[]>;
+  readonly pendingContainers: Accessor<Record<string, ContainerOperation>>;
+  readonly dockerReachable: Accessor<boolean>;
   readonly busy: Accessor<boolean>;
   readonly actionError?: Accessor<string> | undefined;
-  readonly onStart: () => void;
-  readonly onStop: () => void;
+  readonly onStart?: () => void;
+  readonly onStop?: () => void;
+  readonly onRestart?: () => void;
   readonly onDelete: () => void;
-  readonly onSaveConfiguration: (domain: string, port: number) => Promise<void>;
+  readonly onSaveConfiguration?: (domain: string, port: number) => Promise<void>;
+  readonly onStartContainer: (containerID: string) => void;
+  readonly onStopContainer: (containerID: string) => void;
+  readonly onRestartContainer: (containerID: string) => void;
 }
 
-/** Displays app routing settings and lifecycle actions. */
+/**
+ * Displays app routing settings (editable for managed apps, informational for imported apps),
+ * the list of containers in the stack with per-container controls, and app-level lifecycle actions.
+ * @param props - App/import state, matched containers, and lifecycle callbacks.
+ * @returns The Configuration tab panel element.
+ */
 export function AppOverviewPanel(props: AppOverviewPanelProps): JSX.Element {
-  const [domain, setDomain] = createSignal(props.app().domain);
-  const [port, setPort] = createSignal(props.app().port);
+  const [domain, setDomain] = createSignal(props.app?.().domain ?? '');
+  const [port, setPort] = createSignal(props.app?.().port ?? 8080);
   const [isSaving, setIsSaving] = createSignal(false);
   const [error, setError] = createSignal('');
   const [saved, setSaved] = createSignal(false);
 
   /** Checks whether the editable route differs from the saved app settings. */
-  const hasUnsavedChanges = (): boolean =>
-    domain() !== props.app().domain || port() !== props.app().port;
+  const hasUnsavedChanges = (): boolean => {
+    const app = props.app?.();
+    if (!app) return false;
+    return domain() !== app.domain || port() !== app.port;
+  };
 
   /** Validates route settings before saving them through the parent. */
   const handleSave = async (): Promise<void> => {
+    if (!props.onSaveConfiguration) return;
     const validation = validateDomain(domain()) ?? validatePort(port());
     if (validation) {
       setError(validation);
@@ -49,59 +67,180 @@ export function AppOverviewPanel(props: AppOverviewPanelProps): JSX.Element {
     }
   };
 
+  const sortedContainers = (): ContainerTelemetry[] =>
+    [...props.containers()].sort((left, right) =>
+      left.name.localeCompare(right.name) || left.id.localeCompare(right.id),
+    );
+
   return (
     <div class={styles.overview}>
-      <div class={styles.configuration}>
-        <h3>Configuration</h3>
-        <p>Set the local address and the port already published to 127.0.0.1 by the app's Compose file.</p>
-        <p class={styles.currentAddress}>
-          <span class={styles.currentAddressLabel}>Current address</span>
-          <a class={styles.currentAddressLink} href={`http://${props.app().domain}.local`}>
-            {props.app().domain}.local
-          </a>
-        </p>
-        <div class={styles.configurationFields}>
-          <label>
-            Local address
-            <div class={styles.domainInput}>
-              <input
-                aria-label="Local address"
-                value={domain()}
-                disabled={props.busy() || isSaving()}
-                onInput={(event) => setDomain(event.currentTarget.value)}
-              />
-              <span>.local</span>
+      <Show
+        when={props.app?.()}
+        fallback={
+          <div class={styles.configuration}>
+            <h3>Imported Compose Project</h3>
+            <p>
+              Project <b>{props.importedApp?.().project_name}</b> is tracked as a read-only import.
+              Manage routing and Compose edits in the original file on disk.
+            </p>
+          </div>
+        }
+      >
+        {(app) => (
+          <div class={styles.configuration}>
+            <h3>Configuration</h3>
+            <p>Set the local address and the port already published to 127.0.0.1 by the app's Compose file.</p>
+            <p class={styles.currentAddress}>
+              <span class={styles.currentAddressLabel}>Current address</span>
+              <a class={styles.currentAddressLink} href={`http://${app().domain}.local`}>
+                {app().domain}.local
+              </a>
+            </p>
+            <div class={styles.configurationFields}>
+              <label>
+                Local address
+                <div class={styles.domainInput}>
+                  <input
+                    aria-label="Local address"
+                    value={domain()}
+                    disabled={props.busy() || isSaving()}
+                    onInput={(event) => setDomain(event.currentTarget.value)}
+                  />
+                  <span>.local</span>
+                </div>
+              </label>
+              <label>
+                Published port
+                <input
+                  aria-label="Published port"
+                  type="number"
+                  value={port()}
+                  disabled={props.busy() || isSaving()}
+                  onInput={(event) => setPort(Number(event.currentTarget.value))}
+                />
+              </label>
             </div>
-          </label>
-          <label>
-            Published port
-            <input
-              aria-label="Published port"
-              type="number"
-              value={port()}
-              disabled={props.busy() || isSaving()}
-              onInput={(event) => setPort(Number(event.currentTarget.value))}
-            />
-          </label>
-        </div>
-        <Show when={hasUnsavedChanges() || isSaving()}>
-          <button type="button" class={sharedStyles.secondaryAction} disabled={props.busy() || isSaving()}
-            onClick={() => void handleSave()}>
-            {isSaving() ? 'Saving...' : 'Save configuration'}
-          </button>
+            <Show when={hasUnsavedChanges() || isSaving()}>
+              <button
+                type="button"
+                class={sharedStyles.secondaryAction}
+                disabled={props.busy() || isSaving()}
+                onClick={() => void handleSave()}
+              >
+                {isSaving() ? 'Saving...' : 'Save configuration'}
+              </button>
+            </Show>
+            <Show when={error()}><p class={styles.errorMessage} role="alert">{error()}</p></Show>
+            <Show when={saved()}><p class={styles.successMessage} role="status">Configuration saved.</p></Show>
+          </div>
+        )}
+      </Show>
+
+      <div class={styles.lifecycle}>
+        <h3>Containers ({sortedContainers().length})</h3>
+        <Show
+          when={sortedContainers().length > 0}
+          fallback={<p class={styles.mutedMessage}>No containers found for this app.</p>}
+        >
+          <div class={styles.containerList}>
+            <For each={sortedContainers()}>
+              {(container) => {
+                const operation = (): ContainerOperation | undefined => props.pendingContainers()[container.id];
+                const isContainerBusy = (): boolean => operation() !== undefined;
+                const isActive = (): boolean => container.status === 'running' || container.status === 'paused';
+                const canToggle = (): boolean =>
+                  container.status !== 'restarting' && container.status !== 'removing';
+                const toggleLabel = (): string => {
+                  if (operation() === 'starting') return 'Starting...';
+                  if (operation() === 'stopping') return 'Stopping...';
+                  return isActive() ? 'Stop' : 'Start';
+                };
+                const handleToggle = (): void => {
+                  if (isActive()) props.onStopContainer(container.id);
+                  else props.onStartContainer(container.id);
+                };
+                return (
+                  <div class={styles.containerRow} aria-busy={isContainerBusy()}>
+                    <div class={styles.containerRowMeta}>
+                      <div class={styles.containerRowTitle}>
+                        <strong>{container.name}</strong>
+                        <span class={container.status === 'running' ? styles.statusPillRunning : styles.statusPill}>
+                          {container.status}
+                        </span>
+                      </div>
+                      <Show when={container.image}>
+                        <p class={styles.containerRowImage}>{container.image}</p>
+                      </Show>
+                    </div>
+                    <div class={styles.actions}>
+                      <button
+                        type="button"
+                        class={sharedStyles.secondaryAction}
+                        aria-label={`${isActive() ? 'Stop' : 'Start'} ${container.name}`}
+                        disabled={isContainerBusy() || !props.dockerReachable() || !canToggle()}
+                        onClick={handleToggle}
+                      >
+                        {toggleLabel()}
+                      </button>
+                      <button
+                        type="button"
+                        class={sharedStyles.secondaryAction}
+                        aria-label={`Restart ${container.name}`}
+                        disabled={isContainerBusy() || !props.dockerReachable() || !isActive()}
+                        onClick={() => props.onRestartContainer(container.id)}
+                      >
+                        {operation() === 'restarting' ? 'Restarting...' : 'Restart'}
+                      </button>
+                    </div>
+                  </div>
+                );
+              }}
+            </For>
+          </div>
         </Show>
-        <Show when={error()}><p class={styles.errorMessage} role="alert">{error()}</p></Show>
-        <Show when={saved()}><p class={styles.successMessage} role="status">Configuration saved.</p></Show>
       </div>
+
       <div class={styles.lifecycle}>
         <h3>App actions</h3>
         <div class={styles.actions}>
-          <button type="button" class={sharedStyles.secondaryAction}
-            disabled={props.busy() || props.app().status !== 'stopped'} onClick={props.onStart}>Start</button>
-          <button type="button" class={sharedStyles.secondaryAction}
-            disabled={props.busy() || props.app().status !== 'running'} onClick={props.onStop}>Stop</button>
-          <button type="button" class={sharedStyles.dangerAction}
-            disabled={props.busy()} onClick={props.onDelete}>Delete</button>
+          <Show when={props.app?.()}>
+            {(app) => (
+              <>
+                <button
+                  type="button"
+                  class={sharedStyles.secondaryAction}
+                  disabled={props.busy() || app().status !== 'stopped'}
+                  onClick={props.onStart}
+                >
+                  Start
+                </button>
+                <button
+                  type="button"
+                  class={sharedStyles.secondaryAction}
+                  disabled={props.busy() || app().status !== 'running'}
+                  onClick={props.onStop}
+                >
+                  Stop
+                </button>
+                <button
+                  type="button"
+                  class={sharedStyles.secondaryAction}
+                  disabled={props.busy() || app().status !== 'running'}
+                  onClick={props.onRestart}
+                >
+                  Restart
+                </button>
+              </>
+            )}
+          </Show>
+          <button
+            type="button"
+            class={sharedStyles.dangerAction}
+            disabled={props.busy()}
+            onClick={props.onDelete}
+          >
+            Delete
+          </button>
         </div>
         <Show when={props.actionError?.()}>
           <div class={sharedStyles.calloutDanger} role="alert">{props.actionError?.()}</div>

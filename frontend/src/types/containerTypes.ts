@@ -5,7 +5,7 @@ export const CONTAINER_STATUSES = ['created', 'running', 'paused', 'restarting',
 /** Union of container states exposed by the telemetry API. */
 export type ContainerStatus = (typeof CONTAINER_STATUSES)[number];
 /** In-flight action shown for a discovered Docker container. */
-export type ContainerOperation = 'starting' | 'stopping' | 'importing' | 'deleting';
+export type ContainerOperation = 'starting' | 'stopping' | 'restarting' | 'importing' | 'deleting';
 
 /** Wire representation of a Docker container discovered by Homestead. */
 export interface ContainerTelemetry {

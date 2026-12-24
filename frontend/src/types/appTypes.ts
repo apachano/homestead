@@ -1,5 +1,14 @@
 /** Application lifecycle values returned by the API. */
-export const APP_STATUSES = ['deploying', 'running', 'starting', 'stopping', 'stopped', 'deleting', 'failed'] as const;
+export const APP_STATUSES = [
+  'deploying',
+  'running',
+  'starting',
+  'stopping',
+  'restarting',
+  'stopped',
+  'deleting',
+  'failed',
+] as const;
 /** Union of supported application lifecycle values. */
 export type AppStatus = (typeof APP_STATUSES)[number];
 
@@ -35,6 +44,14 @@ export interface ImportedApp {
 export interface AppLogs {
   readonly logs: string;
   readonly truncated: boolean;
+}
+
+/** Stored Compose document and editability metadata returned by the compose endpoints. */
+export interface AppComposeFile {
+  readonly compose: string;
+  readonly source: 'custom' | 'marketplace' | 'imported';
+  readonly writable: boolean;
+  readonly read_only_reason?: string;
 }
 
 /** Approved application available from the local marketplace catalog. */

@@ -13,6 +13,7 @@ interface ContainerInventoryProps {
   readonly dockerReachable: Accessor<boolean>;
   readonly onStart: (containerID: string) => void;
   readonly onStop: (containerID: string) => void;
+  readonly onRestart?: (containerID: string) => void;
   readonly onImport: (containerID: string) => void;
   readonly onDelete?: (container: ContainerTelemetry) => void;
 }
@@ -88,6 +89,20 @@ export function ContainerInventory(props: ContainerInventoryProps): JSX.Element 
                     >
                       {statusText()}
                     </button>
+                    <Show when={props.onRestart}>
+                      <button
+                        type="button"
+                        class={sharedStyles.secondaryAction}
+                        aria-label={`${operation() === 'restarting' ? 'Restarting' : 'Restart'} ${container.name}`}
+                        title={isProtectedInfrastructure()
+                          ? 'Homestead infrastructure containers cannot be restarted'
+                          : undefined}
+                        disabled={isBusy() || !props.dockerReachable() || !isActive() || isProtectedInfrastructure()}
+                        onClick={() => props.onRestart?.(container.id)}
+                      >
+                        {operation() === 'restarting' ? 'Restarting...' : 'Restart'}
+                      </button>
+                    </Show>
                     <Show when={container.origin === 'foreign' && container.can_import}>
                       <button
                         type="button"

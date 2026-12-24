@@ -13,8 +13,16 @@ export function useFocusTrap(onClose: () => void): (element: HTMLElement) => voi
   const previouslyFocused = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   let dialogElement: HTMLElement | undefined;
 
-  /** Handles Escape dismissal and keeps Tab navigation inside the dialog. */
+  /** Returns true when this dialog is the top-most open dialog in DOM order. */
+  const isTopDialog = (): boolean => {
+    if (!dialogElement) return false;
+    const dialogs = document.querySelectorAll('[role="dialog"]');
+    return dialogs[dialogs.length - 1] === dialogElement;
+  };
+
+  /** Handles Escape dismissal and keeps Tab navigation inside the top-most dialog. */
   const handleKeydown = (event: KeyboardEvent): void => {
+    if (!isTopDialog()) return;
     if (event.key === 'Escape') {
       onClose();
       return;
