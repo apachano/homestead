@@ -13,6 +13,7 @@ interface AppDetailsModalProps {
   readonly app: Accessor<AppStack>;
   readonly busy: Accessor<boolean>;
   readonly status: Accessor<AppStatus>;
+  readonly actionError?: Accessor<string>;
   readonly onClose: () => void;
   readonly onStart: () => void;
   readonly onStop: () => void;
@@ -84,6 +85,7 @@ export function AppDetailsModal(props: AppDetailsModalProps): JSX.Element {
               <AppOverviewPanel
                 app={props.app}
                 busy={props.busy}
+                actionError={props.actionError}
                 onStart={props.onStart}
                 onStop={props.onStop}
                 onDelete={props.onDelete}

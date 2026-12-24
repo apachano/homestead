@@ -21,6 +21,7 @@ export interface DeleteTarget {
 interface DeleteContainerModalProps {
   readonly target: DeleteTarget;
   readonly isDeleting?: boolean;
+  readonly error?: string | undefined;
   readonly onConfirm: () => void;
   readonly onClose: () => void;
 }
@@ -123,6 +124,10 @@ export function DeleteContainerModal(props: DeleteContainerModalProps): JSX.Elem
               </Show>
             </ul>
           </div>
+        </Show>
+
+        <Show when={props.error}>
+          <div class={sharedStyles.calloutDanger} role="alert">{props.error}</div>
         </Show>
 
         <div class={sharedStyles.modalActions}>

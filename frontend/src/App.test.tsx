@@ -505,4 +505,19 @@ describe('application lifecycle controls', () => {
 
     await waitFor(() => expect(screen.queryByRole('alert')).toBeNull(), { timeout: 4000 });
   });
+
+  it('shows inline validation errors inside the deploy modal without a page-level banner', async () => {
+    render(() => <App />);
+    fireEvent.click(await screen.findByRole('button', { name: '+ Deploy Stack' }));
+
+    const dialog = await screen.findByRole('dialog', { name: 'Deploy Compose Stack' });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Deploy' }));
+
+    expect(within(dialog).getAllByText('Use a lowercase DNS label with 1-32 characters')).toHaveLength(2);
+    expect(within(dialog).getByText('Compose YAML is required')).toBeTruthy();
+    expect(api.deployApp).not.toHaveBeenCalled();
+
+    fireEvent.input(within(dialog).getByPlaceholderText('nginx'), { target: { value: 'myapp' } });
+    expect(within(dialog).getAllByText('Use a lowercase DNS label with 1-32 characters')).toHaveLength(1);
+  });
 });

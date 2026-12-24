@@ -9,6 +9,7 @@ import styles from './AppDetailsModal.module.css';
 interface AppOverviewPanelProps {
   readonly app: Accessor<AppStack>;
   readonly busy: Accessor<boolean>;
+  readonly actionError?: Accessor<string> | undefined;
   readonly onStart: () => void;
   readonly onStop: () => void;
   readonly onDelete: () => void;
@@ -102,6 +103,9 @@ export function AppOverviewPanel(props: AppOverviewPanelProps): JSX.Element {
           <button type="button" class={sharedStyles.dangerAction}
             disabled={props.busy()} onClick={props.onDelete}>Delete</button>
         </div>
+        <Show when={props.actionError?.()}>
+          <div class={sharedStyles.calloutDanger} role="alert">{props.actionError?.()}</div>
+        </Show>
       </div>
     </div>
   );

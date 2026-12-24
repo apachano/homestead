@@ -77,7 +77,9 @@ function HomesteadApp(): JSX.Element {
   const [importedApps, setImportedApps] = createSignal<ImportedApp[]>([]);
   const [containers, setContainers] = createSignal<ContainerTelemetry[]>([]);
   const [deleteTarget, setDeleteTarget] = createSignal<DeleteTarget | undefined>(undefined);
+  const [deleteError, setDeleteError] = createSignal('');
   const [isDeletingTarget, setIsDeletingTarget] = createSignal(false);
+  const [appActionError, setAppActionError] = createSignal('');
   const [marketplace, setMarketplace] = createSignal<MarketplaceApp[]>([]);
   const [marketplaceLoaded, setMarketplaceLoaded] = createSignal(false);
   const [page, setPage] = createSignal<'dashboard' | 'marketplace'>('dashboard');
@@ -238,6 +240,7 @@ function HomesteadApp(): JSX.Element {
     operation: (name: string) => Promise<void>,
     appName: string,
     pendingStatus: PendingAppOperation['status'],
+    onError: (message: string) => void = setError,
   ): Promise<void> => {
     setPendingOperations((current) => ({
       ...current,
@@ -245,6 +248,7 @@ function HomesteadApp(): JSX.Element {
     }));
     try {
       await operation(appName);
+      onError('');
       await refresh();
     } catch (operationError) {
       setPendingOperations((current) => {
@@ -253,11 +257,11 @@ function HomesteadApp(): JSX.Element {
         return next;
       });
       if (operationError instanceof HomesteadApiError && operationError.code === 'Conflict') {
-        setError('');
+        onError('');
         await refresh();
         return;
       }
-      setError(operationError instanceof Error ? operationError.message : 'Operation failed');
+      onError(operationError instanceof Error ? operationError.message : 'Operation failed');
     }
   };
 
@@ -310,6 +314,7 @@ function HomesteadApp(): JSX.Element {
 
   /** Opens details for a selected application card. */
   const openAppDetails = (appName: string): void => {
+    setAppActionError('');
     setSelectedAppName(appName);
   };
 
@@ -324,13 +329,13 @@ function HomesteadApp(): JSX.Element {
   /** Starts the app currently shown in the details dialog. */
   const startSelectedApp = (): void => {
     const app = selectedApp();
-    if (app) void handleLifecycle(startApp, app.app_name, 'starting');
+    if (app) void handleLifecycle(startApp, app.app_name, 'starting', setAppActionError);
   };
 
   /** Stops the app currently shown in the details dialog. */
   const stopSelectedApp = (): void => {
     const app = selectedApp();
-    if (app) void handleLifecycle(stopApp, app.app_name, 'stopping');
+    if (app) void handleLifecycle(stopApp, app.app_name, 'stopping', setAppActionError);
   };
 
   /**
@@ -338,6 +343,7 @@ function HomesteadApp(): JSX.Element {
    * managed apps, imported Compose projects, or unmanaged foreign containers.
    */
   const openDeleteContainer = (container: ContainerTelemetry): void => {
+    setDeleteError('');
     if (container.origin === 'homestead' && container.app_name) {
       const matchedApp = apps().find((app) => app.app_name === container.app_name);
       if (matchedApp) {
@@ -374,9 +380,11 @@ function HomesteadApp(): JSX.Element {
     const target = deleteTarget();
     if (!target) return;
     setIsDeletingTarget(true);
+    setDeleteError('');
     try {
       if (target.kind === 'managed-app') {
-        await handleLifecycle(deleteApp, target.name, 'deleting');
+        await handleLifecycle(deleteApp, target.name, 'deleting', setDeleteError);
+        if (deleteError()) return;
       } else if (target.kind === 'imported-app' && target.projectName) {
         await deleteImportedProject(target.projectName);
         setError('');
@@ -396,8 +404,8 @@ function HomesteadApp(): JSX.Element {
         }
       }
       setDeleteTarget(undefined);
-    } catch (deleteError) {
-      setError(deleteError instanceof Error ? deleteError.message : 'Delete failed');
+    } catch (caughtError) {
+      setDeleteError(caughtError instanceof Error ? caughtError.message : 'Delete failed');
     } finally {
       setIsDeletingTarget(false);
     }
@@ -406,7 +414,10 @@ function HomesteadApp(): JSX.Element {
   /** Confirms deletion for the app currently shown in the details dialog. */
   const deleteSelectedApp = (): void => {
     const app = selectedApp();
-    if (app) setDeleteTarget({ kind: 'managed-app', name: app.app_name });
+    if (app) {
+      setDeleteError('');
+      setDeleteTarget({ kind: 'managed-app', name: app.app_name });
+    }
   };
 
   return (
@@ -544,14 +555,15 @@ function HomesteadApp(): JSX.Element {
                 class={sharedStyles.secondaryAction}
                 aria-label={`Delete imported app ${imported.project_name}`}
                 disabled={!system().docker_reachable}
-                onClick={() =>
+                onClick={() => {
+                  setDeleteError('');
                   setDeleteTarget({
                     kind: 'imported-app',
                     name: imported.project_name,
                     projectName: imported.project_name,
                     containerCount: imported.container_count,
-                  })
-                }
+                  });
+                }}
               >
                 Delete app
               </button>
@@ -575,7 +587,7 @@ function HomesteadApp(): JSX.Element {
       />
 
       <Show when={deployOpen()}>
-        <DeployModal onClose={() => setDeployOpen(false)} onDeployed={() => void refresh()} onError={setError} />
+        <DeployModal onClose={() => setDeployOpen(false)} onDeployed={() => void refresh()} />
       </Show>
       </Show>
       <Show when={deleteTarget()}>
@@ -583,8 +595,12 @@ function HomesteadApp(): JSX.Element {
           <DeleteContainerModal
             target={target()}
             isDeleting={isDeletingTarget()}
+            error={deleteError()}
             onConfirm={() => void confirmDeleteTarget()}
-            onClose={() => setDeleteTarget(undefined)}
+            onClose={() => {
+              setDeleteError('');
+              setDeleteTarget(undefined);
+            }}
           />
         )}
       </Show>
@@ -605,7 +621,11 @@ function HomesteadApp(): JSX.Element {
             app={app}
             busy={() => isAppBusy(app())}
             status={() => displayedAppStatus(app())}
-            onClose={() => setSelectedAppName('')}
+            actionError={appActionError}
+            onClose={() => {
+              setAppActionError('');
+              setSelectedAppName('');
+            }}
             onStart={startSelectedApp}
             onStop={stopSelectedApp}
             onDelete={deleteSelectedApp}
@@ -674,35 +694,56 @@ function MarketplacePage(props: {
 
 /** Callbacks required by the Compose deployment dialog. */
 interface DeployModalProps {
-  onClose: () => void;
-  onDeployed: () => void;
-  onError: (message: string) => void;
+  readonly onClose: () => void;
+  readonly onDeployed: () => void;
 }
 
-/** Collects and submits a Compose project for deployment. */
+/** Field-level validation messages displayed inline in DeployModal. */
+interface DeployFieldErrors {
+  readonly appName?: string | undefined;
+  readonly domain?: string | undefined;
+  readonly port?: string | undefined;
+  readonly compose?: string | undefined;
+}
+
+/** Collects and submits a Compose project for deployment with inline validation errors. */
 function DeployModal(props: DeployModalProps): JSX.Element {
   const [appName, setAppName] = createSignal('');
   const [domain, setDomain] = createSignal('');
   const [port, setPort] = createSignal(8080);
   const [compose, setCompose] = createSignal('');
+  const [fieldErrors, setFieldErrors] = createSignal<DeployFieldErrors>({});
+  const [submitError, setSubmitError] = createSignal('');
+  const [isDeploying, setIsDeploying] = createSignal(false);
 
-  /** Validates deployment fields and submits the Compose request. */
+  /** Clears a single field's validation message when the user edits that input. */
+  const clearFieldError = (field: keyof DeployFieldErrors): void => {
+    setFieldErrors((current) => ({ ...current, [field]: undefined }));
+    setSubmitError('');
+  };
+
+  /** Validates all deployment fields and submits the Compose request. */
   const handleDeploy = async (): Promise<void> => {
-    const validation = validateAppName(appName()) ?? validateDomain(domain()) ?? validatePort(port());
-    if (validation) {
-      props.onError(validation);
+    const nextErrors: DeployFieldErrors = {
+      appName: validateAppName(appName()) ?? undefined,
+      domain: validateDomain(domain()) ?? undefined,
+      port: validatePort(port()) ?? undefined,
+      compose: compose().trim() ? undefined : 'Compose YAML is required',
+    };
+    setFieldErrors(nextErrors);
+    if (nextErrors.appName || nextErrors.domain || nextErrors.port || nextErrors.compose) {
       return;
     }
-    if (!compose().trim()) {
-      props.onError('Compose YAML is required');
-      return;
-    }
+    setSubmitError('');
+    setIsDeploying(true);
     try {
       await deployApp(appName(), domain(), port(), compose());
       props.onClose();
       props.onDeployed();
     } catch (deployError) {
-      props.onError(deployError instanceof Error ? deployError.message : 'Deployment failed');
+      setSubmitError(deployError instanceof Error ? deployError.message : 'Deployment failed');
+    } finally {
+      setIsDeploying(false);
     }
   };
 
@@ -713,11 +754,81 @@ function DeployModal(props: DeployModalProps): JSX.Element {
           <h2 id="deploy-title">Deploy Compose Stack</h2>
           <button type="button" class={sharedStyles.modalCloseButton} aria-label="Close" onClick={props.onClose}>×</button>
         </div>
-        <label>App name<input value={appName()} onInput={(event) => setAppName(event.currentTarget.value)} placeholder="nginx" /></label>
-        <label>Local domain<input value={domain()} onInput={(event) => setDomain(event.currentTarget.value)} placeholder="portal" /></label>
-        <label>Loopback port<input type="number" value={port()} onInput={(event) => setPort(Number(event.currentTarget.value))} /></label>
-        <label>docker-compose.yml<textarea value={compose()} onInput={(event) => setCompose(event.currentTarget.value)} rows={12} /></label>
-        <button type="button" class={sharedStyles.primaryAction} onClick={() => void handleDeploy()}>Deploy</button>
+        <label>
+          App name
+          <input
+            value={appName()}
+            aria-invalid={Boolean(fieldErrors().appName)}
+            aria-describedby={fieldErrors().appName ? 'deploy-app-name-error' : undefined}
+            onInput={(event) => {
+              setAppName(event.currentTarget.value);
+              clearFieldError('appName');
+            }}
+            placeholder="nginx"
+          />
+          <Show when={fieldErrors().appName}>
+            <span id="deploy-app-name-error" class={styles.fieldError} role="alert">{fieldErrors().appName}</span>
+          </Show>
+        </label>
+        <label>
+          Local domain
+          <input
+            value={domain()}
+            aria-invalid={Boolean(fieldErrors().domain)}
+            aria-describedby={fieldErrors().domain ? 'deploy-domain-error' : undefined}
+            onInput={(event) => {
+              setDomain(event.currentTarget.value);
+              clearFieldError('domain');
+            }}
+            placeholder="portal"
+          />
+          <Show when={fieldErrors().domain}>
+            <span id="deploy-domain-error" class={styles.fieldError} role="alert">{fieldErrors().domain}</span>
+          </Show>
+        </label>
+        <label>
+          Loopback port
+          <input
+            type="number"
+            value={port()}
+            aria-invalid={Boolean(fieldErrors().port)}
+            aria-describedby={fieldErrors().port ? 'deploy-port-error' : undefined}
+            onInput={(event) => {
+              setPort(Number(event.currentTarget.value));
+              clearFieldError('port');
+            }}
+          />
+          <Show when={fieldErrors().port}>
+            <span id="deploy-port-error" class={styles.fieldError} role="alert">{fieldErrors().port}</span>
+          </Show>
+        </label>
+        <label>
+          docker-compose.yml
+          <textarea
+            value={compose()}
+            aria-invalid={Boolean(fieldErrors().compose)}
+            aria-describedby={fieldErrors().compose ? 'deploy-compose-error' : undefined}
+            onInput={(event) => {
+              setCompose(event.currentTarget.value);
+              clearFieldError('compose');
+            }}
+            rows={12}
+          />
+          <Show when={fieldErrors().compose}>
+            <span id="deploy-compose-error" class={styles.fieldError} role="alert">{fieldErrors().compose}</span>
+          </Show>
+        </label>
+        <Show when={submitError()}>
+          <div class={sharedStyles.calloutDanger} role="alert">{submitError()}</div>
+        </Show>
+        <div class={sharedStyles.modalActions}>
+          <button type="button" class={sharedStyles.secondaryAction} disabled={isDeploying()} onClick={props.onClose}>
+            Cancel
+          </button>
+          <button type="button" class={sharedStyles.primaryAction} disabled={isDeploying()} onClick={() => void handleDeploy()}>
+            {isDeploying() ? 'Deploying...' : 'Deploy'}
+          </button>
+        </div>
       </section>
     </div>
   );
