@@ -76,13 +76,28 @@ func NewManager(cfg config.Config, state *system.StateStore) *Manager {
 	return &Manager{cfg: cfg, state: state, locks: make(map[string]*sync.Mutex)}
 }
 
-// Deploy validates and asynchronously deploys an application.
+// AppMetadata describes server-assigned ownership fields persisted with a deployed app.
+type AppMetadata struct {
+	Source             string
+	MarketplaceID      string
+	MarketplaceVersion string
+}
+
+// Deploy validates and asynchronously deploys a custom application.
 func (manager *Manager) Deploy(request DeployRequest) error {
+	return manager.DeployWithMetadata(request, AppMetadata{Source: "custom"})
+}
+
+// DeployWithMetadata validates and asynchronously deploys an application with server-owned metadata.
+func (manager *Manager) DeployWithMetadata(request DeployRequest, meta AppMetadata) error {
 	if err := request.Validate(); err != nil {
 		return err
 	}
 	if err := ValidatePolicy(request.AppName, request.Compose, manager.cfg.DataDir, request.Port); err != nil {
 		return err
+	}
+	if meta.Source == "" {
+		meta.Source = "custom"
 	}
 	lock := manager.lock(request.AppName)
 	if !lock.TryLock() {
@@ -104,6 +119,7 @@ func (manager *Manager) Deploy(request DeployRequest) error {
 		}
 		_ = manager.state.PutApp(request.AppName, system.AppRecord{
 			Domain: request.Domain, Port: request.Port, Status: "deploying",
+			Source: meta.Source, MarketplaceID: meta.MarketplaceID, MarketplaceVersion: meta.MarketplaceVersion,
 		})
 		if err := manager.run(ctx, appDir, "up", "-d"); err != nil {
 			manager.markFailed(request.AppName, err)
@@ -111,6 +127,7 @@ func (manager *Manager) Deploy(request DeployRequest) error {
 		}
 		_ = manager.state.PutApp(request.AppName, system.AppRecord{
 			Domain: request.Domain, Port: request.Port, Status: "running",
+			Source: meta.Source, MarketplaceID: meta.MarketplaceID, MarketplaceVersion: meta.MarketplaceVersion,
 		})
 	}()
 	return nil

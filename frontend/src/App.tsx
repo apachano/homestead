@@ -5,12 +5,16 @@ import { ContainerInventory } from '@/components/ContainerInventory';
 import { StatusBadge } from '@/components/StatusBadge';
 import { UpdateBanner } from '@/components/UpdateBanner';
 import { AppDetailsModal } from '@/modals/AppDetailsModal';
+import { DeleteContainerModal, type DeleteTarget } from '@/modals/DeleteContainerModal';
 import { UpdateModal } from '@/modals/UpdateModal';
 import {
   deleteApp,
+  deleteContainer,
+  deleteImportedProject,
   deployApp,
   getApps,
   getContainers,
+  getImportedApps,
   getMarketplace,
   getSystem,
   getUpdateStatus,
@@ -24,7 +28,7 @@ import {
   stopContainer,
   updateDomain,
 } from '@/services/apiClient';
-import type { AppStack, AppStatus, MarketplaceApp, SystemState } from '@/types/appTypes';
+import type { AppStack, AppStatus, ImportedApp, MarketplaceApp, SystemState } from '@/types/appTypes';
 import type { ContainerOperation, ContainerTelemetry } from '@/types/containerTypes';
 import type { UpdateStatus } from '@/types/updateTypes';
 import { validateAppName, validateDomain, validatePort, validateServerName } from '@/utils/formValidators';
@@ -69,7 +73,10 @@ function HomesteadApp(): JSX.Element {
     docker_reachable: true,
   });
   const [apps, setApps] = createSignal<AppStack[]>([]);
+  const [importedApps, setImportedApps] = createSignal<ImportedApp[]>([]);
   const [containers, setContainers] = createSignal<ContainerTelemetry[]>([]);
+  const [deleteTarget, setDeleteTarget] = createSignal<DeleteTarget | undefined>(undefined);
+  const [isDeletingTarget, setIsDeletingTarget] = createSignal(false);
   const [marketplace, setMarketplace] = createSignal<MarketplaceApp[]>([]);
   const [marketplaceLoaded, setMarketplaceLoaded] = createSignal(false);
   const [page, setPage] = createSignal<'dashboard' | 'marketplace'>('dashboard');
@@ -124,6 +131,11 @@ function HomesteadApp(): JSX.Element {
               ? containerRefreshError.message
               : 'Could not load Docker containers',
           );
+        }
+        try {
+          setImportedApps(await getImportedApps());
+        } catch {
+          // Keep dashboard usable if /api/imports is unavailable on older backends or test mocks.
         }
       } else {
         setContainers([]);
@@ -320,10 +332,71 @@ function HomesteadApp(): JSX.Element {
     if (app) void handleLifecycle(stopApp, app.app_name, 'stopping');
   };
 
+  const openDeleteContainer = (container: ContainerTelemetry): void => {
+    if (container.origin === 'homestead' && container.app_name) {
+      const matchedApp = apps().find((app) => app.app_name === container.app_name);
+      if (matchedApp) {
+        setDeleteTarget({ kind: 'managed-app', name: matchedApp.app_name, projectName: container.project_name, image: container.image });
+        return;
+      }
+      const matchedImport = importedApps().find((imp) => imp.project_name === container.project_name);
+      if (matchedImport) {
+        setDeleteTarget({
+          kind: 'imported-app',
+          name: matchedImport.project_name,
+          projectName: matchedImport.project_name,
+          containerCount: matchedImport.container_count,
+          image: container.image,
+        });
+        return;
+      }
+    }
+    setDeleteTarget({
+      kind: 'foreign-container',
+      name: container.name,
+      id: container.id,
+      projectName: container.project_name || undefined,
+      image: container.image,
+    });
+  };
+
+  const confirmDeleteTarget = async (): Promise<void> => {
+    const target = deleteTarget();
+    if (!target) return;
+    setIsDeletingTarget(true);
+    try {
+      if (target.kind === 'managed-app') {
+        await handleLifecycle(deleteApp, target.name, 'deleting');
+      } else if (target.kind === 'imported-app' && target.projectName) {
+        await deleteImportedProject(target.projectName);
+        setError('');
+        await refresh();
+      } else if (target.kind === 'foreign-container' && target.id) {
+        setPendingContainerOperations((current) => ({ ...current, [target.id as string]: 'deleting' }));
+        try {
+          await deleteContainer(target.id);
+          setError('');
+          await refresh();
+        } finally {
+          setPendingContainerOperations((current) => {
+            const next = { ...current };
+            delete next[target.id as string];
+            return next;
+          });
+        }
+      }
+      setDeleteTarget(undefined);
+    } catch (deleteError) {
+      setError(deleteError instanceof Error ? deleteError.message : 'Delete failed');
+    } finally {
+      setIsDeletingTarget(false);
+    }
+  };
+
   /** Confirms deletion for the app currently shown in the details dialog. */
   const deleteSelectedApp = (): void => {
     const app = selectedApp();
-    if (app) void confirmDelete(app);
+    if (app) setDeleteTarget({ kind: 'managed-app', name: app.app_name });
   };
 
   return (
@@ -436,14 +509,48 @@ function HomesteadApp(): JSX.Element {
                 </div>
                 <p><b>Address:</b> {app.domain}.local</p>
                 <p><b>Port:</b> {app.port}</p>
+                <Show when={app.source === 'marketplace'}>
+                  <p>
+                    <b>Source:</b> Marketplace{app.marketplace_version ? ` v${app.marketplace_version}` : ''}
+                  </p>
+                </Show>
                 <Show when={app.last_error}><p class={styles.appError}>{app.last_error}</p></Show>
               </article>
             );
           }}
         </For>
+        <For each={[...importedApps()].sort((left, right) => left.project_name.localeCompare(right.project_name))}>
+          {(imported) => (
+            <article class={styles.card}>
+              <div class={styles.cardHeader}>
+                <h3>{imported.project_name}</h3>
+                <span class={styles.status}>Imported</span>
+              </div>
+              <p>
+                <b>Containers:</b> {imported.container_count}
+              </p>
+              <button
+                type="button"
+                class={styles.secondaryButton}
+                aria-label={`Delete imported app ${imported.project_name}`}
+                disabled={!system().docker_reachable}
+                onClick={() =>
+                  setDeleteTarget({
+                    kind: 'imported-app',
+                    name: imported.project_name,
+                    projectName: imported.project_name,
+                    containerCount: imported.container_count,
+                  })
+                }
+              >
+                Delete app
+              </button>
+            </article>
+          )}
+        </For>
       </section>
 
-      <Show when={apps().length === 0}>
+      <Show when={apps().length === 0 && importedApps().length === 0}>
         <section class={styles.empty}>No applications deployed yet.</section>
       </Show>
 
@@ -454,11 +561,22 @@ function HomesteadApp(): JSX.Element {
         onStart={(containerID) => void handleContainerOperation(containerID, 'starting')}
         onStop={(containerID) => void handleContainerOperation(containerID, 'stopping')}
         onImport={(containerID) => void handleContainerOperation(containerID, 'importing')}
+        onDelete={openDeleteContainer}
       />
 
       <Show when={deployOpen()}>
         <DeployModal onClose={() => setDeployOpen(false)} onDeployed={() => void refresh()} onError={setError} />
       </Show>
+      </Show>
+      <Show when={deleteTarget()}>
+        {(target) => (
+          <DeleteContainerModal
+            target={target()}
+            isDeleting={isDeletingTarget()}
+            onConfirm={() => void confirmDeleteTarget()}
+            onClose={() => setDeleteTarget(undefined)}
+          />
+        )}
       </Show>
       <Show when={updateModalOpen()}>
         <UpdateModal
@@ -487,12 +605,6 @@ function HomesteadApp(): JSX.Element {
       </Show>
     </main>
   );
-
-  /** Confirms destructive removal before scheduling app deletion. */
-  async function confirmDelete(app: AppStack): Promise<void> {
-    if (!window.confirm(`Delete ${app.app_name}? Its volumes will be deleted.`)) return;
-    await handleLifecycle(deleteApp, app.app_name, 'deleting');
-  }
 }
 
 /** Renders approved catalog apps and one-click install controls. */

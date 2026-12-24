@@ -1,4 +1,4 @@
-import type { AppLogs, AppStack, MarketplaceApp, SystemState } from '@/types/appTypes';
+import type { AppLogs, AppStack, ImportedApp, MarketplaceApp, SystemState } from '@/types/appTypes';
 import { isContainerTelemetry, type ContainerTelemetry } from '@/types/containerTypes';
 import type { UpdateChannel, UpdateStatus } from '@/types/updateTypes';
 import { isRecord } from '@/utils/typeGuards';
@@ -198,6 +198,36 @@ export async function stopContainer(containerID: string): Promise<void> {
  */
 export async function importContainer(containerID: string): Promise<void> {
   await mutate('POST', `/api/containers/${encodeURIComponent(containerID)}/import`);
+}
+
+/**
+ * Deletes an unmanaged or single-container imported container (or delegates a single-container app).
+ * @param containerID - Docker container ID.
+ * @returns A promise that resolves when deletion is accepted.
+ */
+export async function deleteContainer(containerID: string): Promise<void> {
+  await mutate('DELETE', `/api/containers/${encodeURIComponent(containerID)}`);
+}
+
+/**
+ * Fetches imported Compose projects with their discovered container counts.
+ * @returns Imported project summaries.
+ * @throws If the API request fails.
+ */
+export async function getImportedApps(): Promise<ImportedApp[]> {
+  const response = await fetch('/api/imports');
+  if (!response.ok) throw new Error('Could not load imported apps');
+  return await response.json() as ImportedApp[];
+}
+
+/**
+ * Deletes all containers belonging to an imported Compose project and removes its Homestead record.
+ * External Compose files and Docker volumes are preserved.
+ * @param projectName - Docker Compose project name.
+ * @returns A promise that resolves when deletion is accepted.
+ */
+export async function deleteImportedProject(projectName: string): Promise<void> {
+  await mutate('DELETE', `/api/imports/${encodeURIComponent(projectName)}`);
 }
 
 /**

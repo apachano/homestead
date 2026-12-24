@@ -13,10 +13,11 @@ interface ContainerInventoryProps {
   readonly onStart: (containerID: string) => void;
   readonly onStop: (containerID: string) => void;
   readonly onImport: (containerID: string) => void;
+  readonly onDelete?: (container: ContainerTelemetry) => void;
 }
 
 /**
- * Shows all Docker containers and exposes direct lifecycle and import actions.
+ * Shows all Docker containers and exposes direct lifecycle, import, and delete actions.
  * @param props - Container data, operation state, and action handlers.
  * @returns The container inventory section, or nothing when there are no containers.
  */
@@ -40,6 +41,15 @@ export function ContainerInventory(props: ContainerInventoryProps): JSX.Element 
               const stopIsProtected = (): boolean => isActive() && isProtectedInfrastructure();
               const canStartOrStop = (): boolean =>
                 container.status !== 'restarting' && container.status !== 'removing';
+              const canDelete = (): boolean => {
+                if (container.can_delete !== undefined) return container.can_delete;
+                return !isProtectedInfrastructure() && container.status !== 'removing';
+              };
+              const deleteDisabledReason = (): string | undefined => {
+                if (container.delete_disabled_reason) return container.delete_disabled_reason;
+                if (isProtectedInfrastructure()) return 'Homestead infrastructure containers cannot be deleted';
+                return undefined;
+              };
               const statusText = (): string => {
                 if (operation() === 'starting') return 'Starting...';
                 if (operation() === 'stopping') return 'Stopping...';
@@ -60,6 +70,9 @@ export function ContainerInventory(props: ContainerInventoryProps): JSX.Element 
                   <p>
                     Origin: <strong>{container.origin === 'foreign' ? 'Foreign' : 'Homestead managed'}</strong>
                   </p>
+                  <Show when={container.image}>
+                    <p>Image: {container.image}</p>
+                  </Show>
                   <Show when={container.project_name}>
                     <p>Compose project: {container.project_name}</p>
                   </Show>
@@ -83,6 +96,18 @@ export function ContainerInventory(props: ContainerInventoryProps): JSX.Element 
                         onClick={() => props.onImport(container.id)}
                       >
                         {operation() === 'importing' ? 'Importing...' : 'Import'}
+                      </button>
+                    </Show>
+                    <Show when={props.onDelete}>
+                      <button
+                        type="button"
+                        class={appStyles.secondaryButton}
+                        aria-label={`${operation() === 'deleting' ? 'Deleting' : 'Delete'} ${container.name}`}
+                        title={deleteDisabledReason()}
+                        disabled={isBusy() || !props.dockerReachable() || !canDelete()}
+                        onClick={() => props.onDelete?.(container)}
+                      >
+                        {operation() === 'deleting' ? 'Deleting...' : 'Delete'}
                       </button>
                     </Show>
                   </div>

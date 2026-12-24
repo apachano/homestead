@@ -42,6 +42,78 @@ func TestImportRejectsAlreadyManagedComposeProject(t *testing.T) {
 	}
 }
 
+func TestDeleteEligibilityAndStackGuards(t *testing.T) {
+	tests := []struct {
+		name      string
+		project   string
+		appName   string
+		managed   bool
+		status    string
+		count     int
+		wantAllow bool
+	}{
+		{name: "infrastructure protected", project: "homestead", managed: true, status: "running", count: 1, wantAllow: false},
+		{name: "removing disabled", project: "outside", status: "removing", count: 1, wantAllow: false},
+		{name: "multi-container managed stack disabled", project: "pantry", appName: "pantry-abc", managed: true, status: "running", count: 2, wantAllow: false},
+		{name: "single-container managed app allowed", project: "homestead-web", appName: "web", managed: true, status: "running", count: 1, wantAllow: true},
+		{name: "foreign container allowed", project: "outside", status: "running", count: 2, wantAllow: true},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			got, reason := deleteEligibility(test.project, test.appName, test.managed, test.status, test.count)
+			if got != test.wantAllow {
+				t.Fatalf("deleteEligibility = %t (reason=%q), want %t", got, reason, test.wantAllow)
+			}
+			if !got && reason == "" {
+				t.Fatal("disabled delete must include a human-readable reason")
+			}
+		})
+	}
+}
+
+func TestDeleteForeignContainerDoesNotPassVolumesFlag(t *testing.T) {
+	var calls [][]string
+	manager := newTestManager(t, &fakeCommandRunner{output: func(_ context.Context, req commandRequest) ([]byte, error) {
+		calls = append(calls, req.arguments)
+		if req.arguments[0] == "inspect" {
+			return []byte("{}\ntrue\nfalse\n"), nil
+		}
+		return nil, nil
+	}})
+
+	if _, err := manager.Delete(context.Background(), "a1b2c3d4e5f6"); err != nil {
+		t.Fatal(err)
+	}
+	if len(calls) != 3 || calls[1][0] != "stop" || calls[2][0] != "rm" {
+		t.Fatalf("unexpected Docker commands: %v", calls)
+	}
+	for _, arg := range calls[2] {
+		if arg == "-v" || arg == "--volumes" {
+			t.Fatalf("foreign container delete must not pass volume removal flag: %v", calls[2])
+		}
+	}
+}
+
+func TestDeleteMultiContainerImportedStackRejected(t *testing.T) {
+	manager := newTestManager(t, &fakeCommandRunner{output: func(_ context.Context, req commandRequest) ([]byte, error) {
+		switch req.arguments[0] {
+		case "inspect":
+			return []byte("{\"com.docker.compose.project\":\"pantry\"}\ntrue\nfalse\n"), nil
+		case "ps":
+			return []byte("aaa111222333\nbbb444555666\n"), nil
+		default:
+			t.Fatalf("unexpected command: %v", req.arguments)
+			return nil, nil
+		}
+	}})
+	if err := manager.state.PutImportedProject("pantry", system.ImportedProject{AppName: "pantry-abc12345"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := manager.Delete(context.Background(), "a1b2c3d4e5f6"); !errors.Is(err, ErrPartOfStack) {
+		t.Fatalf("expected ErrPartOfStack, got %v", err)
+	}
+}
+
 func TestImportRejectsInvalidAndOversizedComposeOutput(t *testing.T) {
 	composeFile := filepath.Join(t.TempDir(), "docker-compose.yml")
 	if err := os.WriteFile(composeFile, []byte("services:\n  web:\n    image: nginx\n"), 0o600); err != nil {

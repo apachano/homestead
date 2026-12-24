@@ -5,17 +5,20 @@ export const CONTAINER_STATUSES = ['created', 'running', 'paused', 'restarting',
 /** Union of container states exposed by the telemetry API. */
 export type ContainerStatus = (typeof CONTAINER_STATUSES)[number];
 /** In-flight action shown for a discovered Docker container. */
-export type ContainerOperation = 'starting' | 'stopping' | 'importing';
+export type ContainerOperation = 'starting' | 'stopping' | 'importing' | 'deleting';
 
 /** Wire representation of a Docker container discovered by Homestead. */
 export interface ContainerTelemetry {
   readonly id: string;
   readonly name: string;
+  readonly image?: string;
   readonly app_name: string;
   readonly project_name: string;
   readonly origin: 'homestead' | 'foreign';
   readonly status: ContainerStatus;
   readonly can_import: boolean;
+  readonly can_delete?: boolean;
+  readonly delete_disabled_reason?: string;
   readonly cpu_percent: number;
   readonly memory_bytes: number;
   readonly network_rx_bytes: number;
@@ -31,11 +34,14 @@ export function isContainerTelemetry(value: unknown): value is ContainerTelemetr
   return isRecord(value) &&
     typeof value.id === 'string' &&
     typeof value.name === 'string' &&
+    (value.image === undefined || typeof value.image === 'string') &&
     typeof value.app_name === 'string' &&
     typeof value.project_name === 'string' &&
     (value.origin === 'homestead' || value.origin === 'foreign') &&
     CONTAINER_STATUSES.some((status) => status === value.status) &&
     typeof value.can_import === 'boolean' &&
+    (value.can_delete === undefined || typeof value.can_delete === 'boolean') &&
+    (value.delete_disabled_reason === undefined || typeof value.delete_disabled_reason === 'string') &&
     typeof value.cpu_percent === 'number' &&
     Number.isFinite(value.cpu_percent) &&
     typeof value.memory_bytes === 'number' &&

@@ -5,6 +5,7 @@
       "name": "Nginx",
       "description": "A lightweight web server with the default Nginx welcome page.",
       "category": "Web",
+      "version": "1.0.0",
       "app_name": "nginx-demo",
       "domain": "nginx-demo",
       "port": 8082,

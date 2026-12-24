@@ -12,13 +12,18 @@ import (
 )
 
 type fakeContainerManager struct {
-	containers []docker.Container
-	listErr    error
-	startErr   error
-	stopErr    error
-	imported   system.ImportedProject
-	project    string
-	importErr  error
+	containers    []docker.Container
+	listErr       error
+	startErr      error
+	stopErr       error
+	deleteResult  docker.DeleteResult
+	deleteErr     error
+	imports       []docker.ImportedApp
+	listImportErr error
+	delImportErr  error
+	imported      system.ImportedProject
+	project       string
+	importErr     error
 }
 
 func (manager *fakeContainerManager) List(context.Context) ([]docker.Container, error) {
@@ -31,6 +36,18 @@ func (manager *fakeContainerManager) Start(context.Context, string) error {
 
 func (manager *fakeContainerManager) Stop(context.Context, string) error {
 	return manager.stopErr
+}
+
+func (manager *fakeContainerManager) Delete(context.Context, string) (docker.DeleteResult, error) {
+	return manager.deleteResult, manager.deleteErr
+}
+
+func (manager *fakeContainerManager) ListImportedApps(context.Context) ([]docker.ImportedApp, error) {
+	return manager.imports, manager.listImportErr
+}
+
+func (manager *fakeContainerManager) DeleteImportedProject(context.Context, string) error {
+	return manager.delImportErr
 }
 
 func (manager *fakeContainerManager) Import(context.Context, string) (system.ImportedProject, string, error) {
@@ -142,6 +159,35 @@ func TestImportContainerHTTPStatuses(t *testing.T) {
 
 			if response.Code != test.wantStatus {
 				t.Fatalf("POST import status = %d, want %d: %s", response.Code, test.wantStatus, response.Body)
+			}
+		})
+	}
+}
+
+func TestDeleteContainerHTTPStatuses(t *testing.T) {
+	tests := []struct {
+		name       string
+		deleteErr  error
+		wantStatus int
+	}{
+		{name: "deleted", wantStatus: http.StatusAccepted},
+		{name: "invalid ID", deleteErr: docker.ErrInvalidContainerID, wantStatus: http.StatusBadRequest},
+		{name: "missing", deleteErr: docker.ErrContainerNotFound, wantStatus: http.StatusNotFound},
+		{name: "protected", deleteErr: docker.ErrProtectedContainer, wantStatus: http.StatusConflict},
+		{name: "part of stack", deleteErr: docker.ErrPartOfStack, wantStatus: http.StatusConflict},
+		{name: "unavailable", deleteErr: docker.ErrDockerUnavailable, wantStatus: http.StatusServiceUnavailable},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			router := newContainerTestRouter(t, &fakeContainerManager{deleteErr: test.deleteErr})
+			request := httptest.NewRequest(http.MethodDelete, "http://localhost/api/containers/a1b2c3d4e5f6", nil)
+			request.Header.Set("Content-Type", "application/json")
+			response := httptest.NewRecorder()
+
+			router.ServeHTTP(response, request)
+
+			if response.Code != test.wantStatus {
+				t.Fatalf("DELETE container status = %d, want %d: %s", response.Code, test.wantStatus, response.Body)
 			}
 		})
 	}

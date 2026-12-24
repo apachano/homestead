@@ -63,6 +63,9 @@ type containerManager interface {
 	List(context.Context) ([]docker.Container, error)
 	Start(context.Context, string) error
 	Stop(context.Context, string) error
+	Delete(context.Context, string) (docker.DeleteResult, error)
+	ListImportedApps(context.Context) ([]docker.ImportedApp, error)
+	DeleteImportedProject(context.Context, string) error
 	Import(context.Context, string) (system.ImportedProject, string, error)
 }
 
@@ -104,9 +107,12 @@ func (router *Router) routes() {
 	router.mux.HandleFunc("POST /api/updates/rollback", router.handleUpdateRollback)
 	router.mux.HandleFunc("GET /api/updates/events", router.handleUpdateEvents)
 	router.mux.HandleFunc("GET /api/apps", router.handleApps)
+	router.mux.HandleFunc("GET /api/imports", router.handleImports)
+	router.mux.HandleFunc("DELETE /api/imports/{project}", router.handleDeleteImport)
 	router.mux.HandleFunc("GET /api/containers", router.handleContainers)
 	router.mux.HandleFunc("POST /api/containers/{id}/start", router.handleStartContainer)
 	router.mux.HandleFunc("POST /api/containers/{id}/stop", router.handleStopContainer)
+	router.mux.HandleFunc("DELETE /api/containers/{id}", router.handleDeleteContainer)
 	router.mux.HandleFunc("POST /api/containers/{id}/import", router.handleImportContainer)
 	router.mux.HandleFunc("GET /api/apps/{name}/logs", router.handleAppLogs)
 	router.mux.HandleFunc("POST /api/apps", router.handleDeploy)
@@ -337,6 +343,9 @@ type appResponse struct {
 	Status              string `json:"status"`
 	LastError           string `json:"last_error"`
 	OperationInProgress bool   `json:"operation_in_progress"`
+	Source              string `json:"source,omitempty"`
+	MarketplaceID       string `json:"marketplace_id,omitempty"`
+	MarketplaceVersion  string `json:"marketplace_version,omitempty"`
 }
 
 // handleApps returns summaries for all persisted application stacks.
@@ -344,13 +353,85 @@ func (router *Router) handleApps(w http.ResponseWriter, r *http.Request) {
 	state := router.state.Snapshot()
 	apps := make([]appResponse, 0, len(state.Apps))
 	for name, app := range state.Apps {
+		source := app.Source
+		if source == "" {
+			source = "custom"
+		}
 		apps = append(apps, appResponse{
 			AppName: name, Domain: app.Domain, Port: app.Port,
 			Status: app.Status, LastError: app.LastError,
 			OperationInProgress: router.manager.IsBusy(name),
+			Source:              source,
+			MarketplaceID:       app.MarketplaceID,
+			MarketplaceVersion:  app.MarketplaceVersion,
 		})
 	}
 	writeJSON(w, http.StatusOK, apps)
+}
+
+// handleImports returns imported Compose projects with their current container counts.
+func (router *Router) handleImports(w http.ResponseWriter, r *http.Request) {
+	imports, err := router.docker.ListImportedApps(r.Context())
+	if err != nil {
+		slog.Error("could not list imported Compose projects", "error", err)
+		if errors.Is(err, docker.ErrDockerUnavailable) {
+			writeServiceError(w, http.StatusServiceUnavailable, "Docker container listing is unavailable")
+			return
+		}
+		writeInternalError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, imports)
+}
+
+// handleDeleteImport removes an imported project's containers and Homestead record.
+func (router *Router) handleDeleteImport(w http.ResponseWriter, r *http.Request) {
+	if err := router.docker.DeleteImportedProject(r.Context(), r.PathValue("project")); err != nil {
+		switch {
+		case errors.Is(err, docker.ErrContainerNotFound):
+			writeServiceError(w, http.StatusNotFound, "imported project not found")
+		case errors.Is(err, docker.ErrDockerUnavailable):
+			writeServiceError(w, http.StatusServiceUnavailable, "Docker container operation is unavailable")
+		default:
+			slog.Error("could not delete imported Compose project", "project", r.PathValue("project"), "error", err)
+			writeInternalError(w, err)
+		}
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]string{"status": "deleted"})
+}
+
+// handleDeleteContainer removes a single unmanaged or single-container imported container,
+// or delegates a single-container Homestead app deletion to compose.Manager.
+func (router *Router) handleDeleteContainer(w http.ResponseWriter, r *http.Request) {
+	result, err := router.docker.Delete(r.Context(), r.PathValue("id"))
+	if err != nil {
+		switch {
+		case errors.Is(err, docker.ErrInvalidContainerID):
+			writeServiceError(w, http.StatusBadRequest, "invalid container ID")
+		case errors.Is(err, docker.ErrContainerNotFound):
+			writeServiceError(w, http.StatusNotFound, "container not found")
+		case errors.Is(err, docker.ErrProtectedContainer):
+			writeServiceError(w, http.StatusConflict, "Homestead infrastructure containers cannot be deleted")
+		case errors.Is(err, docker.ErrPartOfStack):
+			writeServiceError(w, http.StatusConflict, "container belongs to a multi-container stack; delete the whole app instead")
+		case errors.Is(err, docker.ErrDockerUnavailable):
+			writeServiceError(w, http.StatusServiceUnavailable, "Docker container operation is unavailable")
+		default:
+			slog.Error("Docker container delete failed", "container_id", r.PathValue("id"), "error", err)
+			writeInternalError(w, err)
+		}
+		return
+	}
+	if result.DelegatedAppName != "" {
+		if err := router.manager.Delete(result.DelegatedAppName); err != nil {
+			writeManagerError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusAccepted, map[string]string{"status": "deleting"})
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]string{"status": "deleted"})
 }
 
 // handleContainers returns all discovered Docker containers and their origin.
@@ -503,7 +584,12 @@ func (router *Router) handleMarketplaceInstall(w http.ResponseWriter, r *http.Re
 		Domain:  app.Domain,
 		Port:    app.Port,
 	}
-	if err := router.manager.Deploy(request); err != nil {
+	meta := compose.AppMetadata{
+		Source:             "marketplace",
+		MarketplaceID:      app.ID,
+		MarketplaceVersion: app.Version,
+	}
+	if err := router.manager.DeployWithMetadata(request, meta); err != nil {
 		writeManagerError(w, err)
 		return
 	}
