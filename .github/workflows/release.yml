@@ -1,0 +1,191 @@
+name: Release Homestead Manager
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: Release channel
+        required: true
+        default: stable
+        type: choice
+        options:
+          - stable
+          - beta
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: backend/go.mod
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install frontend dependencies and build
+        run: |
+          cd frontend && npm ci && npm run build
+          rm -rf ../backend/internal/api/static/*
+          mkdir -p ../backend/internal/api/static
+          cp -R dist/. ../backend/internal/api/static/
+
+      - name: Run pre-commit checks
+        run: make pre-commit
+
+      - name: Build release artifacts
+        id: build_release
+        env:
+          INPUT_CHANNEL: ${{ github.event.inputs.channel || '' }}
+          RAW_TAG: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$RAW_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "Invalid release tag format: ${RAW_TAG}" >&2
+            exit 1
+          fi
+          VERSION="${RAW_TAG#v}"
+          if [ -n "$INPUT_CHANNEL" ]; then
+            if [ "$INPUT_CHANNEL" != "stable" ] && [ "$INPUT_CHANNEL" != "beta" ]; then
+              echo "Invalid channel: ${INPUT_CHANNEL}" >&2
+              exit 1
+            fi
+            CHANNEL="$INPUT_CHANNEL"
+          elif [[ "$VERSION" == *-* ]]; then
+            CHANNEL="beta"
+          else
+            CHANNEL="stable"
+          fi
+          if [ "$CHANNEL" = "beta" ]; then
+            IS_PRERELEASE="true"
+            MANIFEST_NAME="manager-release-beta.json"
+          else
+            IS_PRERELEASE="false"
+            MANIFEST_NAME="manager-release.json"
+          fi
+          echo "channel=${CHANNEL}" >> "$GITHUB_OUTPUT"
+          echo "prerelease=${IS_PRERELEASE}" >> "$GITHUB_OUTPUT"
+          echo "manifest_name=${MANIFEST_NAME}" >> "$GITHUB_OUTPUT"
+
+          COMMIT="$(git rev-parse --short HEAD)"
+          BUILD_TIME="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          EXPIRES_AT="$(date -u -d '+90 days' +%Y-%m-%dT%H:%M:%SZ)"
+          mkdir -p dist-release
+
+          LDFLAGS="-s -w -X homestead/internal/buildinfo.Version=${VERSION} -X homestead/internal/buildinfo.Commit=${COMMIT} -X homestead/internal/buildinfo.BuildTime=${BUILD_TIME}"
+          for ARCH in amd64 arm64; do
+            STAGE="dist-release/stage-${ARCH}"
+            mkdir -p "$STAGE"
+            (cd backend && CGO_ENABLED=0 GOOS=linux GOARCH="$ARCH" go build -ldflags "$LDFLAGS" -o "../${STAGE}/homestead-manager" ./cmd/homestead-manager)
+            (cd backend && CGO_ENABLED=0 GOOS=linux GOARCH="$ARCH" go build -ldflags "$LDFLAGS" -o "../${STAGE}/homestead-updater" ./cmd/homestead-updater)
+            tar -C "$STAGE" -czf "dist-release/homestead-manager-linux-${ARCH}.tar.gz" homestead-manager
+            tar -C "$STAGE" -czf "dist-release/homestead-updater-linux-${ARCH}.tar.gz" homestead-updater
+          done
+
+          SHA_AMD64="$(sha256sum dist-release/homestead-manager-linux-amd64.tar.gz | awk '{print $1}')"
+          SIZE_AMD64="$(stat -c%s dist-release/homestead-manager-linux-amd64.tar.gz)"
+          SHA_ARM64="$(sha256sum dist-release/homestead-manager-linux-arm64.tar.gz | awk '{print $1}')"
+          SIZE_ARM64="$(stat -c%s dist-release/homestead-manager-linux-arm64.tar.gz)"
+
+          CHANNEL="$CHANNEL" \
+          VERSION="$VERSION" \
+          BUILD_TIME="$BUILD_TIME" \
+          EXPIRES_AT="$EXPIRES_AT" \
+          RAW_TAG="$RAW_TAG" \
+          REPO="$REPO" \
+          MANIFEST_NAME="$MANIFEST_NAME" \
+          SHA_AMD64="$SHA_AMD64" \
+          SIZE_AMD64="$SIZE_AMD64" \
+          SHA_ARM64="$SHA_ARM64" \
+          SIZE_ARM64="$SIZE_ARM64" \
+          python3 - <<'PYEOF'
+          import json
+          import os
+
+          raw_tag = os.environ["RAW_TAG"]
+          base_url = f"https://github.com/{os.environ['REPO']}/releases/download/{raw_tag}"
+          manifest = {
+              "schema_version": 1,
+              "channel": os.environ["CHANNEL"],
+              "version": os.environ["VERSION"],
+              "released_at": os.environ["BUILD_TIME"],
+              "expires_at": os.environ["EXPIRES_AT"],
+              "min_supported_version": "0.0.0",
+              "release_notes": f"Homestead Manager {raw_tag}",
+              "artifacts": {
+                  "linux/amd64": {
+                      "url": f"{base_url}/homestead-manager-linux-amd64.tar.gz",
+                      "sha256": os.environ["SHA_AMD64"],
+                      "size": int(os.environ["SIZE_AMD64"]),
+                  },
+                  "linux/arm64": {
+                      "url": f"{base_url}/homestead-manager-linux-arm64.tar.gz",
+                      "sha256": os.environ["SHA_ARM64"],
+                      "size": int(os.environ["SIZE_ARM64"]),
+                  },
+              },
+          }
+          manifest_path = os.path.join("dist-release", os.environ["MANIFEST_NAME"])
+          with open(manifest_path, "w", encoding="utf-8") as handle:
+              json.dump(manifest, handle, indent=2)
+              handle.write("\n")
+          PYEOF
+
+      - name: Sign release manifest
+        env:
+          SIGNING_KEY: ${{ secrets.HOMESTEAD_RELEASE_SIGNING_KEY }}
+          MANIFEST_NAME: ${{ steps.build_release.outputs.manifest_name }}
+        run: |
+          set -euo pipefail
+          if [ -z "$SIGNING_KEY" ]; then
+            echo "HOMESTEAD_RELEASE_SIGNING_KEY secret is not configured" >&2
+            exit 1
+          fi
+          KEY_FILE="$(mktemp)"
+          trap 'rm -f "$KEY_FILE"' EXIT
+          printf '%s\n' "$SIGNING_KEY" > "$KEY_FILE"
+          openssl pkeyutl -sign -inkey "$KEY_FILE" -rawin -in "dist-release/${MANIFEST_NAME}" | base64 -w0 > "dist-release/${MANIFEST_NAME}.sig"
+          printf '\n' >> "dist-release/${MANIFEST_NAME}.sig"
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          prerelease: ${{ steps.build_release.outputs.prerelease == 'true' }}
+          files: |
+            dist-release/homestead-manager-linux-amd64.tar.gz
+            dist-release/homestead-manager-linux-arm64.tar.gz
+            dist-release/homestead-updater-linux-amd64.tar.gz
+            dist-release/homestead-updater-linux-arm64.tar.gz
+            dist-release/${{ steps.build_release.outputs.manifest_name }}
+            dist-release/${{ steps.build_release.outputs.manifest_name }}.sig
+          generate_release_notes: true
+
+      - name: Update rolling beta channel manifest
+        if: steps.build_release.outputs.channel == 'beta'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if gh release view beta >/dev/null 2>&1; then
+            gh release upload beta dist-release/manager-release-beta.json dist-release/manager-release-beta.json.sig --clobber
+          else
+            gh release create beta dist-release/manager-release-beta.json dist-release/manager-release-beta.json.sig \
+              --prerelease --title "Beta Channel" --notes "Rolling signed manifest for the beta update channel."
+          fi

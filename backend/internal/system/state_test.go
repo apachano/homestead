@@ -45,4 +45,24 @@ func TestStateStorePersistsAndUpdates(t *testing.T) {
 	if err := json.Unmarshal(data, &decoded); err != nil {
 		t.Fatal(err)
 	}
+	if decoded.SchemaVersion != CurrentSchemaVersion {
+		t.Fatalf("schema_version = %d, want %d", decoded.SchemaVersion, CurrentSchemaVersion)
+	}
+}
+
+// TestStateStoreDefaultsLegacySchemaVersion verifies pre-versioned state files remain readable.
+func TestStateStoreDefaultsLegacySchemaVersion(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	legacy := `{"server_name":"legacy","is_configured":true,"apps":{},"imported_projects":{}}`
+	if err := os.WriteFile(path, []byte(legacy), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := NewStateStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := store.Snapshot()
+	if state.SchemaVersion != CurrentSchemaVersion || state.ServerName != "legacy" {
+		t.Fatalf("unexpected migrated state: %+v", state)
+	}
 }
