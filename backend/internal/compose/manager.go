@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -27,6 +28,8 @@ var (
 	ErrNotFound = errors.New("not found")
 	// ErrReadOnly indicates that an app's Compose file is managed by the Marketplace and cannot be edited directly.
 	ErrReadOnly = errors.New("marketplace-managed app Compose is read-only; detach to customize")
+	// ErrNotMarketplace indicates a Marketplace-only action was attempted on a custom app.
+	ErrNotMarketplace = errors.New("app is not managed by the Marketplace")
 )
 
 const (
@@ -184,39 +187,47 @@ func (manager *Manager) Update(name string) error {
 	if !system.IsValidDNSLabel(name) {
 		return ErrNotFound
 	}
-	app, exists := manager.app(name)
-	if !exists {
-		return ErrNotFound
-	}
-	if app.Source == "marketplace" {
-		return ErrReadOnly
-	}
 	lock := manager.lock(name)
 	if !lock.TryLock() {
 		return ErrConflict
+	}
+	app, exists := manager.app(name)
+	if !exists {
+		lock.Unlock()
+		return ErrNotFound
+	}
+	if app.Source == "marketplace" {
+		lock.Unlock()
+		return ErrReadOnly
 	}
 	go func() {
 		defer lock.Unlock()
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 		defer cancel()
+		previousStatus := stableRuntimeStatus(app.Status)
 		app.Status = "updating"
 		app.LastError = ""
+		app.UpdateError = ""
 		if err := manager.state.PutApp(name, app); err != nil {
 			slog.Error("could not persist updating state for app", "app", name, "error", err)
 			return
 		}
 		appDir := filepath.Join(manager.cfg.DataDir, "apps", name)
 		if err := manager.run(ctx, appDir, "pull"); err != nil {
-			app.Status = "failed"
-			app.LastError = err.Error()
+			slog.Error("app update pull failed", "app", name, "error", err)
+			app.Status = previousStatus
+			app.LastError = ""
+			app.UpdateError = summarizeUpdateError(err, previousStatus, true)
 			if saveErr := manager.state.PutApp(name, app); saveErr != nil {
-				slog.Error("could not persist failed state after app pull", "app", name, "error", saveErr)
+				slog.Error("could not persist update failure state after app pull", "app", name, "error", saveErr)
 			}
 			return
 		}
 		if err := manager.run(ctx, appDir, "up", "-d"); err != nil {
+			slog.Error("app update apply failed", "app", name, "error", err)
 			app.Status = "failed"
-			app.LastError = err.Error()
+			app.UpdateError = summarizeUpdateError(err, previousStatus, false)
+			app.LastError = app.UpdateError
 			if saveErr := manager.state.PutApp(name, app); saveErr != nil {
 				slog.Error("could not persist failed state after app update", "app", name, "error", saveErr)
 			}
@@ -224,17 +235,155 @@ func (manager *Manager) Update(name string) error {
 		}
 		app.Status = "running"
 		app.LastError = ""
+		app.UpdateError = ""
 		if err := manager.state.PutApp(name, app); err != nil {
 			slog.Error("could not persist running state after app update", "app", name, "error", err)
 		}
-		manager.lockMux.Lock()
-		hook := manager.onProjectUpdated
-		manager.lockMux.Unlock()
-		if hook != nil {
-			hook("homestead-" + name)
-		}
+		manager.notifyProjectUpdated("homestead-" + name)
 	}()
 	return nil
+}
+
+// Detach converts a Marketplace-managed app into a custom app so users can edit its Compose file
+// and perform Tier 2 image refreshes without future catalog upgrades overwriting their changes.
+func (manager *Manager) Detach(name string) error {
+	if !system.IsValidDNSLabel(name) {
+		return ErrNotFound
+	}
+	lock := manager.lock(name)
+	if !lock.TryLock() {
+		return ErrConflict
+	}
+	defer lock.Unlock()
+	app, exists := manager.app(name)
+	if !exists {
+		return ErrNotFound
+	}
+	if app.Source != "marketplace" {
+		return ErrNotMarketplace
+	}
+	app.Source = "custom"
+	app.MarketplaceID = ""
+	app.MarketplaceVersion = ""
+	app.UpdateError = ""
+	return manager.state.PutApp(name, app)
+}
+
+// UpgradeMarketplace backs up the current docker-compose.yml, validates and atomically replaces it
+// with the new catalog template, pulls images, reapplies the stack, and updates the stored version.
+// On failure, the previous Compose file is restored automatically.
+func (manager *Manager) UpgradeMarketplace(name, composeYAML, marketplaceID, version string) error {
+	if !system.IsValidDNSLabel(name) {
+		return ErrNotFound
+	}
+	if strings.TrimSpace(composeYAML) == "" {
+		return fmt.Errorf("compose cannot be empty")
+	}
+	if len(composeYAML) > maxComposeFileBytes {
+		return fmt.Errorf("compose exceeds %d bytes", maxComposeFileBytes)
+	}
+	lock := manager.lock(name)
+	if !lock.TryLock() {
+		return ErrConflict
+	}
+	app, exists := manager.app(name)
+	if !exists {
+		lock.Unlock()
+		return ErrNotFound
+	}
+	if app.Source != "marketplace" {
+		lock.Unlock()
+		return ErrNotMarketplace
+	}
+	if err := ValidatePolicy(name, composeYAML, manager.cfg.DataDir, app.Port); err != nil {
+		lock.Unlock()
+		return err
+	}
+	appDir := filepath.Join(manager.cfg.DataDir, "apps", name)
+	composePath := filepath.Join(appDir, "docker-compose.yml")
+	previousYAML, err := os.ReadFile(composePath)
+	if err != nil {
+		lock.Unlock()
+		if errors.Is(err, os.ErrNotExist) {
+			return ErrNotFound
+		}
+		return fmt.Errorf("read existing Compose file: %w", err)
+	}
+	if err := writeFileAtomic(composePath, []byte(composeYAML), 0o600); err != nil {
+		lock.Unlock()
+		return fmt.Errorf("write upgraded Compose file: %w", err)
+	}
+	go func() {
+		defer lock.Unlock()
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+		defer cancel()
+		previousStatus := stableRuntimeStatus(app.Status)
+		app.Status = "updating"
+		app.LastError = ""
+		app.UpdateError = ""
+		if err := manager.state.PutApp(name, app); err != nil {
+			slog.Error("could not persist updating state for Marketplace upgrade", "app", name, "error", err)
+			if restoreErr := writeFileAtomic(composePath, previousYAML, 0o600); restoreErr != nil {
+				slog.Error("could not restore previous Compose after state write failure", "app", name, "error", restoreErr)
+			}
+			return
+		}
+		if err := manager.run(ctx, appDir, "pull"); err != nil {
+			slog.Error("Marketplace upgrade pull failed", "app", name, "version", version, "error", err)
+			if restoreErr := writeFileAtomic(composePath, previousYAML, 0o600); restoreErr != nil {
+				slog.Error("could not restore previous Compose after Marketplace pull failure", "app", name, "error", restoreErr)
+				app.Status = "failed"
+				app.UpdateError = summarizeUpdateError(err, previousStatus, false)
+				app.LastError = app.UpdateError
+			} else {
+				app.Status = previousStatus
+				app.LastError = ""
+				app.UpdateError = summarizeUpdateError(err, previousStatus, true)
+			}
+			if saveErr := manager.state.PutApp(name, app); saveErr != nil {
+				slog.Error("could not persist update failure state after Marketplace pull", "app", name, "error", saveErr)
+			}
+			return
+		}
+		if err := manager.run(ctx, appDir, "up", "-d", "--remove-orphans"); err != nil {
+			slog.Error("Marketplace upgrade apply failed", "app", name, "version", version, "error", err)
+			restored, detail := manager.rollbackComposeWithStatus(appDir, composePath, previousYAML, previousStatus, err)
+			if restored {
+				app.Status = previousStatus
+				app.LastError = ""
+				app.UpdateError = summarizeUpdateError(err, previousStatus, true)
+			} else {
+				slog.Error("Marketplace upgrade rollback failed", "app", name, "detail", detail)
+				app.Status = "failed"
+				app.UpdateError = summarizeUpdateError(err, previousStatus, false)
+				app.LastError = app.UpdateError
+			}
+			if saveErr := manager.state.PutApp(name, app); saveErr != nil {
+				slog.Error("could not persist failure state after Marketplace upgrade rollback", "app", name, "error", saveErr)
+			}
+			return
+		}
+		app.Status = "running"
+		app.LastError = ""
+		app.UpdateError = ""
+		app.MarketplaceID = marketplaceID
+		app.MarketplaceVersion = version
+		if err := manager.state.PutApp(name, app); err != nil {
+			slog.Error("could not persist running state after Marketplace upgrade", "app", name, "error", err)
+		}
+		manager.notifyProjectUpdated("homestead-" + name)
+	}()
+	return nil
+}
+
+// notifyProjectUpdated invokes the registered digest-refresh callback outside the lock mutex.
+func (manager *Manager) notifyProjectUpdated(projectName string) {
+	manager.lockMux.Lock()
+	hook := manager.onProjectUpdated
+	manager.lockMux.Unlock()
+	if hook != nil {
+		hook(projectName)
+	}
 }
 
 // ReadCompose returns the stored docker-compose.yml for a managed application along with editability metadata.
@@ -353,15 +502,85 @@ func (manager *Manager) UpdateCompose(name, composeYAML string) error {
 
 // rollbackCompose restores previousYAML and reapplies it so Docker does not remain partially updated.
 func (manager *Manager) rollbackCompose(appDir, composePath string, previousYAML []byte, cause error) string {
+	_, message := manager.rollbackComposeWithStatus(appDir, composePath, previousYAML, "running", cause)
+	return message
+}
+
+// rollbackComposeWithStatus restores previousYAML, preserves previousStatus (recreating stopped
+// stacks without starting them), and reports whether rollback succeeded.
+func (manager *Manager) rollbackComposeWithStatus(appDir, composePath string, previousYAML []byte, previousStatus string, cause error) (bool, string) {
 	if restoreErr := writeFileAtomic(composePath, previousYAML, 0o600); restoreErr != nil {
-		return fmt.Sprintf("%s (failed to restore previous Compose: %v)", cause.Error(), restoreErr)
+		return false, fmt.Sprintf("%s (failed to restore previous Compose: %v)", cause.Error(), restoreErr)
 	}
 	rollbackCtx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	if reapplyErr := manager.run(rollbackCtx, appDir, "up", "-d", "--remove-orphans"); reapplyErr != nil {
-		return fmt.Sprintf("%s (previous Compose restored, but rollback apply failed: %v)", cause.Error(), reapplyErr)
+	if previousStatus == "stopped" {
+		if recreateErr := manager.run(rollbackCtx, appDir, "up", "--no-start", "--remove-orphans"); recreateErr != nil {
+			return false, fmt.Sprintf("%s (previous Compose restored, but rollback recreate failed: %v)", cause.Error(), recreateErr)
+		}
+		if stopErr := manager.run(rollbackCtx, appDir, "stop"); stopErr != nil {
+			return false, fmt.Sprintf("%s (previous Compose restored, but rollback stop failed: %v)", cause.Error(), stopErr)
+		}
+		return true, fmt.Sprintf("%s (previous Compose restored in stopped state)", cause.Error())
 	}
-	return fmt.Sprintf("%s (previous Compose restored and re-applied)", cause.Error())
+	if reapplyErr := manager.run(rollbackCtx, appDir, "up", "-d", "--remove-orphans"); reapplyErr != nil {
+		return false, fmt.Sprintf("%s (previous Compose restored, but rollback apply failed: %v)", cause.Error(), reapplyErr)
+	}
+	return true, fmt.Sprintf("%s (previous Compose restored and re-applied)", cause.Error())
+}
+
+var imageRefInErrorPattern = regexp.MustCompile(`failed to resolve reference "([^"]+)"`)
+var composePrefixPattern = regexp.MustCompile(`^docker compose failed:\s*exit status \d+:\s*`)
+
+// stableRuntimeStatus returns the non-transitional status to restore when an update aborts cleanly.
+func stableRuntimeStatus(status string) string {
+	if status == "stopped" {
+		return "stopped"
+	}
+	return "running"
+}
+
+// summarizeUpdateError converts verbose Docker Compose stderr into a concise, human-readable message.
+func summarizeUpdateError(err error, previousStatus string, restored bool) string {
+	raw := strings.TrimSpace(err.Error())
+	lower := strings.ToLower(raw)
+
+	var summary string
+	if match := imageRefInErrorPattern.FindStringSubmatch(raw); len(match) == 2 {
+		image := strings.TrimPrefix(match[1], "docker.io/library/")
+		image = strings.TrimPrefix(image, "docker.io/")
+		switch {
+		case strings.Contains(lower, "not found"):
+			summary = fmt.Sprintf("Could not pull image %q because that tag was not found.", image)
+		case strings.Contains(lower, "unauthorized") || strings.Contains(lower, "authentication required") || strings.Contains(lower, "pull access denied"):
+			summary = fmt.Sprintf("Could not pull image %q because registry access was denied.", image)
+		default:
+			summary = fmt.Sprintf("Could not pull image %q from the registry.", image)
+		}
+	} else if strings.Contains(lower, "unauthorized") || strings.Contains(lower, "authentication required") {
+		summary = "Could not pull the update because registry authentication failed."
+	} else if strings.Contains(lower, "no such host") || strings.Contains(lower, "connection refused") || strings.Contains(lower, "context deadline exceeded") || strings.Contains(lower, "timeout") {
+		summary = "Could not reach the container registry to download the update."
+	} else {
+		cleaned := composePrefixPattern.ReplaceAllString(raw, "")
+		cleaned = strings.Join(strings.Fields(cleaned), " ")
+		if len(cleaned) > 180 {
+			cleaned = cleaned[:177] + "..."
+		}
+		if cleaned == "" {
+			summary = "The update failed while applying the new version."
+		} else {
+			summary = cleaned
+		}
+	}
+
+	if restored {
+		if previousStatus == "stopped" {
+			return summary + " Your previous configuration was restored."
+		}
+		return summary + " Your previous version is still running."
+	}
+	return summary + " Automatic rollback failed — check the app logs and Compose file."
 }
 
 // writeFileAtomic replaces path with data using a sibling temp file and rename.

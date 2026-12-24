@@ -28,10 +28,13 @@ export interface AppStack {
   readonly port: number;
   readonly status: AppStatus;
   readonly last_error: string;
+  readonly update_error?: string;
   readonly operation_in_progress: boolean;
   readonly source?: 'marketplace' | 'custom';
   readonly marketplace_id?: string;
   readonly marketplace_version?: string;
+  readonly marketplace_latest_version?: string;
+  readonly marketplace_upgrade_available?: boolean;
 }
 
 /** Imported external Compose project surfaced alongside Homestead apps. */
@@ -61,6 +64,7 @@ export interface MarketplaceApp {
   readonly name: string;
   readonly description: string;
   readonly category: string;
+  readonly version?: string;
   readonly app_name: string;
   readonly domain: string;
   readonly port: number;

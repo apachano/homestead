@@ -63,3 +63,45 @@ func TestRepositoryCatalogLoads(t *testing.T) {
 		t.Fatal("repository marketplace catalog should contain an approved app")
 	}
 }
+
+func TestUATCatalogLoads(t *testing.T) {
+	_, testFile, _, ok := runtime.Caller(0)
+	if !ok {
+		t.Fatal("could not locate marketplace test file")
+	}
+	path := filepath.Join(filepath.Dir(testFile), "../../../dev/uat/catalog.json")
+	catalog, err := Load(path, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(catalog.Apps) < 2 {
+		t.Fatalf("expected UAT marketplace catalog to include multiple entries, got %d", len(catalog.Apps))
+	}
+}
+
+func TestIsNewerVersion(t *testing.T) {
+	tests := []struct {
+		name      string
+		installed string
+		available string
+		want      bool
+	}{
+		{name: "minor bump", installed: "1.0.0", available: "1.1.0", want: true},
+		{name: "major bump", installed: "1.9.9", available: "2.0.0", want: true},
+		{name: "numeric not lexical", installed: "1.2.0", available: "1.10.0", want: true},
+		{name: "leading v ignored", installed: "v1.0.0", available: "v1.0.1", want: true},
+		{name: "equal versions", installed: "1.0.0", available: "1.0.0", want: false},
+		{name: "downgrade rejected", installed: "1.2.0", available: "1.1.0", want: false},
+		{name: "empty installed", installed: "", available: "1.0.0", want: false},
+		{name: "empty available", installed: "1.0.0", available: "", want: false},
+		{name: "non-numeric", installed: "latest", available: "1.0.0", want: false},
+		{name: "short vs full", installed: "1.0", available: "1.0.1", want: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := IsNewerVersion(tc.installed, tc.available); got != tc.want {
+				t.Errorf("IsNewerVersion(%q, %q) = %t, want %t", tc.installed, tc.available, got, tc.want)
+			}
+		})
+	}
+}

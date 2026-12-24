@@ -5,6 +5,7 @@ import { ContainerInventory } from '@/components/ContainerInventory';
 import { HeaderMenu } from '@/components/HeaderMenu';
 import { StatusBadge } from '@/components/StatusBadge';
 import { UpdateBanner } from '@/components/UpdateBanner';
+import { UpdateStatusPill } from '@/components/UpdateStatusPill';
 import { AppDetailsModal, type DetailsTab } from '@/modals/AppDetailsModal';
 import { DeleteContainerModal, type DeleteTarget } from '@/modals/DeleteContainerModal';
 import { UpdateContainerModal, type UpdateTarget } from '@/modals/UpdateContainerModal';
@@ -16,6 +17,7 @@ import {
   deleteContainer,
   deleteImportedProject,
   deployApp,
+  detachApp,
   getApps,
   getContainers,
   getImportedApps,
@@ -35,6 +37,7 @@ import {
   updateApp,
   updateContainer,
   updateDomain,
+  upgradeMarketplaceApp,
 } from '@/services/apiClient';
 import { sharedStyles } from '@/styles/sharedStyles';
 import type { AppStack, AppStatus, ImportedApp, MarketplaceApp, SystemState } from '@/types/appTypes';
@@ -458,14 +461,44 @@ function HomesteadApp(): JSX.Element {
     });
   };
 
-  /** Executes the confirmed container or stack image refresh update. */
+  /** Opens confirmation modal for upgrading a Marketplace-managed app to the catalog version. */
+  const openUpgradeMarketplaceApp = (): void => {
+    const app = selectedApp();
+    if (!app) return;
+    setUpdateTargetError('');
+    setUpdateTarget({
+      kind: 'marketplace-app',
+      name: app.app_name,
+      projectName: `homestead-${app.app_name}`,
+      currentVersion: app.marketplace_version,
+      targetVersion: app.marketplace_latest_version,
+    });
+  };
+
+  /** Detaches the selected Marketplace app so it becomes a custom, editable Compose app. */
+  const handleDetachSelectedApp = async (): Promise<void> => {
+    const app = selectedApp();
+    if (!app) return;
+    try {
+      await detachApp(app.app_name);
+      setAppActionError('');
+      await refresh();
+    } catch (caughtError) {
+      setAppActionError(caughtError instanceof Error ? caughtError.message : 'Could not detach app');
+    }
+  };
+
+  /** Executes the confirmed container, stack, or Marketplace upgrade. */
   const confirmUpdateTarget = async (): Promise<void> => {
     const target = updateTarget();
     if (!target) return;
     setIsUpdatingTarget(true);
     setUpdateTargetError('');
     try {
-      if (target.kind === 'app') {
+      if (target.kind === 'marketplace-app') {
+        await handleLifecycle(upgradeMarketplaceApp, target.name, 'updating', setUpdateTargetError);
+        if (updateTargetError()) return;
+      } else if (target.kind === 'app') {
         await handleLifecycle(updateApp, target.name, 'updating', setUpdateTargetError);
         if (updateTargetError()) return;
       } else if (target.id) {
@@ -684,7 +717,19 @@ function HomesteadApp(): JSX.Element {
                     <b>Source:</b> Marketplace{app.marketplace_version ? ` v${app.marketplace_version}` : ''}
                   </p>
                 </Show>
-                <Show when={app.last_error}><p class={styles.appError}>{app.last_error}</p></Show>
+                <Show when={app.update_error || (app.source === 'marketplace' && app.marketplace_upgrade_available && app.marketplace_latest_version)}>
+                  <div class={styles.badgeRow}>
+                    <Show when={app.update_error}>
+                      <span class={styles.statusFailed}>Update failed</span>
+                    </Show>
+                    <Show when={app.source === 'marketplace' && app.marketplace_upgrade_available && app.marketplace_latest_version}>
+                      <UpdateStatusPill
+                        status="available"
+                        label={`Upgrade available (v${app.marketplace_version} → v${app.marketplace_latest_version})`}
+                      />
+                    </Show>
+                  </div>
+                </Show>
               </article>
             );
           }}
@@ -768,6 +813,8 @@ function HomesteadApp(): JSX.Element {
             onStop={stopSelectedApp}
             onRestart={restartSelectedApp}
             onUpdate={openUpdateApp}
+            onUpgradeMarketplace={openUpgradeMarketplaceApp}
+            onDetach={handleDetachSelectedApp}
             onCheckUpdates={() => void handleCheckAppUpdates(app().app_name)}
             isCheckingUpdates={isCheckingContainerUpdates}
             onDelete={deleteSelectedApp}

@@ -9,6 +9,7 @@ readonly REGULAR_APP="uat-regular"
 readonly STACK_APP="uat-stack"
 readonly MARKETPLACE_ID="nginx-demo"
 readonly MARKETPLACE_APP="nginx-demo"
+readonly MARKETPLACE_UAT_APPS=("uat-market-detach" "uat-market-upgrade" "uat-market-rollback")
 readonly COMPATIBLE_PROJECT_PREFIX="homestead-uat-compatible-"
 readonly COMPATIBLE_STACK_PROJECT_PREFIX="homestead-uat-ext-stack-"
 readonly UPDATABLE_PROJECT_PREFIX="homestead-uat-updatable-"
@@ -262,6 +263,10 @@ down() {
     remove_app "$REGULAR_APP"
     remove_app "$STACK_APP"
     remove_app "$MARKETPLACE_APP"
+    local market_app
+    for market_app in "${MARKETPLACE_UAT_APPS[@]}"; do
+      remove_app "$market_app"
+    done
   else
     echo "Homestead app API unavailable; skipping app removal and cleaning Docker UAT containers." >&2
   fi

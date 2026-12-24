@@ -31,6 +31,8 @@ interface AppDetailsModalProps {
   readonly onStop?: () => void;
   readonly onRestart?: () => void;
   readonly onUpdate?: () => void;
+  readonly onUpgradeMarketplace?: () => void;
+  readonly onDetach?: () => Promise<void>;
   readonly onCheckUpdates?: () => void;
   readonly isCheckingUpdates?: Accessor<boolean>;
   readonly onDelete: () => void;
@@ -148,7 +150,14 @@ export function AppDetailsModal(props: AppDetailsModalProps): JSX.Element {
               </Show>
             }
           >
-            {(status) => <StatusBadge status={status()} busy={props.busy} />}
+            {(status) => (
+              <>
+                <Show when={props.app?.()?.update_error}>
+                  <span class={styles.statusPillFailed}>Update failed</span>
+                </Show>
+                <StatusBadge status={status()} busy={props.busy} />
+              </>
+            )}
           </Show>
           <button type="button" class={sharedStyles.modalCloseButton} aria-label="Close" onClick={props.onClose}>×</button>
         </header>
@@ -220,6 +229,8 @@ export function AppDetailsModal(props: AppDetailsModalProps): JSX.Element {
                     {...(props.onStop ? { onStop: props.onStop } : {})}
                     {...(props.onRestart ? { onRestart: props.onRestart } : {})}
                     {...(props.onUpdate ? { onUpdate: props.onUpdate } : {})}
+                    {...(props.onUpgradeMarketplace ? { onUpgradeMarketplace: props.onUpgradeMarketplace } : {})}
+                    {...(props.onDetach ? { onDetach: props.onDetach } : {})}
                     {...(props.onCheckUpdates ? { onCheckUpdates: props.onCheckUpdates } : {})}
                     {...(props.isCheckingUpdates ? { isCheckingUpdates: props.isCheckingUpdates } : {})}
                     onDelete={props.onDelete}

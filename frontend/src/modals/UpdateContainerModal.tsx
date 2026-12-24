@@ -4,17 +4,19 @@ import { useFocusTrap } from '@/hooks/useFocusTrap';
 import { sharedStyles } from '@/styles/sharedStyles';
 import styles from './DeleteContainerModal.module.css';
 
-/** Description of the container or app pending confirmation for image refresh. */
+/** Description of the container, custom app, or Marketplace app pending confirmation for update/upgrade. */
 export interface UpdateTarget {
-  readonly kind: 'container' | 'app';
+  readonly kind: 'container' | 'app' | 'marketplace-app';
   readonly name: string;
   readonly id?: string | undefined;
   readonly image?: string | undefined;
   readonly projectName?: string | undefined;
+  readonly currentVersion?: string | undefined;
+  readonly targetVersion?: string | undefined;
   readonly isMultiContainerStack?: boolean | undefined;
 }
 
-/** Props for the container/app image update confirmation dialog. */
+/** Props for the container/app image update or Marketplace upgrade confirmation dialog. */
 interface UpdateContainerModalProps {
   readonly target: UpdateTarget;
   readonly isUpdating?: boolean | undefined;
@@ -24,8 +26,8 @@ interface UpdateContainerModalProps {
 }
 
 /**
- * Confirms an image refresh update, highlighting the update scope and warning about
- * potential sibling-service compatibility risks when updating one container in a stack.
+ * Confirms an image refresh or Marketplace catalog upgrade, highlighting the update scope
+ * and warning about potential sibling-service compatibility risks for single-container updates.
  * @param props - Target metadata, progress/error state, and confirmation callbacks.
  * @returns Confirmation dialog element.
  */
@@ -36,13 +38,27 @@ export function UpdateContainerModal(props: UpdateContainerModalProps): JSX.Elem
     if (event.target === event.currentTarget) props.onClose();
   };
 
-  const titleText = (): string =>
-    props.target.kind === 'app'
+  const eyebrowText = (): string =>
+    props.target.kind === 'marketplace-app' ? 'Confirm Marketplace upgrade' : 'Confirm image update';
+
+  const titleText = (): string => {
+    if (props.target.kind === 'marketplace-app') {
+      return props.target.targetVersion
+        ? `Upgrade ${props.target.name} to v${props.target.targetVersion}?`
+        : `Upgrade ${props.target.name}?`;
+    }
+    return props.target.kind === 'app'
       ? `Update app ${props.target.name}?`
       : `Update container ${props.target.name}?`;
+  };
 
   const confirmLabel = (): string => {
-    if (props.isUpdating) return 'Updating...';
+    if (props.isUpdating) {
+      return props.target.kind === 'marketplace-app' ? 'Upgrading...' : 'Updating...';
+    }
+    if (props.target.kind === 'marketplace-app') {
+      return props.target.targetVersion ? `Upgrade to v${props.target.targetVersion}` : 'Upgrade app';
+    }
     return props.target.kind === 'app' ? 'Pull & update stack' : 'Pull & update container';
   };
 
@@ -58,7 +74,7 @@ export function UpdateContainerModal(props: UpdateContainerModalProps): JSX.Elem
       >
         <header class={sharedStyles.modalHeader}>
           <div>
-            <p class={sharedStyles.eyebrow}>Confirm image update</p>
+            <p class={sharedStyles.eyebrow}>{eyebrowText()}</p>
             <h2 id="update-container-title">{titleText()}</h2>
           </div>
           <button
@@ -71,8 +87,11 @@ export function UpdateContainerModal(props: UpdateContainerModalProps): JSX.Elem
           </button>
         </header>
 
-        <Show when={props.target.image || props.target.projectName}>
+        <Show when={props.target.image || props.target.projectName || props.target.currentVersion}>
           <p class={styles.summary}>
+            <Show when={props.target.currentVersion && props.target.targetVersion}>
+              Version: <b>v{props.target.currentVersion}</b> → <b>v{props.target.targetVersion}</b>
+            </Show>
             <Show when={props.target.image}>Image: <b>{props.target.image}</b></Show>
             <Show when={props.target.image && props.target.projectName}> • </Show>
             <Show when={props.target.projectName}>Compose project: <b>{props.target.projectName}</b></Show>
@@ -80,16 +99,30 @@ export function UpdateContainerModal(props: UpdateContainerModalProps): JSX.Elem
         </Show>
 
         <div class={`${sharedStyles.calloutInfo} ${styles.calloutStack}`}>
-          <strong>
-            {props.target.kind === 'app'
-              ? 'Scope: Whole app stack (docker compose pull && up -d)'
-              : 'Scope: Single container only (docker compose pull <service> && up -d --no-deps <service>)'}
-          </strong>
-          <ul class={styles.riskList}>
-            <li>Pulls the latest image matching the current tag and recreates the container(s).</li>
-            <li>Named volumes and persistent data are preserved.</li>
-            <li>The container will briefly restart while applying the update.</li>
-          </ul>
+          <Show
+            when={props.target.kind === 'marketplace-app'}
+            fallback={
+              <>
+                <strong>
+                  {props.target.kind === 'app'
+                    ? 'Scope: Whole app stack (docker compose pull && up -d)'
+                    : 'Scope: Single container only (docker compose pull <service> && up -d --no-deps <service>)'}
+                </strong>
+                <ul class={styles.riskList}>
+                  <li>Pulls the latest image matching the current tag and recreates the container(s).</li>
+                  <li>Named volumes and persistent data are preserved.</li>
+                  <li>The container will briefly restart while applying the update.</li>
+                </ul>
+              </>
+            }
+          >
+            <strong>Scope: Full Marketplace Compose upgrade</strong>
+            <ul class={styles.riskList}>
+              <li>Backs up the current <code>docker-compose.yml</code> before applying the new catalog template.</li>
+              <li>Validates the template against Homestead security policy and restores the previous file automatically if deployment fails.</li>
+              <li>Named volumes and persistent app data are preserved.</li>
+            </ul>
+          </Show>
         </div>
 
         <Show when={props.target.kind === 'container' && props.target.isMultiContainerStack}>

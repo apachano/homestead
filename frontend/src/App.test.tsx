@@ -8,6 +8,7 @@ const api = vi.hoisted(() => ({
   checkContainerUpdates: vi.fn(),
   deleteApp: vi.fn(),
   deployApp: vi.fn(),
+  detachApp: vi.fn(),
   getApps: vi.fn(),
   getAppCompose: vi.fn(),
   getAppLogs: vi.fn(),
@@ -32,6 +33,7 @@ const api = vi.hoisted(() => ({
   updateAppCompose: vi.fn(),
   updateContainer: vi.fn(),
   updateDomain: vi.fn(),
+  upgradeMarketplaceApp: vi.fn(),
 }));
 
 vi.mock('@/services/apiClient', () => api);
@@ -102,6 +104,8 @@ describe('application lifecycle controls', () => {
     api.updateAppCompose.mockResolvedValue(undefined);
     api.installMarketplaceApp.mockResolvedValue(undefined);
     api.updateDomain.mockResolvedValue(undefined);
+    api.upgradeMarketplaceApp.mockResolvedValue(undefined);
+    api.detachApp.mockResolvedValue(undefined);
   });
 
   afterEach(() => {
@@ -896,5 +900,75 @@ describe('application lifecycle controls', () => {
     fireEvent.click(screen.getByRole('button', { name: 'View updating-web details' }));
     const modal = await screen.findByRole('dialog', { name: 'updating-web' });
     expect(within(modal).getByText('updating').className).toContain('statusPillUpdating');
+  });
+
+  it('shows Marketplace upgrade badge, confirms upgrade, and detaches inline', async () => {
+    api.getApps.mockResolvedValue([{
+      app_name: 'nginx-demo',
+      domain: 'nginx-demo',
+      port: 8082,
+      status: 'running',
+      last_error: '',
+      operation_in_progress: false,
+      source: 'marketplace',
+      marketplace_id: 'nginx-demo',
+      marketplace_version: '1.0.0',
+      marketplace_latest_version: '1.1.0',
+      marketplace_upgrade_available: true,
+    }]);
+
+    render(() => <App />);
+    expect(await screen.findByText('Upgrade available (v1.0.0 → v1.1.0)')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'View nginx-demo details' }));
+    const modal = await screen.findByRole('dialog', { name: 'nginx-demo' });
+    expect((within(modal).getByRole('button', { name: 'Update app' }) as HTMLButtonElement).disabled).toBe(true);
+
+    // Inline detach confirmation (cancel, then confirm)
+    fireEvent.click(within(modal).getByRole('button', { name: 'Detach / Customize' }));
+    expect(within(modal).getByRole('button', { name: 'Confirm detach' })).toBeTruthy();
+    fireEvent.click(within(modal).getByRole('button', { name: 'Cancel' }));
+    expect(api.detachApp).not.toHaveBeenCalled();
+
+    fireEvent.click(within(modal).getByRole('button', { name: 'Detach / Customize' }));
+    fireEvent.click(within(modal).getByRole('button', { name: 'Confirm detach' }));
+    await waitFor(() => expect(api.detachApp).toHaveBeenCalledWith('nginx-demo'));
+
+    // Marketplace upgrade confirmation modal
+    fireEvent.click(within(modal).getByRole('button', { name: 'Upgrade to v1.1.0' }));
+    const upgradeDialog = await screen.findByRole('dialog', { name: 'Upgrade nginx-demo to v1.1.0?' });
+    expect(within(upgradeDialog).getByText('Scope: Full Marketplace Compose upgrade')).toBeTruthy();
+    fireEvent.click(within(upgradeDialog).getByRole('button', { name: 'Upgrade to v1.1.0' }));
+    await waitFor(() => expect(api.upgradeMarketplaceApp).toHaveBeenCalledWith('nginx-demo'));
+  });
+
+  it('shows Update failed badge on card without dumping raw error, and displays error inside modal', async () => {
+    api.getApps.mockResolvedValue([{
+      app_name: 'uat-market-rollback',
+      domain: 'uat-market-rollback',
+      port: 19086,
+      status: 'running',
+      last_error: '',
+      update_error: 'Could not pull image "alpine:does-not-exist-uat" because that tag was not found. Your previous version is still running.',
+      operation_in_progress: false,
+      source: 'marketplace',
+      marketplace_id: 'uat-market-rollback',
+      marketplace_version: '1.0.0',
+      marketplace_latest_version: '1.1.0',
+      marketplace_upgrade_available: true,
+    }]);
+
+    render(() => <App />);
+    const cardBadge = await screen.findByText('Update failed');
+    expect(cardBadge.className).toContain('statusFailed');
+    expect(screen.getByText('running')).toBeTruthy();
+    expect(screen.queryByText(/Could not pull image/)).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'View uat-market-rollback details' }));
+    const modal = await screen.findByRole('dialog', { name: 'uat-market-rollback' });
+    expect(within(modal).getByRole('alert').textContent).toContain('Could not pull image "alpine:does-not-exist-uat"');
+    expect(within(modal).getByText('Update failed', { selector: 'span' }).className).toContain('statusPillFailed');
+    expect((within(modal).getByRole('button', { name: 'Stop' }) as HTMLButtonElement).disabled).toBe(false);
+    expect((within(modal).getByRole('button', { name: 'Restart' }) as HTMLButtonElement).disabled).toBe(false);
   });
 });

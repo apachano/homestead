@@ -1,4 +1,4 @@
-.PHONY: help dev build test lint type-check pre-commit dev-logs deploy install install-debian clean uat-up uat-status uat-down
+.PHONY: help dev dev-uat build test lint type-check pre-commit dev-logs deploy install install-debian clean uat-up uat-status uat-down
 
 VERSION ?= $(shell git describe --tags --always 2>/dev/null || echo dev)
 COMMIT ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
@@ -7,6 +7,7 @@ LDFLAGS := -X homestead/internal/buildinfo.Version=$(VERSION) -X homestead/inter
 
 help:
 	@echo "make dev          Start backend and frontend development servers"
+	@echo "make dev-uat      Start dev servers using dev/uat/catalog.json for Marketplace upgrade UAT"
 	@echo "make build        Build frontend and Go binary"
 	@echo "make test         Run Go and frontend tests"
 	@echo "make lint         Run Go and frontend linters"
@@ -26,6 +27,13 @@ dev:
 
 dev-backend:
 	cd backend && HOMESTEAD_API_ADDR=127.0.0.1:8080 HOMESTEAD_PROXY_ADDR=127.0.0.1:8081 HOMESTEAD_MARKETPLACE_FILE=../marketplace/catalog.json go run ./cmd/homestead-manager
+
+dev-uat:
+	@mkdir -p backend/internal/api/static
+	@$(MAKE) -j2 dev-uat-backend dev-frontend
+
+dev-uat-backend:
+	cd backend && HOMESTEAD_API_ADDR=127.0.0.1:8080 HOMESTEAD_PROXY_ADDR=127.0.0.1:8081 HOMESTEAD_MARKETPLACE_FILE=../dev/uat/catalog.json go run ./cmd/homestead-manager
 
 dev-frontend:
 	cd frontend && npm run dev

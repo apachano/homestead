@@ -20,6 +20,8 @@ interface AppOverviewPanelProps {
   readonly onStop?: () => void;
   readonly onRestart?: () => void;
   readonly onUpdate?: () => void;
+  readonly onUpgradeMarketplace?: () => void;
+  readonly onDetach?: () => Promise<void>;
   readonly onCheckUpdates?: () => void;
   readonly isCheckingUpdates?: Accessor<boolean>;
   readonly onDelete: () => void;
@@ -41,8 +43,22 @@ export function AppOverviewPanel(props: AppOverviewPanelProps): JSX.Element {
   const [domain, setDomain] = createSignal(props.app?.().domain ?? '');
   const [port, setPort] = createSignal(props.app?.().port ?? 8080);
   const [isSaving, setIsSaving] = createSignal(false);
+  const [isConfirmingDetach, setIsConfirmingDetach] = createSignal(false);
+  const [isDetaching, setIsDetaching] = createSignal(false);
   const [error, setError] = createSignal('');
   const [saved, setSaved] = createSignal(false);
+
+  /** Converts a Marketplace-managed app to a Custom app after inline confirmation. */
+  const handleConfirmDetach = async (): Promise<void> => {
+    if (!props.onDetach) return;
+    setIsDetaching(true);
+    try {
+      await props.onDetach();
+      setIsConfirmingDetach(false);
+    } finally {
+      setIsDetaching(false);
+    }
+  };
 
   /** Checks whether the editable route differs from the saved app settings. */
   const hasUnsavedChanges = (): boolean => {
@@ -80,6 +96,18 @@ export function AppOverviewPanel(props: AppOverviewPanelProps): JSX.Element {
 
   return (
     <div class={styles.overview}>
+      <Show when={props.app?.()?.update_error}>
+        <div class={sharedStyles.calloutDanger} role="alert">
+          <strong>Update failed</strong>
+          <p class={styles.errorDetail}>{props.app?.()?.update_error}</p>
+        </div>
+      </Show>
+      <Show when={props.app?.()?.status === 'failed' && props.app?.()?.last_error}>
+        <div class={sharedStyles.calloutDanger} role="alert">
+          <strong>App failed</strong>
+          <p class={styles.errorDetail}>{props.app?.()?.last_error}</p>
+        </div>
+      </Show>
       <Show
         when={props.app?.()}
         fallback={
@@ -239,6 +267,12 @@ export function AppOverviewPanel(props: AppOverviewPanelProps): JSX.Element {
 
       <div class={styles.lifecycle}>
         <h3>App actions</h3>
+        <Show when={props.app?.()?.source === 'marketplace' && props.app?.()?.marketplace_upgrade_available}>
+          <div class={sharedStyles.calloutInfo}>
+            Marketplace upgrade available:{' '}
+            <b>v{props.app?.()?.marketplace_version} → v{props.app?.()?.marketplace_latest_version}</b>.
+          </div>
+        </Show>
         <div class={styles.actions}>
           <Show when={props.app?.()}>
             {(app) => (
@@ -267,6 +301,16 @@ export function AppOverviewPanel(props: AppOverviewPanelProps): JSX.Element {
                 >
                   Restart
                 </button>
+                <Show when={app().source === 'marketplace' && app().marketplace_upgrade_available && props.onUpgradeMarketplace}>
+                  <button
+                    type="button"
+                    class={sharedStyles.primaryAction}
+                    disabled={props.busy() || !props.dockerReachable()}
+                    onClick={props.onUpgradeMarketplace}
+                  >
+                    Upgrade to v{app().marketplace_latest_version}
+                  </button>
+                </Show>
                 <Show when={props.onCheckUpdates}>
                   <button
                     type="button"
@@ -290,6 +334,17 @@ export function AppOverviewPanel(props: AppOverviewPanelProps): JSX.Element {
                     Update app
                   </button>
                 </Show>
+                <Show when={app().source === 'marketplace' && props.onDetach && !isConfirmingDetach()}>
+                  <button
+                    type="button"
+                    class={sharedStyles.secondaryAction}
+                    title="Convert to a custom app so you can edit Compose and refresh images"
+                    disabled={props.busy()}
+                    onClick={() => setIsConfirmingDetach(true)}
+                  >
+                    Detach / Customize
+                  </button>
+                </Show>
               </>
             )}
           </Show>
@@ -302,6 +357,33 @@ export function AppOverviewPanel(props: AppOverviewPanelProps): JSX.Element {
             Delete
           </button>
         </div>
+        <Show when={props.app?.()?.source === 'marketplace' && isConfirmingDetach()}>
+          <div class={sharedStyles.calloutNotice} role="alert">
+            <p class={styles.mutedMessage}>
+              Detaching converts <b>{props.app?.()?.app_name}</b> into a custom app. You will be able to
+              edit its Compose file and refresh container images directly, and future Marketplace catalog
+              upgrades will no longer overwrite it.
+            </p>
+            <div class={styles.actions}>
+              <button
+                type="button"
+                class={sharedStyles.primaryAction}
+                disabled={isDetaching()}
+                onClick={() => void handleConfirmDetach()}
+              >
+                {isDetaching() ? 'Detaching...' : 'Confirm detach'}
+              </button>
+              <button
+                type="button"
+                class={sharedStyles.secondaryAction}
+                disabled={isDetaching()}
+                onClick={() => setIsConfirmingDetach(false)}
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        </Show>
         <Show when={props.actionError?.()}>
           <div class={sharedStyles.calloutDanger} role="alert">{props.actionError?.()}</div>
         </Show>

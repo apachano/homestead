@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strconv"
 	"strings"
 
 	"homestead/internal/compose"
@@ -138,4 +139,59 @@ func (catalog Catalog) Find(id string) (App, bool) {
 		}
 	}
 	return App{}, false
+}
+
+// IsNewerVersion reports whether available represents a newer release than installed.
+// Both values must be non-empty numeric dot-separated versions (with optional leading "v").
+func IsNewerVersion(installed, available string) bool {
+	currentParts, ok := parseNumericVersion(installed)
+	if !ok {
+		return false
+	}
+	targetParts, ok := parseNumericVersion(available)
+	if !ok {
+		return false
+	}
+	maxLen := len(currentParts)
+	if len(targetParts) > maxLen {
+		maxLen = len(targetParts)
+	}
+	for i := 0; i < maxLen; i++ {
+		var cur, tgt int
+		if i < len(currentParts) {
+			cur = currentParts[i]
+		}
+		if i < len(targetParts) {
+			tgt = targetParts[i]
+		}
+		if tgt != cur {
+			return tgt > cur
+		}
+	}
+	return false
+}
+
+// parseNumericVersion splits a version like "1.2.3" or "v1.2.3" into integer segments.
+func parseNumericVersion(raw string) ([]int, bool) {
+	trimmed := strings.TrimPrefix(strings.TrimSpace(raw), "v")
+	if trimmed == "" {
+		return nil, false
+	}
+	// Strip optional prerelease or build metadata when comparing release numbers.
+	if idx := strings.IndexAny(trimmed, "-+"); idx >= 0 {
+		trimmed = trimmed[:idx]
+	}
+	segments := strings.Split(trimmed, ".")
+	parts := make([]int, 0, len(segments))
+	for _, segment := range segments {
+		if segment == "" {
+			return nil, false
+		}
+		num, err := strconv.Atoi(segment)
+		if err != nil || num < 0 {
+			return nil, false
+		}
+		parts = append(parts, num)
+	}
+	return parts, len(parts) > 0
 }
