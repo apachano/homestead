@@ -1,0 +1,48 @@
+{
+  "apps": [
+    {
+      "id": "nginx-demo",
+      "name": "Nginx",
+      "description": "UAT: already installed at v1.0.0 so this catalog entry (v1.1.0) shows an upgrade available.",
+      "category": "Web",
+      "version": "1.1.0",
+      "app_name": "nginx-demo",
+      "domain": "nginx-demo",
+      "port": 8082,
+      "compose": "services:\n  web:\n    image: nginx:alpine\n    restart: unless-stopped\n    ports:\n      - \"127.0.0.1:8082:80\"\n"
+    },
+    {
+      "id": "uat-market-detach",
+      "name": "UAT Market Detach",
+      "description": "UAT: up-to-date Marketplace app for testing read-only Compose and Detach / Customize.",
+      "category": "UAT",
+      "version": "1.0.0",
+      "app_name": "uat-market-detach",
+      "domain": "uat-market-detach",
+      "port": 19084,
+      "compose": "services:\n  app:\n    image: alpine:3.20\n    command: [\"sleep\", \"2147483647\"]\n    restart: unless-stopped\n"
+    },
+    {
+      "id": "uat-market-upgrade",
+      "name": "UAT Market Multi-Service",
+      "description": "UAT: multi-container Marketplace stack (v2.0.0) for testing full-stack upgrade and detach.",
+      "category": "UAT",
+      "version": "2.0.0",
+      "app_name": "uat-market-upgrade",
+      "domain": "uat-market-upgrade",
+      "port": 19085,
+      "compose": "services:\n  worker-a:\n    image: alpine:3.20\n    command: [\"sleep\", \"2147483647\"]\n    restart: unless-stopped\n  worker-b:\n    image: alpine:3.20\n    command: [\"sleep\", \"2147483647\"]\n    restart: unless-stopped\n"
+    },
+    {
+      "id": "uat-market-rollback",
+      "name": "UAT Market Rollback",
+      "description": "UAT: v1.1.0 references a missing image tag so upgrading triggers pull failure and automatic rollback.",
+      "category": "UAT",
+      "version": "1.1.0",
+      "app_name": "uat-market-rollback",
+      "domain": "uat-market-rollback",
+      "port": 19086,
+      "compose": "services:\n  app:\n    image: alpine:does-not-exist-uat\n    command: [\"sleep\", \"2147483647\"]\n    restart: unless-stopped\n"
+    }
+  ]
+}

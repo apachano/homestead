@@ -64,6 +64,21 @@ func TestRepositoryCatalogLoads(t *testing.T) {
 	}
 }
 
+func TestUATCatalogLoads(t *testing.T) {
+	_, testFile, _, ok := runtime.Caller(0)
+	if !ok {
+		t.Fatal("could not locate marketplace test file")
+	}
+	path := filepath.Join(filepath.Dir(testFile), "../../../dev/uat/catalog.json")
+	catalog, err := Load(path, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(catalog.Apps) < 2 {
+		t.Fatalf("expected UAT marketplace catalog to include multiple entries, got %d", len(catalog.Apps))
+	}
+}
+
 func TestIsNewerVersion(t *testing.T) {
 	tests := []struct {
 		name      string
