@@ -42,4 +42,27 @@ describe('UpdateContainerModal', () => {
     expect(screen.getByText(/Whole app stack/)).toBeTruthy();
     expect(screen.getByRole('alert').textContent).toContain('update already in progress');
   });
+
+  it('renders Marketplace upgrade copy and version transition', () => {
+    const onConfirm = vi.fn();
+    render(() => (
+      <UpdateContainerModal
+        target={{
+          kind: 'marketplace-app',
+          name: 'nginx-demo',
+          projectName: 'homestead-nginx-demo',
+          currentVersion: '1.0.0',
+          targetVersion: '1.1.0',
+        }}
+        onConfirm={onConfirm}
+        onClose={vi.fn()}
+      />
+    ));
+
+    expect(screen.getByText('Confirm Marketplace upgrade')).toBeTruthy();
+    expect(screen.getByText('Upgrade nginx-demo to v1.1.0?')).toBeTruthy();
+    expect(screen.getByText('Scope: Full Marketplace Compose upgrade')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Upgrade to v1.1.0' }));
+    expect(onConfirm).toHaveBeenCalledTimes(1);
+  });
 });

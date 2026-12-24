@@ -380,6 +380,24 @@ export async function updateApp(appName: string): Promise<void> {
 }
 
 /**
+ * Asynchronously upgrades a Marketplace-managed app using the latest catalog Compose template.
+ * @param appName - Managed application identifier.
+ * @returns A promise that resolves when the upgrade is accepted.
+ */
+export async function upgradeMarketplaceApp(appName: string): Promise<void> {
+  await mutate('POST', `/api/apps/${encodeURIComponent(appName)}/upgrade-marketplace`);
+}
+
+/**
+ * Converts a Marketplace-managed app into a custom app so Compose can be edited freely.
+ * @param appName - Managed application identifier.
+ * @returns A promise that resolves when detachment completes.
+ */
+export async function detachApp(appName: string): Promise<void> {
+  await mutate('POST', `/api/apps/${encodeURIComponent(appName)}/detach`);
+}
+
+/**
  * Imports an existing Compose project into Homestead's local state.
  * @param containerID - Docker container ID identifying the Compose project.
  * @returns A promise that resolves when the Compose file is stored.

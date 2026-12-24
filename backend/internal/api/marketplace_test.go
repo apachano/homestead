@@ -22,6 +22,7 @@ const apiTestCatalog = `{
     "name": "Nginx",
     "description": "A lightweight web server.",
     "category": "Web",
+    "version": "1.1.0",
     "app_name": "nginx-demo",
     "domain": "nginx-demo",
     "port": 8082,
@@ -171,5 +172,114 @@ func TestAppLogsRejectsUnknownApps(t *testing.T) {
 
 	if response.Code != http.StatusNotFound {
 		t.Fatalf("unknown app logs status = %d, want %d", response.Code, http.StatusNotFound)
+	}
+}
+
+func TestAppsReportsMarketplaceUpgradeAvailabilityAndEndpoints(t *testing.T) {
+	router, state := newMarketplaceTestRouter(t)
+	if err := state.PutApp("nginx-demo", system.AppRecord{
+		Domain: "nginx-demo", Port: 8082, Status: "running",
+		Source: "marketplace", MarketplaceID: "nginx-demo", MarketplaceVersion: "1.0.0",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := state.PutApp("custom-app", system.AppRecord{
+		Domain: "custom", Port: 8083, Status: "running", Source: "custom",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	appDir := filepath.Join(router.cfg.DataDir, "apps", "nginx-demo")
+	if err := os.MkdirAll(appDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(appDir, "docker-compose.yml"), []byte("services:\n  web:\n    image: nginx:1.25\n    ports:\n      - \"127.0.0.1:8082:80\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Verify /api/apps exposes upgrade availability for outdated marketplace app.
+	listReq := httptest.NewRequest(http.MethodGet, "http://localhost:8080/api/apps", nil)
+	listRes := httptest.NewRecorder()
+	router.ServeHTTP(listRes, listReq)
+	if listRes.Code != http.StatusOK {
+		t.Fatalf("GET /api/apps status = %d, want 200", listRes.Code)
+	}
+	var listed []appResponse
+	if err := json.Unmarshal(listRes.Body.Bytes(), &listed); err != nil {
+		t.Fatal(err)
+	}
+	var marketApp appResponse
+	for _, app := range listed {
+		if app.AppName == "nginx-demo" {
+			marketApp = app
+		}
+	}
+	if !marketApp.MarketplaceUpgradeAvailable || marketApp.MarketplaceLatestVersion != "1.1.0" {
+		t.Fatalf("expected upgrade available 1.0.0 -> 1.1.0, got %+v", marketApp)
+	}
+
+	// Reject upgrade on custom app with 409.
+	customUpgrade := httptest.NewRequest(http.MethodPost, "http://localhost:8080/api/apps/custom-app/upgrade-marketplace", nil)
+	customUpgrade.Header.Set("Content-Type", "application/json")
+	customUpgradeRes := httptest.NewRecorder()
+	router.ServeHTTP(customUpgradeRes, customUpgrade)
+	if customUpgradeRes.Code != http.StatusConflict {
+		t.Fatalf("upgrade custom status = %d, want 409", customUpgradeRes.Code)
+	}
+
+	// Reject upgrade on missing app with 404.
+	missingUpgrade := httptest.NewRequest(http.MethodPost, "http://localhost:8080/api/apps/missing/upgrade-marketplace", nil)
+	missingUpgrade.Header.Set("Content-Type", "application/json")
+	missingUpgradeRes := httptest.NewRecorder()
+	router.ServeHTTP(missingUpgradeRes, missingUpgrade)
+	if missingUpgradeRes.Code != http.StatusNotFound {
+		t.Fatalf("upgrade missing status = %d, want 404", missingUpgradeRes.Code)
+	}
+
+	// Upgrade marketplace app succeeds asynchronously with 202.
+	binDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(binDir, "docker"), []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	upgradeReq := httptest.NewRequest(http.MethodPost, "http://localhost:8080/api/apps/nginx-demo/upgrade-marketplace", nil)
+	upgradeReq.Header.Set("Content-Type", "application/json")
+	upgradeRes := httptest.NewRecorder()
+	router.ServeHTTP(upgradeRes, upgradeReq)
+	if upgradeRes.Code != http.StatusAccepted {
+		t.Fatalf("upgrade status = %d, want 202: %s", upgradeRes.Code, upgradeRes.Body.String())
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		app := state.Snapshot().Apps["nginx-demo"]
+		if app.Status == "running" && app.MarketplaceVersion == "1.1.0" {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := state.Snapshot().Apps["nginx-demo"]; got.MarketplaceVersion != "1.1.0" {
+		t.Fatalf("expected upgraded version 1.1.0, got %+v", got)
+	}
+
+	// Detach converts marketplace -> custom.
+	detachReq := httptest.NewRequest(http.MethodPost, "http://localhost:8080/api/apps/nginx-demo/detach", nil)
+	detachReq.Header.Set("Content-Type", "application/json")
+	detachRes := httptest.NewRecorder()
+	router.ServeHTTP(detachRes, detachReq)
+	if detachRes.Code != http.StatusOK {
+		t.Fatalf("detach status = %d, want 200: %s", detachRes.Code, detachRes.Body.String())
+	}
+	detached := state.Snapshot().Apps["nginx-demo"]
+	if detached.Source != "custom" || detached.MarketplaceID != "" {
+		t.Fatalf("expected detached custom app, got %+v", detached)
+	}
+
+	// Second detach returns 409.
+	detachAgain := httptest.NewRequest(http.MethodPost, "http://localhost:8080/api/apps/nginx-demo/detach", nil)
+	detachAgain.Header.Set("Content-Type", "application/json")
+	detachAgainRes := httptest.NewRecorder()
+	router.ServeHTTP(detachAgainRes, detachAgain)
+	if detachAgainRes.Code != http.StatusConflict {
+		t.Fatalf("second detach status = %d, want 409", detachAgainRes.Code)
 	}
 }

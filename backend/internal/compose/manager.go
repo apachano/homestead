@@ -27,6 +27,8 @@ var (
 	ErrNotFound = errors.New("not found")
 	// ErrReadOnly indicates that an app's Compose file is managed by the Marketplace and cannot be edited directly.
 	ErrReadOnly = errors.New("marketplace-managed app Compose is read-only; detach to customize")
+	// ErrNotMarketplace indicates a Marketplace-only action was attempted on a custom app.
+	ErrNotMarketplace = errors.New("app is not managed by the Marketplace")
 )
 
 const (
@@ -227,14 +229,129 @@ func (manager *Manager) Update(name string) error {
 		if err := manager.state.PutApp(name, app); err != nil {
 			slog.Error("could not persist running state after app update", "app", name, "error", err)
 		}
-		manager.lockMux.Lock()
-		hook := manager.onProjectUpdated
-		manager.lockMux.Unlock()
-		if hook != nil {
-			hook("homestead-" + name)
-		}
+		manager.notifyProjectUpdated("homestead-" + name)
 	}()
 	return nil
+}
+
+// Detach converts a Marketplace-managed app into a custom app so users can edit its Compose file
+// and perform Tier 2 image refreshes without future catalog upgrades overwriting their changes.
+func (manager *Manager) Detach(name string) error {
+	if !system.IsValidDNSLabel(name) {
+		return ErrNotFound
+	}
+	lock := manager.lock(name)
+	if !lock.TryLock() {
+		return ErrConflict
+	}
+	defer lock.Unlock()
+	app, exists := manager.app(name)
+	if !exists {
+		return ErrNotFound
+	}
+	if app.Source != "marketplace" {
+		return ErrNotMarketplace
+	}
+	app.Source = "custom"
+	app.MarketplaceID = ""
+	app.MarketplaceVersion = ""
+	return manager.state.PutApp(name, app)
+}
+
+// UpgradeMarketplace backs up the current docker-compose.yml, validates and atomically replaces it
+// with the new catalog template, pulls images, reapplies the stack, and updates the stored version.
+// On failure, the previous Compose file is restored automatically.
+func (manager *Manager) UpgradeMarketplace(name, composeYAML, marketplaceID, version string) error {
+	if !system.IsValidDNSLabel(name) {
+		return ErrNotFound
+	}
+	if strings.TrimSpace(composeYAML) == "" {
+		return fmt.Errorf("compose cannot be empty")
+	}
+	if len(composeYAML) > maxComposeFileBytes {
+		return fmt.Errorf("compose exceeds %d bytes", maxComposeFileBytes)
+	}
+	app, exists := manager.app(name)
+	if !exists {
+		return ErrNotFound
+	}
+	if app.Source != "marketplace" {
+		return ErrNotMarketplace
+	}
+	if err := ValidatePolicy(name, composeYAML, manager.cfg.DataDir, app.Port); err != nil {
+		return err
+	}
+	lock := manager.lock(name)
+	if !lock.TryLock() {
+		return ErrConflict
+	}
+	appDir := filepath.Join(manager.cfg.DataDir, "apps", name)
+	composePath := filepath.Join(appDir, "docker-compose.yml")
+	previousYAML, err := os.ReadFile(composePath)
+	if err != nil {
+		lock.Unlock()
+		if errors.Is(err, os.ErrNotExist) {
+			return ErrNotFound
+		}
+		return fmt.Errorf("read existing Compose file: %w", err)
+	}
+	if err := writeFileAtomic(composePath, []byte(composeYAML), 0o600); err != nil {
+		lock.Unlock()
+		return fmt.Errorf("write upgraded Compose file: %w", err)
+	}
+	go func() {
+		defer lock.Unlock()
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+		defer cancel()
+		app.Status = "updating"
+		app.LastError = ""
+		if err := manager.state.PutApp(name, app); err != nil {
+			slog.Error("could not persist updating state for Marketplace upgrade", "app", name, "error", err)
+			if restoreErr := writeFileAtomic(composePath, previousYAML, 0o600); restoreErr != nil {
+				slog.Error("could not restore previous Compose after state write failure", "app", name, "error", restoreErr)
+			}
+			return
+		}
+		if err := manager.run(ctx, appDir, "pull"); err != nil {
+			app.Status = "failed"
+			if restoreErr := writeFileAtomic(composePath, previousYAML, 0o600); restoreErr != nil {
+				app.LastError = fmt.Sprintf("%s (failed to restore previous Compose: %v)", err.Error(), restoreErr)
+			} else {
+				app.LastError = fmt.Sprintf("%s (previous Compose restored)", err.Error())
+			}
+			if saveErr := manager.state.PutApp(name, app); saveErr != nil {
+				slog.Error("could not persist failed state after Marketplace pull", "app", name, "error", saveErr)
+			}
+			return
+		}
+		if err := manager.run(ctx, appDir, "up", "-d", "--remove-orphans"); err != nil {
+			app.Status = "failed"
+			app.LastError = manager.rollbackCompose(appDir, composePath, previousYAML, err)
+			if saveErr := manager.state.PutApp(name, app); saveErr != nil {
+				slog.Error("could not persist failed state after Marketplace upgrade rollback", "app", name, "error", saveErr)
+			}
+			return
+		}
+		app.Status = "running"
+		app.LastError = ""
+		app.MarketplaceID = marketplaceID
+		app.MarketplaceVersion = version
+		if err := manager.state.PutApp(name, app); err != nil {
+			slog.Error("could not persist running state after Marketplace upgrade", "app", name, "error", err)
+		}
+		manager.notifyProjectUpdated("homestead-" + name)
+	}()
+	return nil
+}
+
+// notifyProjectUpdated invokes the registered digest-refresh callback outside the lock mutex.
+func (manager *Manager) notifyProjectUpdated(projectName string) {
+	manager.lockMux.Lock()
+	hook := manager.onProjectUpdated
+	manager.lockMux.Unlock()
+	if hook != nil {
+		hook(projectName)
+	}
 }
 
 // ReadCompose returns the stored docker-compose.yml for a managed application along with editability metadata.

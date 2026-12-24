@@ -190,6 +190,8 @@ func (router *Router) routes() {
 	router.mux.HandleFunc("PUT /api/apps/{name}/compose", router.handleUpdateAppCompose)
 	router.mux.HandleFunc("POST /api/apps/{name}/check-updates", router.handleCheckAppUpdates)
 	router.mux.HandleFunc("POST /api/apps/{name}/update", router.handleUpdateApp)
+	router.mux.HandleFunc("POST /api/apps/{name}/upgrade-marketplace", router.handleUpgradeMarketplaceApp)
+	router.mux.HandleFunc("POST /api/apps/{name}/detach", router.handleDetachApp)
 	router.mux.HandleFunc("POST /api/apps", router.handleDeploy)
 	router.mux.HandleFunc("GET /api/marketplace", router.handleMarketplace)
 	router.mux.HandleFunc("POST /api/marketplace/{id}/install", router.handleMarketplaceInstall)
@@ -413,15 +415,17 @@ func (router *Router) handleRename(w http.ResponseWriter, r *http.Request) {
 
 // appResponse is the JSON representation of one managed application.
 type appResponse struct {
-	AppName             string `json:"app_name"`
-	Domain              string `json:"domain"`
-	Port                int    `json:"port"`
-	Status              string `json:"status"`
-	LastError           string `json:"last_error"`
-	OperationInProgress bool   `json:"operation_in_progress"`
-	Source              string `json:"source,omitempty"`
-	MarketplaceID       string `json:"marketplace_id,omitempty"`
-	MarketplaceVersion  string `json:"marketplace_version,omitempty"`
+	AppName                     string `json:"app_name"`
+	Domain                      string `json:"domain"`
+	Port                        int    `json:"port"`
+	Status                      string `json:"status"`
+	LastError                   string `json:"last_error"`
+	OperationInProgress         bool   `json:"operation_in_progress"`
+	Source                      string `json:"source,omitempty"`
+	MarketplaceID               string `json:"marketplace_id,omitempty"`
+	MarketplaceVersion          string `json:"marketplace_version,omitempty"`
+	MarketplaceLatestVersion    string `json:"marketplace_latest_version,omitempty"`
+	MarketplaceUpgradeAvailable bool   `json:"marketplace_upgrade_available,omitempty"`
 }
 
 // handleApps returns summaries for all persisted application stacks.
@@ -433,14 +437,21 @@ func (router *Router) handleApps(w http.ResponseWriter, r *http.Request) {
 		if source == "" {
 			source = "custom"
 		}
-		apps = append(apps, appResponse{
+		resp := appResponse{
 			AppName: name, Domain: app.Domain, Port: app.Port,
 			Status: app.Status, LastError: app.LastError,
 			OperationInProgress: router.manager.IsBusy(name),
 			Source:              source,
 			MarketplaceID:       app.MarketplaceID,
 			MarketplaceVersion:  app.MarketplaceVersion,
-		})
+		}
+		if source == "marketplace" && app.MarketplaceID != "" {
+			if entry, found := router.catalog.Find(app.MarketplaceID); found {
+				resp.MarketplaceLatestVersion = entry.Version
+				resp.MarketplaceUpgradeAvailable = marketplace.IsNewerVersion(app.MarketplaceVersion, entry.Version)
+			}
+		}
+		apps = append(apps, resp)
 	}
 	writeJSON(w, http.StatusOK, apps)
 }
@@ -878,6 +889,42 @@ func (router *Router) handleUpdateApp(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusAccepted, map[string]string{"status": "updating"})
 }
 
+// handleUpgradeMarketplaceApp asynchronously replaces a Marketplace app's Compose file from the catalog.
+func (router *Router) handleUpgradeMarketplaceApp(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	app, exists := router.state.Snapshot().Apps[name]
+	if !exists {
+		writeServiceError(w, http.StatusNotFound, "app not found")
+		return
+	}
+	if app.Source != "marketplace" {
+		writeServiceError(w, http.StatusConflict, compose.ErrNotMarketplace.Error())
+		return
+	}
+	entry, found := router.catalog.Find(app.MarketplaceID)
+	if !found {
+		writeServiceError(w, http.StatusNotFound, "marketplace catalog entry not found")
+		return
+	}
+	if err := router.manager.UpgradeMarketplace(name, entry.Compose, entry.ID, entry.Version); err != nil {
+		writeManagerError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]string{
+		"status":  "updating",
+		"version": entry.Version,
+	})
+}
+
+// handleDetachApp converts a Marketplace-managed app into a custom app.
+func (router *Router) handleDetachApp(w http.ResponseWriter, r *http.Request) {
+	if err := router.manager.Detach(r.PathValue("name")); err != nil {
+		writeManagerError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "detached", "source": "custom"})
+}
+
 // handleRestart schedules an application restart operation.
 func (router *Router) handleRestart(w http.ResponseWriter, r *http.Request) {
 	router.lifecycle(w, r, router.manager.Restart)
@@ -962,6 +1009,10 @@ func writeManagerError(w http.ResponseWriter, err error) {
 		return
 	}
 	if errors.Is(err, compose.ErrReadOnly) {
+		writeServiceError(w, http.StatusConflict, err.Error())
+		return
+	}
+	if errors.Is(err, compose.ErrNotMarketplace) {
 		writeServiceError(w, http.StatusConflict, err.Error())
 		return
 	}
