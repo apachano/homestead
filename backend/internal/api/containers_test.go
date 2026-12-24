@@ -77,10 +77,23 @@ func (reader *fakeImportComposeReader) ReadImportedCompose(string) (string, erro
 	return reader.compose, reader.err
 }
 
+type fakeContainerLogReader struct {
+	logs       string
+	truncated  bool
+	err        error
+	timestamps bool
+}
+
+func (reader *fakeContainerLogReader) Logs(_ context.Context, _ string, timestamps bool) (string, bool, error) {
+	reader.timestamps = timestamps
+	return reader.logs, reader.truncated, reader.err
+}
+
 type fakeContainerManager struct {
 	fakeContainerLister
 	fakeContainerPower
 	fakeContainerDeleter
+	fakeContainerLogReader
 	fakeImportManager
 	fakeImportComposeReader
 }
@@ -96,6 +109,7 @@ func newContainerTestRouter(t *testing.T, deps *fakeContainerManager) *Router {
 		containerList:       &deps.fakeContainerLister,
 		containerOps:        &deps.fakeContainerPower,
 		containerDeleter:    &deps.fakeContainerDeleter,
+		containerLogs:       &deps.fakeContainerLogReader,
 		imports:             &deps.fakeImportManager,
 		importComposeReader: &deps.fakeImportComposeReader,
 		mux:                 http.NewServeMux(),
@@ -269,6 +283,41 @@ func TestGetImportComposeHTTPStatuses(t *testing.T) {
 
 			if response.Code != test.wantStatus {
 				t.Fatalf("GET import compose status = %d, want %d: %s", response.Code, test.wantStatus, response.Body)
+			}
+		})
+	}
+}
+
+func TestContainerLogsHTTPStatuses(t *testing.T) {
+	tests := []struct {
+		name       string
+		query      string
+		err        error
+		wantStatus int
+		wantTS     bool
+	}{
+		{name: "ok", wantStatus: http.StatusOK},
+		{name: "timestamps enabled", query: "?timestamps=true", wantStatus: http.StatusOK, wantTS: true},
+		{name: "invalid ID", err: docker.ErrInvalidContainerID, wantStatus: http.StatusBadRequest},
+		{name: "missing", err: docker.ErrContainerNotFound, wantStatus: http.StatusNotFound},
+		{name: "unavailable", err: docker.ErrDockerUnavailable, wantStatus: http.StatusServiceUnavailable},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			fake := &fakeContainerManager{
+				fakeContainerLogReader: fakeContainerLogReader{logs: "line1\n", err: test.err},
+			}
+			router := newContainerTestRouter(t, fake)
+			request := httptest.NewRequest(http.MethodGet, "http://localhost/api/containers/a1b2c3d4e5f6/logs"+test.query, nil)
+			response := httptest.NewRecorder()
+
+			router.ServeHTTP(response, request)
+
+			if response.Code != test.wantStatus {
+				t.Fatalf("GET container logs status = %d, want %d: %s", response.Code, test.wantStatus, response.Body)
+			}
+			if fake.timestamps != test.wantTS {
+				t.Fatalf("timestamps passed = %t, want %t", fake.timestamps, test.wantTS)
 			}
 		})
 	}

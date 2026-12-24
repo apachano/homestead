@@ -44,11 +44,16 @@ var (
 )
 
 const (
-	maxComposeFiles = 10
-	maxComposeBytes = 1 << 20
+	maxComposeFiles      = 10
+	maxComposeBytes      = 1 << 20
+	maxContainerLogLines = 200
+	maxContainerLogBytes = 1 << 20
 )
 
-var errOutputLimit = errors.New("command output exceeds limit")
+var (
+	errOutputLimit     = errors.New("command output exceeds limit")
+	errOutputTruncated = errors.New("command output truncated")
+)
 
 var (
 	containerIDPattern = regexp.MustCompile(`^[a-f0-9]{12,64}$`)
@@ -96,12 +101,14 @@ type Manager struct {
 
 // commandRequest holds the execution options for one Docker CLI command.
 type commandRequest struct {
-	timeout     time.Duration
-	arguments   []string
-	environment []string
-	directory   string
-	name        string
-	maxOutput   int
+	timeout        time.Duration
+	arguments      []string
+	environment    []string
+	directory      string
+	name           string
+	maxOutput      int
+	combinedOutput bool
+	allowTruncate  bool
 }
 
 // commandRunner executes a command and returns its standard output.
@@ -120,50 +127,87 @@ func (execRunner) Output(ctx context.Context, request commandRequest) ([]byte, e
 		command.Dir = request.directory
 	}
 	if request.maxOutput > 0 {
-		output := &limitedBuffer{limit: request.maxOutput}
+		output := &limitedBuffer{limit: request.maxOutput, allowTruncate: request.allowTruncate}
 		var stderr bytes.Buffer
 		command.Stdout = output
-		command.Stderr = &stderr
-		err := command.Run()
-		if output.exceeded {
-			return nil, errOutputLimit
+		if request.combinedOutput {
+			command.Stderr = output
+		} else {
+			command.Stderr = &stderr
 		}
+		err := command.Run()
 		if err != nil {
 			if stderr.Len() > 0 {
 				return nil, fmt.Errorf("%w: %s", err, strings.TrimSpace(stderr.String()))
 			}
+			if request.combinedOutput && output.Len() > 0 {
+				return nil, fmt.Errorf("%w: %s", err, strings.TrimSpace(string(output.Bytes())))
+			}
 			return nil, err
+		}
+		if output.Exceeded() {
+			if request.allowTruncate {
+				return output.Bytes(), errOutputTruncated
+			}
+			return nil, errOutputLimit
 		}
 		return output.Bytes(), nil
 	}
 	return command.Output()
 }
 
-// limitedBuffer captures command output without retaining bytes beyond its limit.
+// limitedBuffer captures command output safely across concurrent writers without retaining bytes beyond its limit.
 type limitedBuffer struct {
-	buffer   bytes.Buffer
-	limit    int
-	exceeded bool
+	mutex         sync.Mutex
+	buffer        bytes.Buffer
+	limit         int
+	exceeded      bool
+	allowTruncate bool
 }
 
-// Write captures bytes up to the configured limit and reports output overflow.
+// Write captures bytes up to the configured limit and reports overflow or truncates cleanly.
 func (buffer *limitedBuffer) Write(data []byte) (int, error) {
+	buffer.mutex.Lock()
+	defer buffer.mutex.Unlock()
+	writeLength := len(data)
 	remaining := buffer.limit - buffer.buffer.Len()
 	if remaining <= 0 {
-		buffer.exceeded = true
+		buffer.exceeded = buffer.exceeded || writeLength > 0
+		if buffer.allowTruncate {
+			return writeLength, nil
+		}
 		return 0, errOutputLimit
 	}
 	if len(data) > remaining {
 		_, _ = buffer.buffer.Write(data[:remaining])
 		buffer.exceeded = true
+		if buffer.allowTruncate {
+			return writeLength, nil
+		}
 		return remaining, errOutputLimit
 	}
 	return buffer.buffer.Write(data)
 }
 
-// Bytes returns the bounded command output.
+// Bytes returns a copy of the bounded command output.
 func (buffer *limitedBuffer) Bytes() []byte {
-	return buffer.buffer.Bytes()
+	buffer.mutex.Lock()
+	defer buffer.mutex.Unlock()
+	return append([]byte(nil), buffer.buffer.Bytes()...)
+}
+
+// Len returns the number of captured bytes.
+func (buffer *limitedBuffer) Len() int {
+	buffer.mutex.Lock()
+	defer buffer.mutex.Unlock()
+	return buffer.buffer.Len()
+}
+
+// Exceeded reports whether input exceeded the configured byte limit.
+func (buffer *limitedBuffer) Exceeded() bool {
+	buffer.mutex.Lock()
+	defer buffer.mutex.Unlock()
+	return buffer.exceeded
 }
 
 // composeSourceFile records the metadata used to invalidate cached Compose parsing.
@@ -319,6 +363,32 @@ func (manager *Manager) Restart(ctx context.Context, id string) error {
 		return dockerCommandError("restart Docker container", err)
 	}
 	return nil
+}
+
+// Logs returns a bounded tail of combined stdout/stderr logs for any discovered container.
+func (manager *Manager) Logs(ctx context.Context, id string, timestamps bool) (string, bool, error) {
+	if !containerIDPattern.MatchString(id) {
+		return "", false, ErrInvalidContainerID
+	}
+	args := []string{"logs", "--tail", fmt.Sprint(maxContainerLogLines)}
+	if timestamps {
+		args = append(args, "--timestamps")
+	}
+	args = append(args, id)
+	output, err := manager.run(ctx, commandRequest{
+		timeout:        10 * time.Second,
+		arguments:      args,
+		maxOutput:      maxContainerLogBytes,
+		combinedOutput: true,
+		allowTruncate:  true,
+	})
+	if err != nil {
+		if errors.Is(err, errOutputTruncated) {
+			return string(output), true, nil
+		}
+		return "", false, dockerCommandError("read Docker container logs", err)
+	}
+	return string(output), false, nil
 }
 
 // ReadImportedCompose returns the stored normalized Compose copy for an imported project.
@@ -816,6 +886,9 @@ func (manager *Manager) run(ctx context.Context, request commandRequest) ([]byte
 	request.environment = config.DockerEnv(manager.cfg.DockerHost)
 	output, err := manager.runner.Output(commandContext, request)
 	if err != nil {
+		if errors.Is(err, errOutputTruncated) {
+			return output, err
+		}
 		return nil, err
 	}
 	return output, nil

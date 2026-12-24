@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"homestead/internal/config"
@@ -794,6 +795,86 @@ func TestReadImportedCompose(t *testing.T) {
 	}
 	if got != want {
 		t.Fatalf("ReadImportedCompose = %q, want %q", got, want)
+	}
+}
+
+func TestContainerLogsGuardsTimestampsAndTruncation(t *testing.T) {
+	t.Run("rejects invalid container ID", func(t *testing.T) {
+		manager := newTestManager(t, &fakeCommandRunner{output: func(context.Context, commandRequest) ([]byte, error) {
+			t.Fatal("Docker command should not run for invalid ID")
+			return nil, nil
+		}})
+		if _, _, err := manager.Logs(context.Background(), "not-hex", false); !errors.Is(err, ErrInvalidContainerID) {
+			t.Fatalf("Logs error = %v, want ErrInvalidContainerID", err)
+		}
+	})
+
+	t.Run("passes tail and timestamps flags", func(t *testing.T) {
+		var gotArgs []string
+		manager := newTestManager(t, &fakeCommandRunner{output: func(_ context.Context, req commandRequest) ([]byte, error) {
+			gotArgs = req.arguments
+			if !req.combinedOutput || !req.allowTruncate {
+				t.Fatalf("expected combinedOutput and allowTruncate to be true: %+v", req)
+			}
+			return []byte("2026-12-24T12:00:00Z hello\n"), nil
+		}})
+		logs, truncated, err := manager.Logs(context.Background(), "a1b2c3d4e5f6", true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if truncated || !strings.Contains(logs, "hello") {
+			t.Fatalf("unexpected logs result: logs=%q truncated=%t", logs, truncated)
+		}
+		if got := strings.Join(gotArgs, " "); got != "logs --tail 200 --timestamps a1b2c3d4e5f6" {
+			t.Fatalf("args = %q, want logs --tail 200 --timestamps a1b2c3d4e5f6", got)
+		}
+	})
+
+	t.Run("reports truncation cleanly", func(t *testing.T) {
+		manager := newTestManager(t, &fakeCommandRunner{output: func(context.Context, commandRequest) ([]byte, error) {
+			return []byte("partial"), errOutputTruncated
+		}})
+		logs, truncated, err := manager.Logs(context.Background(), "a1b2c3d4e5f6", false)
+		if err != nil || !truncated || logs != "partial" {
+			t.Fatalf("Logs() = (%q, %t, %v), want (\"partial\", true, nil)", logs, truncated, err)
+		}
+	})
+}
+
+func TestExecRunnerCombinesAndTruncatesLogs(t *testing.T) {
+	output, err := (execRunner{}).Output(context.Background(), commandRequest{
+		name:           "/bin/sh",
+		arguments:      []string{"-c", "echo out; echo err >&2; head -c 100 /dev/zero"},
+		environment:    []string{"PATH=/usr/bin:/bin"},
+		maxOutput:      12,
+		combinedOutput: true,
+		allowTruncate:  true,
+	})
+	if !errors.Is(err, errOutputTruncated) {
+		t.Fatalf("error = %v, want errOutputTruncated", err)
+	}
+	if len(output) != 12 || !strings.Contains(string(output), "out") || !strings.Contains(string(output), "err") {
+		t.Fatalf("unexpected combined truncated output: %q (len=%d)", string(output), len(output))
+	}
+}
+
+func TestLimitedBufferConcurrentWritesRaceSafe(t *testing.T) {
+	buffer := &limitedBuffer{limit: 64, allowTruncate: true}
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 20; j++ {
+				if _, err := buffer.Write([]byte("hello ")); err != nil {
+					t.Errorf("unexpected write error: %v", err)
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	if buffer.Len() != 64 || !buffer.Exceeded() || len(buffer.Bytes()) != 64 {
+		t.Fatalf("unexpected buffer state: len=%d exceeded=%t bytes=%d", buffer.Len(), buffer.Exceeded(), len(buffer.Bytes()))
 	}
 }
 
