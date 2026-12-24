@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const api = vi.hoisted(() => ({
   getAppCompose: vi.fn(),
+  getContainerCompose: vi.fn(),
   getImportCompose: vi.fn(),
   updateAppCompose: vi.fn(),
 }));
@@ -108,5 +109,24 @@ describe('AppComposePanel', () => {
       const currentEditor = screen.getByRole('textbox', { name: 'docker-compose.yml' }) as HTMLTextAreaElement;
       expect(currentEditor.value).toBe('services:\n  web:\n    image: nginx:1.25\n');
     });
+  });
+
+  it('shows blank read-only state and hides Copy when an unmanaged container has no Compose file', async () => {
+    api.getContainerCompose.mockResolvedValue({
+      compose: '',
+      source: 'foreign',
+      writable: false,
+      read_only_reason: 'No accessible Compose file found for this container.',
+    });
+
+    render(() => (
+      <AppComposePanel kind="container" identifier="a1b2c3d4e5f6" busy={() => false} onApplied={vi.fn()} />
+    ));
+
+    expect(await screen.findByText('No accessible Compose file found for this container.')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Copy' })).toBeNull();
+    const editor = screen.getByRole('textbox', { name: 'docker-compose.yml' }) as HTMLTextAreaElement;
+    expect(editor.readOnly).toBe(true);
+    expect(editor.value).toBe('');
   });
 });

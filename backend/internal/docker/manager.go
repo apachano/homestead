@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -76,6 +77,24 @@ type Container struct {
 	MemoryBytes          uint64  `json:"memory_bytes"`
 	NetworkRx            uint64  `json:"network_rx_bytes"`
 	NetworkTx            uint64  `json:"network_tx_bytes"`
+}
+
+// ContainerDetails contains inspection metadata displayed in the container Details tab.
+type ContainerDetails struct {
+	ID                   string   `json:"id"`
+	Name                 string   `json:"name"`
+	Image                string   `json:"image"`
+	Status               string   `json:"status"`
+	Origin               string   `json:"origin"`
+	ProjectName          string   `json:"project_name"`
+	ServiceName          string   `json:"service_name"`
+	WorkingDir           string   `json:"working_dir"`
+	ComposeFiles         []string `json:"compose_files"`
+	Ports                []string `json:"ports"`
+	RestartPolicy        string   `json:"restart_policy"`
+	CanImport            bool     `json:"can_import"`
+	CanDelete            bool     `json:"can_delete"`
+	DeleteDisabledReason string   `json:"delete_disabled_reason"`
 }
 
 // DeleteResult reports whether container deletion completed or must delegate to compose.Manager.
@@ -389,6 +408,161 @@ func (manager *Manager) Logs(ctx context.Context, id string, timestamps bool) (s
 		return "", false, dockerCommandError("read Docker container logs", err)
 	}
 	return string(output), false, nil
+}
+
+// Details inspects a single container for non-secret metadata displayed in the unified modal.
+func (manager *Manager) Details(ctx context.Context, id string) (ContainerDetails, error) {
+	if !containerIDPattern.MatchString(id) {
+		return ContainerDetails{}, ErrInvalidContainerID
+	}
+	output, err := manager.run(ctx, commandRequest{
+		timeout: 10 * time.Second,
+		arguments: []string{
+			"inspect",
+			"--format={{json .Id}}\n{{json .Name}}\n{{json .Config.Image}}\n{{json .State.Status}}\n{{json .Config.Labels}}\n{{json .NetworkSettings.Ports}}\n{{json .HostConfig.RestartPolicy.Name}}",
+			id,
+		},
+	})
+	if err != nil {
+		return ContainerDetails{}, dockerCommandError("inspect Docker container details", err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(output)), "\n")
+	if len(lines) < 7 {
+		return ContainerDetails{}, fmt.Errorf("%w: unexpected inspect details output", ErrDockerUnavailable)
+	}
+	var fullID, rawName, image, status, restartPolicy string
+	var labels map[string]string
+	var rawPorts map[string][]struct {
+		HostIP   string `json:"HostIp"`
+		HostPort string `json:"HostPort"`
+	}
+	if err := json.Unmarshal([]byte(lines[0]), &fullID); err != nil {
+		return ContainerDetails{}, fmt.Errorf("%w: decode container id: %v", ErrDockerUnavailable, err)
+	}
+	if err := json.Unmarshal([]byte(lines[1]), &rawName); err != nil {
+		return ContainerDetails{}, fmt.Errorf("%w: decode container name: %v", ErrDockerUnavailable, err)
+	}
+	if err := json.Unmarshal([]byte(lines[2]), &image); err != nil {
+		return ContainerDetails{}, fmt.Errorf("%w: decode container image: %v", ErrDockerUnavailable, err)
+	}
+	if err := json.Unmarshal([]byte(lines[3]), &status); err != nil {
+		return ContainerDetails{}, fmt.Errorf("%w: decode container status: %v", ErrDockerUnavailable, err)
+	}
+	if err := json.Unmarshal([]byte(lines[4]), &labels); err != nil {
+		return ContainerDetails{}, fmt.Errorf("%w: decode container labels: %v", ErrDockerUnavailable, err)
+	}
+	_ = json.Unmarshal([]byte(lines[5]), &rawPorts)
+	_ = json.Unmarshal([]byte(lines[6]), &restartPolicy)
+	if labels == nil {
+		labels = make(map[string]string)
+	}
+
+	projectName := labels["com.docker.compose.project"]
+	state := manager.state.Snapshot()
+	appName, managed := manager.managedAppName(projectName, state)
+	stackCount := 1
+	if managed && appName != "" && projectName != "" {
+		if count, countErr := manager.projectContainerCount(ctx, projectName); countErr == nil && count > 0 {
+			stackCount = count
+		}
+	}
+	canDelete, deleteReason := deleteEligibility(projectName, appName, managed, status, stackCount)
+
+	composeFiles := make([]string, 0)
+	if files, _, err := importSource(labels); err == nil {
+		composeFiles = files
+	} else if raw := strings.TrimSpace(labels["com.docker.compose.project.config_files"]); raw != "" {
+		for _, entry := range strings.Split(raw, ",") {
+			if trimmed := strings.TrimSpace(entry); trimmed != "" {
+				composeFiles = append(composeFiles, trimmed)
+			}
+		}
+	}
+
+	ports := formatPortBindings(rawPorts)
+	shortID := fullID
+	if len(shortID) > 12 {
+		shortID = shortID[:12]
+	}
+	return ContainerDetails{
+		ID:                   shortID,
+		Name:                 strings.TrimPrefix(rawName, "/"),
+		Image:                image,
+		Status:               status,
+		Origin:               origin(managed),
+		ProjectName:          projectName,
+		ServiceName:          labels["com.docker.compose.service"],
+		WorkingDir:           labels["com.docker.compose.project.working_dir"],
+		ComposeFiles:         composeFiles,
+		Ports:                ports,
+		RestartPolicy:        restartPolicy,
+		CanImport:            !managed && manager.hasComposeSource(labels),
+		CanDelete:            canDelete,
+		DeleteDisabledReason: deleteReason,
+	}, nil
+}
+
+// ReadContainerCompose returns the read-only external Compose source for a container,
+// or an empty document with an explanation when no accessible Compose file exists.
+func (manager *Manager) ReadContainerCompose(ctx context.Context, id string) (string, string, error) {
+	if !containerIDPattern.MatchString(id) {
+		return "", "", ErrInvalidContainerID
+	}
+	labels, err := manager.inspectLabels(ctx, id)
+	if err != nil {
+		return "", "", err
+	}
+	files, _, err := importSource(labels)
+	if err != nil {
+		return "", "No accessible Compose file found for this container.", nil
+	}
+	var builder strings.Builder
+	remaining := int64(maxComposeBytes)
+	for index, file := range files {
+		source, openErr := os.Open(file)
+		if openErr != nil {
+			return "", "No accessible Compose file found for this container.", nil
+		}
+		if len(files) > 1 {
+			if index > 0 {
+				builder.WriteString("\n")
+			}
+			builder.WriteString("# " + file + "\n")
+		}
+		data, readErr := io.ReadAll(io.LimitReader(source, remaining+1))
+		_ = source.Close()
+		if readErr != nil {
+			return "", "Could not read Compose file for this container.", nil
+		}
+		if int64(len(data)) > remaining {
+			return "", "", fmt.Errorf("%w: Compose source exceeds %d bytes", ErrInvalidCompose, maxComposeBytes)
+		}
+		builder.Write(data)
+		remaining -= int64(len(data))
+	}
+	return builder.String(), "External container — edit the original file on disk", nil
+}
+
+// formatPortBindings formats Docker inspect port maps into sorted display strings.
+func formatPortBindings(rawPorts map[string][]struct {
+	HostIP   string `json:"HostIp"`
+	HostPort string `json:"HostPort"`
+}) []string {
+	ports := make([]string, 0)
+	for containerPort, bindings := range rawPorts {
+		if len(bindings) == 0 {
+			continue
+		}
+		for _, binding := range bindings {
+			host := binding.HostIP
+			if host == "" {
+				host = "0.0.0.0"
+			}
+			ports = append(ports, fmt.Sprintf("%s:%s -> %s", host, binding.HostPort, containerPort))
+		}
+	}
+	sort.Strings(ports)
+	return ports
 }
 
 // ReadImportedCompose returns the stored normalized Compose copy for an imported project.

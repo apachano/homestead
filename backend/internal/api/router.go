@@ -47,6 +47,7 @@ type Router struct {
 	containerOps        containerPower
 	containerDeleter    containerDeleter
 	containerLogs       containerLogReader
+	containerDetails    containerInspector
 	imports             importManager
 	importComposeReader importComposeReader
 	catalog             marketplace.Catalog
@@ -80,6 +81,12 @@ type containerLogReader interface {
 	Logs(context.Context, string, bool) (string, bool, error)
 }
 
+// containerInspector reads inspection details and read-only Compose sources for a container.
+type containerInspector interface {
+	Details(context.Context, string) (docker.ContainerDetails, error)
+	ReadContainerCompose(context.Context, string) (string, string, error)
+}
+
 // importManager lists, imports, and deletes Homestead-tracked Compose projects.
 type importManager interface {
 	ListImportedApps(context.Context) ([]docker.ImportedApp, error)
@@ -106,7 +113,8 @@ func NewRouter(cfg config.Config, state *system.StateStore, manager *compose.Man
 	router := &Router{
 		cfg: cfg, state: state, manager: manager,
 		containerList: dockerManager, containerOps: dockerManager, containerDeleter: dockerManager,
-		containerLogs: dockerManager, imports: dockerManager, importComposeReader: dockerManager,
+		containerLogs: dockerManager, containerDetails: dockerManager,
+		imports: dockerManager, importComposeReader: dockerManager,
 		catalog: catalog, mux: http.NewServeMux(), lanAccess: lanAccessChecker,
 		updates: newUpdateBroker(),
 	}
@@ -140,6 +148,8 @@ func (router *Router) routes() {
 	router.mux.HandleFunc("POST /api/containers/{id}/stop", router.handleStopContainer)
 	router.mux.HandleFunc("POST /api/containers/{id}/restart", router.handleRestartContainer)
 	router.mux.HandleFunc("GET /api/containers/{id}/logs", router.handleContainerLogs)
+	router.mux.HandleFunc("GET /api/containers/{id}/details", router.handleContainerDetails)
+	router.mux.HandleFunc("GET /api/containers/{id}/compose", router.handleGetContainerCompose)
 	router.mux.HandleFunc("DELETE /api/containers/{id}", router.handleDeleteContainer)
 	router.mux.HandleFunc("POST /api/containers/{id}/import", router.handleImportContainer)
 	router.mux.HandleFunc("GET /api/apps/{name}/logs", router.handleAppLogs)
@@ -579,6 +589,53 @@ func (router *Router) handleImportContainer(w http.ResponseWriter, r *http.Reque
 type appLogsResponse struct {
 	Logs      string `json:"logs"`
 	Truncated bool   `json:"truncated"`
+}
+
+// handleContainerDetails returns non-secret inspection details for one container.
+func (router *Router) handleContainerDetails(w http.ResponseWriter, r *http.Request) {
+	details, err := router.containerDetails.Details(r.Context(), r.PathValue("id"))
+	if err != nil {
+		switch {
+		case errors.Is(err, docker.ErrInvalidContainerID):
+			writeServiceError(w, http.StatusBadRequest, "invalid container ID")
+		case errors.Is(err, docker.ErrContainerNotFound):
+			writeServiceError(w, http.StatusNotFound, "container not found")
+		case errors.Is(err, docker.ErrDockerUnavailable):
+			writeServiceError(w, http.StatusServiceUnavailable, "Docker container inspection is unavailable")
+		default:
+			slog.Error("could not inspect Docker container details", "container_id", r.PathValue("id"), "error", err)
+			writeInternalError(w, err)
+		}
+		return
+	}
+	writeJSON(w, http.StatusOK, details)
+}
+
+// handleGetContainerCompose returns the read-only Compose source for an unmanaged container, or blank if unavailable.
+func (router *Router) handleGetContainerCompose(w http.ResponseWriter, r *http.Request) {
+	document, reason, err := router.containerDetails.ReadContainerCompose(r.Context(), r.PathValue("id"))
+	if err != nil {
+		switch {
+		case errors.Is(err, docker.ErrInvalidContainerID):
+			writeServiceError(w, http.StatusBadRequest, "invalid container ID")
+		case errors.Is(err, docker.ErrContainerNotFound):
+			writeServiceError(w, http.StatusNotFound, "container not found")
+		case errors.Is(err, docker.ErrInvalidCompose):
+			writeServiceError(w, http.StatusUnprocessableEntity, "Compose source exceeds size limit")
+		case errors.Is(err, docker.ErrDockerUnavailable):
+			writeServiceError(w, http.StatusServiceUnavailable, "Docker container inspection is unavailable")
+		default:
+			slog.Error("could not read Docker container Compose", "container_id", r.PathValue("id"), "error", err)
+			writeInternalError(w, err)
+		}
+		return
+	}
+	writeJSON(w, http.StatusOK, compose.ComposeFile{
+		Compose:        document,
+		Source:         "foreign",
+		Writable:       false,
+		ReadOnlyReason: reason,
+	})
 }
 
 // handleContainerLogs returns a bounded tail of combined logs for any container by Docker ID.

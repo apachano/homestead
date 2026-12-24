@@ -89,11 +89,28 @@ func (reader *fakeContainerLogReader) Logs(_ context.Context, _ string, timestam
 	return reader.logs, reader.truncated, reader.err
 }
 
+type fakeContainerInspector struct {
+	details       docker.ContainerDetails
+	detailsErr    error
+	compose       string
+	composeReason string
+	composeErr    error
+}
+
+func (inspector *fakeContainerInspector) Details(context.Context, string) (docker.ContainerDetails, error) {
+	return inspector.details, inspector.detailsErr
+}
+
+func (inspector *fakeContainerInspector) ReadContainerCompose(context.Context, string) (string, string, error) {
+	return inspector.compose, inspector.composeReason, inspector.composeErr
+}
+
 type fakeContainerManager struct {
 	fakeContainerLister
 	fakeContainerPower
 	fakeContainerDeleter
 	fakeContainerLogReader
+	fakeContainerInspector
 	fakeImportManager
 	fakeImportComposeReader
 }
@@ -110,6 +127,7 @@ func newContainerTestRouter(t *testing.T, deps *fakeContainerManager) *Router {
 		containerOps:        &deps.fakeContainerPower,
 		containerDeleter:    &deps.fakeContainerDeleter,
 		containerLogs:       &deps.fakeContainerLogReader,
+		containerDetails:    &deps.fakeContainerInspector,
 		imports:             &deps.fakeImportManager,
 		importComposeReader: &deps.fakeImportComposeReader,
 		mux:                 http.NewServeMux(),
@@ -318,6 +336,41 @@ func TestContainerLogsHTTPStatuses(t *testing.T) {
 			}
 			if fake.timestamps != test.wantTS {
 				t.Fatalf("timestamps passed = %t, want %t", fake.timestamps, test.wantTS)
+			}
+		})
+	}
+}
+
+func TestContainerDetailsAndComposeHTTPStatuses(t *testing.T) {
+	tests := []struct {
+		name       string
+		path       string
+		detailsErr error
+		composeErr error
+		wantStatus int
+	}{
+		{name: "details ok", path: "details", wantStatus: http.StatusOK},
+		{name: "details invalid ID", path: "details", detailsErr: docker.ErrInvalidContainerID, wantStatus: http.StatusBadRequest},
+		{name: "details missing", path: "details", detailsErr: docker.ErrContainerNotFound, wantStatus: http.StatusNotFound},
+		{name: "details unavailable", path: "details", detailsErr: docker.ErrDockerUnavailable, wantStatus: http.StatusServiceUnavailable},
+		{name: "compose ok", path: "compose", wantStatus: http.StatusOK},
+		{name: "compose invalid ID", path: "compose", composeErr: docker.ErrInvalidContainerID, wantStatus: http.StatusBadRequest},
+		{name: "compose oversized", path: "compose", composeErr: docker.ErrInvalidCompose, wantStatus: http.StatusUnprocessableEntity},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			router := newContainerTestRouter(t, &fakeContainerManager{
+				fakeContainerInspector: fakeContainerInspector{
+					detailsErr: test.detailsErr, composeErr: test.composeErr,
+				},
+			})
+			request := httptest.NewRequest(http.MethodGet, "http://localhost/api/containers/a1b2c3d4e5f6/"+test.path, nil)
+			response := httptest.NewRecorder()
+
+			router.ServeHTTP(response, request)
+
+			if response.Code != test.wantStatus {
+				t.Fatalf("GET container %s status = %d, want %d: %s", test.path, response.Code, test.wantStatus, response.Body)
 			}
 		})
 	}

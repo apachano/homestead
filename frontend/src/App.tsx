@@ -5,8 +5,7 @@ import { ContainerInventory } from '@/components/ContainerInventory';
 import { HeaderMenu } from '@/components/HeaderMenu';
 import { StatusBadge } from '@/components/StatusBadge';
 import { UpdateBanner } from '@/components/UpdateBanner';
-import { AppDetailsModal } from '@/modals/AppDetailsModal';
-import { ContainerLogsModal } from '@/modals/ContainerLogsModal';
+import { AppDetailsModal, type DetailsTab } from '@/modals/AppDetailsModal';
 import { DeleteContainerModal, type DeleteTarget } from '@/modals/DeleteContainerModal';
 import { UpdateModal } from '@/modals/UpdateModal';
 import {
@@ -80,7 +79,6 @@ function HomesteadApp(): JSX.Element {
   const [apps, setApps] = createSignal<AppStack[]>([]);
   const [importedApps, setImportedApps] = createSignal<ImportedApp[]>([]);
   const [containers, setContainers] = createSignal<ContainerTelemetry[]>([]);
-  const [logsTarget, setLogsTarget] = createSignal<ContainerTelemetry | undefined>(undefined);
   const [deleteTarget, setDeleteTarget] = createSignal<DeleteTarget | undefined>(undefined);
   const [deleteError, setDeleteError] = createSignal('');
   const [isDeletingTarget, setIsDeletingTarget] = createSignal(false);
@@ -90,6 +88,8 @@ function HomesteadApp(): JSX.Element {
   const [page, setPage] = createSignal<'dashboard' | 'marketplace'>('dashboard');
   const [selectedAppName, setSelectedAppName] = createSignal('');
   const [selectedImportProject, setSelectedImportProject] = createSignal('');
+  const [selectedContainerID, setSelectedContainerID] = createSignal('');
+  const [detailsInitialTab, setDetailsInitialTab] = createSignal<DetailsTab>('primary');
   const [pendingMarketplaceInstalls, setPendingMarketplaceInstalls] = createSignal<Record<string, boolean>>({});
   const [pendingOperations, setPendingOperations] = createSignal<Record<string, PendingAppOperation>>({});
   const [pendingContainerOperations, setPendingContainerOperations] =
@@ -107,6 +107,9 @@ function HomesteadApp(): JSX.Element {
   /** Resolves the selected imported project against the latest polled imports. */
   const selectedImportedApp = (): ImportedApp | undefined =>
     importedApps().find((imported) => imported.project_name === selectedImportProject());
+  /** Resolves the selected container against the latest polled container inventory. */
+  const selectedContainer = (): ContainerTelemetry | undefined =>
+    containers().find((container) => container.id === selectedContainerID());
   /** Returns discovered containers belonging to a Compose project name. */
   const containersForProject = (projectName: string): ContainerTelemetry[] =>
     containers().filter((container) => container.project_name === projectName);
@@ -162,6 +165,10 @@ function HomesteadApp(): JSX.Element {
       if (selectedImportProject()) {
         const stillImported = importedApps().some((imp) => imp.project_name === selectedImportProject());
         if (!stillImported) setSelectedImportProject('');
+      }
+      if (selectedContainerID()) {
+        const stillExists = containers().some((container) => container.id === selectedContainerID());
+        if (!stillExists) setSelectedContainerID('');
       }
       setPendingOperations((current) => {
         const next = { ...current };
@@ -298,7 +305,7 @@ function HomesteadApp(): JSX.Element {
       await refresh();
     } catch (operationError) {
       const message = operationError instanceof Error ? operationError.message : 'Container operation failed';
-      if (selectedAppName() || selectedImportProject()) setAppActionError(message);
+      if (selectedAppName() || selectedImportProject() || selectedContainerID()) setAppActionError(message);
       else setError(message);
     } finally {
       setPendingContainerOperations((current) => {
@@ -337,6 +344,8 @@ function HomesteadApp(): JSX.Element {
   const openAppDetails = (appName: string): void => {
     setAppActionError('');
     setSelectedImportProject('');
+    setSelectedContainerID('');
+    setDetailsInitialTab('primary');
     setSelectedAppName(appName);
   };
 
@@ -344,7 +353,18 @@ function HomesteadApp(): JSX.Element {
   const openImportedDetails = (projectName: string): void => {
     setAppActionError('');
     setSelectedAppName('');
+    setSelectedContainerID('');
+    setDetailsInitialTab('primary');
     setSelectedImportProject(projectName);
+  };
+
+  /** Opens the unified modal for an individual container on the requested tab. */
+  const openContainerDetails = (container: ContainerTelemetry, tab: DetailsTab = 'primary'): void => {
+    setAppActionError('');
+    setSelectedAppName('');
+    setSelectedImportProject('');
+    setDetailsInitialTab(tab);
+    setSelectedContainerID(container.id);
   };
 
   /** Saves routing settings for the app currently shown in the details dialog. */
@@ -618,7 +638,8 @@ function HomesteadApp(): JSX.Element {
         onStop={(containerID) => void handleContainerOperation(containerID, 'stopping')}
         onRestart={(containerID) => void handleContainerOperation(containerID, 'restarting')}
         onImport={(containerID) => void handleContainerOperation(containerID, 'importing')}
-        onLogs={setLogsTarget}
+        onSelect={(container) => openContainerDetails(container, 'primary')}
+        onLogs={(container) => openContainerDetails(container, 'logs')}
         onDelete={openDeleteContainer}
       />
 
@@ -692,9 +713,28 @@ function HomesteadApp(): JSX.Element {
           />
         )}
       </Show>
-      <Show when={logsTarget()}>
+      <Show when={selectedContainer()}>
         {(container) => (
-          <ContainerLogsModal container={container()} onClose={() => setLogsTarget(undefined)} />
+          <AppDetailsModal
+            container={container}
+            initialTab={detailsInitialTab()}
+            containers={() => [container()]}
+            pendingContainers={pendingContainerOperations}
+            dockerReachable={() => system().docker_reachable}
+            busy={() => pendingContainerOperations()[container().id] !== undefined}
+            actionError={appActionError}
+            onClose={() => {
+              setAppActionError('');
+              setSelectedContainerID('');
+            }}
+            onDelete={() => openDeleteContainer(container())}
+            onDeleteContainer={openDeleteContainer}
+            onImportContainer={(containerID) => void handleContainerOperation(containerID, 'importing')}
+            onComposeApplied={() => void refresh()}
+            onStartContainer={(containerID) => void handleContainerOperation(containerID, 'starting')}
+            onStopContainer={(containerID) => void handleContainerOperation(containerID, 'stopping')}
+            onRestartContainer={(containerID) => void handleContainerOperation(containerID, 'restarting')}
+          />
         )}
       </Show>
       <Show when={deleteTarget()}>

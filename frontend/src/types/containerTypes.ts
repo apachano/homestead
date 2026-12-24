@@ -25,6 +25,24 @@ export interface ContainerTelemetry {
   readonly network_tx_bytes: number;
 }
 
+/** Inspection metadata displayed in the container Details tab. */
+export interface ContainerDetails {
+  readonly id: string;
+  readonly name: string;
+  readonly image: string;
+  readonly status: string;
+  readonly origin: 'homestead' | 'foreign';
+  readonly project_name: string;
+  readonly service_name: string;
+  readonly working_dir: string;
+  readonly compose_files: readonly string[];
+  readonly ports: readonly string[];
+  readonly restart_policy: string;
+  readonly can_import: boolean;
+  readonly can_delete: boolean;
+  readonly delete_disabled_reason: string;
+}
+
 /**
  * Checks whether an unknown value matches the complete container telemetry contract.
  * @param value - Value returned by an API or other untrusted source.

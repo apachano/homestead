@@ -9,6 +9,8 @@ const api = vi.hoisted(() => ({
   getApps: vi.fn(),
   getAppCompose: vi.fn(),
   getAppLogs: vi.fn(),
+  getContainerCompose: vi.fn(),
+  getContainerDetails: vi.fn(),
   getContainerLogs: vi.fn(),
   getContainers: vi.fn(),
   getImportCompose: vi.fn(),
@@ -53,6 +55,28 @@ describe('application lifecycle controls', () => {
     api.getImportedApps.mockResolvedValue([]);
     api.getAppLogs.mockResolvedValue({ logs: 'sample app logs', truncated: false });
     api.getContainerLogs.mockResolvedValue({ logs: 'single container logs', truncated: false });
+    api.getContainerDetails.mockResolvedValue({
+      id: '999999999999',
+      name: 'foreign-db',
+      image: 'postgres:16',
+      status: 'running',
+      origin: 'foreign',
+      project_name: 'pantry',
+      service_name: 'db',
+      working_dir: '/srv/pantry',
+      compose_files: ['/srv/pantry/docker-compose.yml'],
+      ports: ['127.0.0.1:5432 -> 5432/tcp'],
+      restart_policy: 'unless-stopped',
+      can_import: true,
+      can_delete: true,
+      delete_disabled_reason: '',
+    });
+    api.getContainerCompose.mockResolvedValue({
+      compose: 'services:\n  db:\n    image: postgres:16\n',
+      source: 'foreign',
+      writable: false,
+      read_only_reason: 'External container — edit the original file on disk',
+    });
     api.getAppCompose.mockResolvedValue({
       compose: 'services:\n  web:\n    image: nginx:alpine\n',
       source: 'custom',
@@ -505,13 +529,14 @@ describe('application lifecycle controls', () => {
     render(() => <App />);
     expect(await screen.findByRole('button', { name: 'View alpha details' })).toBeTruthy();
 
-    const appNames = screen.getAllByRole('button', { name: /^View .* details$/ })
-      .map((button) => button.textContent);
     const inventory = screen.getByRole('region', {
       name: 'Containers from Homestead and other Docker projects',
     });
-    const containerNames = within(inventory).getAllByRole('heading', { level: 3 })
-      .map((heading) => heading.textContent);
+    const appNames = screen.getAllByRole('button', { name: /^View .* details$/ })
+      .filter((button) => !inventory.contains(button))
+      .map((button) => button.textContent);
+    const containerNames = within(inventory).getAllByRole('button', { name: /^View .* details$/ })
+      .map((button) => button.textContent);
 
     expect(appNames).toEqual(['alpha', 'zeta']);
     expect(containerNames).toEqual(['alpha-container', 'zeta-container']);
@@ -651,7 +676,7 @@ describe('application lifecycle controls', () => {
     expect(document.activeElement).toBe(configTab);
   });
 
-  it('opens ContainerLogsModal for standalone containers and jumps from app container row to filtered Logs tab', async () => {
+  it('uses the unified modal for unmanaged containers (Details, Compose, Logs) and jumps from app container row', async () => {
     api.getContainers.mockResolvedValue([
       {
         id: '111111111111',
@@ -669,11 +694,12 @@ describe('application lifecycle controls', () => {
       {
         id: '999999999999',
         name: 'foreign-db',
+        image: 'postgres:16',
         app_name: '',
-        project_name: '',
+        project_name: 'pantry',
         origin: 'foreign',
         status: 'running',
-        can_import: false,
+        can_import: true,
         cpu_percent: 0,
         memory_bytes: 0,
         network_rx_bytes: 0,
@@ -682,11 +708,22 @@ describe('application lifecycle controls', () => {
     ]);
 
     render(() => <App />);
-    fireEvent.click(await screen.findByRole('button', { name: 'Logs for foreign-db' }));
-    const logsModal = await screen.findByRole('dialog', { name: 'foreign-db' });
-    expect(await within(logsModal).findByText('single container logs')).toBeTruthy();
+    fireEvent.click(await screen.findByRole('button', { name: 'View foreign-db details' }));
+    const modal = await screen.findByRole('dialog', { name: 'foreign-db' });
+    expect(within(modal).getByRole('tab', { name: 'Details' })).toBeTruthy();
+    expect(await within(modal).findByText('/srv/pantry/docker-compose.yml')).toBeTruthy();
+    expect(within(modal).getByText('127.0.0.1:5432 -> 5432/tcp')).toBeTruthy();
+    expect(within(modal).getByRole('button', { name: 'Import foreign-db' })).toBeTruthy();
+
+    fireEvent.click(within(modal).getByRole('tab', { name: 'Compose' }));
+    expect(await within(modal).findByText('External container — edit the original file on disk')).toBeTruthy();
+    const composeBox = within(modal).getByRole('textbox', { name: 'docker-compose.yml' }) as HTMLTextAreaElement;
+    expect(composeBox.readOnly).toBe(true);
+
+    fireEvent.click(within(modal).getByRole('tab', { name: 'Logs' }));
+    expect(await within(modal).findByText('single container logs')).toBeTruthy();
     expect(api.getContainerLogs).toHaveBeenCalledWith('999999999999', expect.any(AbortSignal), false);
-    fireEvent.click(within(logsModal).getByRole('button', { name: 'Close' }));
+    fireEvent.click(within(modal).getByRole('button', { name: 'Close' }));
 
     fireEvent.click(screen.getByRole('button', { name: 'View media details' }));
     const detailsDialog = await screen.findByRole('dialog', { name: 'media' });

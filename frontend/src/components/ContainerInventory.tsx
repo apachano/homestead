@@ -15,6 +15,7 @@ interface ContainerInventoryProps {
   readonly onStop: (containerID: string) => void;
   readonly onRestart?: (containerID: string) => void;
   readonly onImport: (containerID: string) => void;
+  readonly onSelect?: (container: ContainerTelemetry) => void;
   readonly onLogs?: (container: ContainerTelemetry) => void;
   readonly onDelete?: (container: ContainerTelemetry) => void;
 }
@@ -62,10 +63,33 @@ export function ContainerInventory(props: ContainerInventoryProps): JSX.Element 
                 if (isActive()) props.onStop(container.id);
                 else props.onStart(container.id);
               };
+              const handleCardClick = (): void => {
+                props.onSelect?.(container);
+              };
+              const stopAndRun = (event: MouseEvent, action: () => void): void => {
+                event.stopPropagation();
+                action();
+              };
               return (
-                <article class={`${appStyles.card} ${styles.containerCard}`} aria-busy={isBusy()}>
+                <article
+                  class={`${appStyles.card} ${styles.containerCard} ${props.onSelect ? appStyles.clickableCard : ''}`}
+                  aria-busy={isBusy()}
+                  onClick={handleCardClick}
+                >
                   <div class={`${appStyles.cardHeader} ${styles.containerCardHeader}`}>
-                    <h3>{container.name}</h3>
+                    <Show
+                      when={props.onSelect}
+                      fallback={<h3>{container.name}</h3>}
+                    >
+                      <button
+                        type="button"
+                        class={appStyles.appTitleButton}
+                        aria-label={`View ${container.name} details`}
+                        onClick={(event) => stopAndRun(event, handleCardClick)}
+                      >
+                        {container.name}
+                      </button>
+                    </Show>
                     <span class={container.status === 'running' ? appStyles.statusRunning : appStyles.status}>
                       {container.status}
                     </span>
@@ -86,7 +110,7 @@ export function ContainerInventory(props: ContainerInventoryProps): JSX.Element 
                       aria-label={`${isActive() ? 'Stop' : 'Start'} ${container.name}`}
                       title={stopIsProtected() ? 'Homestead infrastructure containers cannot be stopped' : undefined}
                       disabled={isBusy() || !props.dockerReachable() || !canStartOrStop() || stopIsProtected()}
-                      onClick={handleLifecycle}
+                      onClick={(event) => stopAndRun(event, handleLifecycle)}
                     >
                       {statusText()}
                     </button>
@@ -99,7 +123,7 @@ export function ContainerInventory(props: ContainerInventoryProps): JSX.Element 
                           ? 'Homestead infrastructure containers cannot be restarted'
                           : undefined}
                         disabled={isBusy() || !props.dockerReachable() || !isActive() || isProtectedInfrastructure()}
-                        onClick={() => props.onRestart?.(container.id)}
+                        onClick={(event) => stopAndRun(event, () => props.onRestart?.(container.id))}
                       >
                         {operation() === 'restarting' ? 'Restarting...' : 'Restart'}
                       </button>
@@ -110,7 +134,7 @@ export function ContainerInventory(props: ContainerInventoryProps): JSX.Element 
                         class={sharedStyles.secondaryAction}
                         aria-label={`Logs for ${container.name}`}
                         disabled={!props.dockerReachable()}
-                        onClick={() => props.onLogs?.(container)}
+                        onClick={(event) => stopAndRun(event, () => props.onLogs?.(container))}
                       >
                         Logs
                       </button>
@@ -121,7 +145,7 @@ export function ContainerInventory(props: ContainerInventoryProps): JSX.Element 
                         class={sharedStyles.secondaryAction}
                         aria-label={`${operation() === 'importing' ? 'Importing' : 'Import'} ${container.name}`}
                         disabled={isBusy() || !props.dockerReachable()}
-                        onClick={() => props.onImport(container.id)}
+                        onClick={(event) => stopAndRun(event, () => props.onImport(container.id))}
                       >
                         {operation() === 'importing' ? 'Importing...' : 'Import'}
                       </button>
@@ -133,7 +157,7 @@ export function ContainerInventory(props: ContainerInventoryProps): JSX.Element 
                         aria-label={`${operation() === 'deleting' ? 'Deleting' : 'Delete'} ${container.name}`}
                         title={deleteDisabledReason()}
                         disabled={isBusy() || !props.dockerReachable() || !canDelete()}
-                        onClick={() => props.onDelete?.(container)}
+                        onClick={(event) => stopAndRun(event, () => props.onDelete?.(container))}
                       >
                         {operation() === 'deleting' ? 'Deleting...' : 'Delete'}
                       </button>

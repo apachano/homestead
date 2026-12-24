@@ -9,11 +9,17 @@ import { AppComposePanel } from './AppComposePanel';
 import styles from './AppDetailsModal.module.css';
 import { AppLogsPanel } from './AppLogsPanel';
 import { AppOverviewPanel } from './AppOverviewPanel';
+import { ContainerDetailsPanel } from './ContainerDetailsPanel';
 
-/** Live app or imported project state and callbacks used by the app details dialog. */
+/** Which tab should be active when opening the unified details modal. */
+export type DetailsTab = 'primary' | 'compose' | 'logs';
+
+/** Discriminated target displayed inside the unified details modal. */
 interface AppDetailsModalProps {
   readonly app?: Accessor<AppStack>;
   readonly importedApp?: Accessor<ImportedApp>;
+  readonly container?: Accessor<ContainerTelemetry>;
+  readonly initialTab?: DetailsTab | undefined;
   readonly containers: Accessor<ContainerTelemetry[]>;
   readonly pendingContainers: Accessor<Record<string, ContainerOperation>>;
   readonly dockerReachable: Accessor<boolean>;
@@ -25,6 +31,8 @@ interface AppDetailsModalProps {
   readonly onStop?: () => void;
   readonly onRestart?: () => void;
   readonly onDelete: () => void;
+  readonly onDeleteContainer?: (container: ContainerTelemetry) => void;
+  readonly onImportContainer?: (containerID: string) => void;
   readonly onSaveConfiguration?: (domain: string, port: number) => Promise<void>;
   readonly onComposeApplied: () => void;
   readonly onStartContainer: (containerID: string) => void;
@@ -33,13 +41,15 @@ interface AppDetailsModalProps {
 }
 
 /**
- * Presents app configuration (with stack container list), Compose file, and recent logs
- * for Homestead-managed apps, or read-only details and Compose copy for imported projects.
- * @param props - Managed or imported app data, containers, and action callbacks.
- * @returns App details dialog element.
+ * Unified details modal reused for managed apps, imported Compose projects, and
+ * individual unmanaged/standalone/infrastructure containers.
+ * - Managed / Imported apps show Configuration | Compose | Logs.
+ * - Unmanaged containers show Details | Compose (read-only/blank) | Logs.
+ * @param props - Target metadata, matched containers, initial tab, and lifecycle callbacks.
+ * @returns Details dialog element.
  */
 export function AppDetailsModal(props: AppDetailsModalProps): JSX.Element {
-  const [activeTab, setActiveTab] = createSignal<'configuration' | 'compose' | 'logs'>('configuration');
+  const [activeTab, setActiveTab] = createSignal<DetailsTab>(props.initialTab ?? 'primary');
   const [selectedLogContainerID, setSelectedLogContainerID] = createSignal('');
   const setDialogElement = useFocusTrap(props.onClose);
 
@@ -54,27 +64,41 @@ export function AppDetailsModal(props: AppDetailsModalProps): JSX.Element {
     setActiveTab('logs');
   };
 
+  const isContainerView = (): boolean => props.container !== undefined;
   const isManaged = (): boolean => props.app !== undefined;
-  const title = (): string => props.app?.().app_name ?? props.importedApp?.().project_name ?? '';
-  const composeIdentifier = (): string => props.app?.().app_name ?? props.importedApp?.().project_name ?? '';
+  const primaryLabel = (): string => (isContainerView() ? 'Details' : 'Configuration');
+  const eyebrow = (): string => {
+    if (isManaged()) return 'Application';
+    if (isContainerView()) {
+      return props.container?.().origin === 'foreign' ? 'Unmanaged Container' : 'Container';
+    }
+    return 'Imported Application';
+  };
+  const title = (): string =>
+    props.app?.().app_name ?? props.importedApp?.().project_name ?? props.container?.().name ?? '';
+  const composeKind = (): 'managed' | 'imported' | 'container' => {
+    if (isManaged()) return 'managed';
+    if (isContainerView()) return 'container';
+    return 'imported';
+  };
+  const composeIdentifier = (): string =>
+    props.app?.().app_name ?? props.importedApp?.().project_name ?? props.container?.().id ?? '';
   let tabListElement: HTMLDivElement | undefined;
 
-  const availableTabs = (): readonly ('configuration' | 'compose' | 'logs')[] =>
-    ['configuration', 'compose', 'logs'];
+  const availableTabs: readonly DetailsTab[] = ['primary', 'compose', 'logs'];
 
   /** Implements roving keyboard navigation across visible tabs per the ARIA tab pattern. */
   const handleTabKeydown = (event: KeyboardEvent): void => {
-    const tabs = availableTabs();
-    const currentIndex = tabs.indexOf(activeTab());
+    const currentIndex = availableTabs.indexOf(activeTab());
     let nextIndex = currentIndex;
-    if (event.key === 'ArrowRight') nextIndex = (currentIndex + 1) % tabs.length;
-    else if (event.key === 'ArrowLeft') nextIndex = (currentIndex - 1 + tabs.length) % tabs.length;
+    if (event.key === 'ArrowRight') nextIndex = (currentIndex + 1) % availableTabs.length;
+    else if (event.key === 'ArrowLeft') nextIndex = (currentIndex - 1 + availableTabs.length) % availableTabs.length;
     else if (event.key === 'Home') nextIndex = 0;
-    else if (event.key === 'End') nextIndex = tabs.length - 1;
+    else if (event.key === 'End') nextIndex = availableTabs.length - 1;
     else return;
 
     event.preventDefault();
-    const nextTab = tabs[nextIndex];
+    const nextTab = availableTabs[nextIndex];
     if (!nextTab) return;
     setActiveTab(nextTab);
     tabListElement?.querySelector<HTMLButtonElement>(`#${nextTab}-tab`)?.focus();
@@ -92,12 +116,23 @@ export function AppDetailsModal(props: AppDetailsModalProps): JSX.Element {
       >
         <header class={styles.header}>
           <div>
-            <p class={sharedStyles.eyebrow}>{isManaged() ? 'Application' : 'Imported Application'}</p>
+            <p class={sharedStyles.eyebrow}>{eyebrow()}</p>
             <h2 id="app-details-title">{title()}</h2>
           </div>
           <Show
             when={props.status}
-            fallback={<span class={styles.statusPill}>Imported</span>}
+            fallback={
+              <Show
+                when={props.container?.()}
+                fallback={<span class={styles.statusPill}>Imported</span>}
+              >
+                {(container) => (
+                  <span class={container().status === 'running' ? styles.statusPillRunning : styles.statusPill}>
+                    {container().status}
+                  </span>
+                )}
+              </Show>
+            }
           >
             {(status) => <StatusBadge status={status()} busy={props.busy} />}
           </Show>
@@ -112,15 +147,15 @@ export function AppDetailsModal(props: AppDetailsModalProps): JSX.Element {
         >
           <button
             type="button"
-            id="configuration-tab"
+            id="primary-tab"
             role="tab"
-            tabIndex={activeTab() === 'configuration' ? 0 : -1}
-            aria-selected={activeTab() === 'configuration'}
-            aria-controls="configuration-panel"
-            class={activeTab() === 'configuration' ? styles.activeTab : styles.tab}
-            onClick={() => setActiveTab('configuration')}
+            tabIndex={activeTab() === 'primary' ? 0 : -1}
+            aria-selected={activeTab() === 'primary'}
+            aria-controls="primary-panel"
+            class={activeTab() === 'primary' ? styles.activeTab : styles.tab}
+            onClick={() => setActiveTab('primary')}
           >
-            Configuration
+            {primaryLabel()}
           </button>
           <button
             type="button"
@@ -149,31 +184,50 @@ export function AppDetailsModal(props: AppDetailsModalProps): JSX.Element {
         </div>
         <div class={styles.tabContent}>
           <div
-            id="configuration-panel"
+            id="primary-panel"
             class={styles.configurationPanel}
             role="tabpanel"
-            aria-labelledby="configuration-tab"
-            hidden={activeTab() !== 'configuration'}
+            aria-labelledby="primary-tab"
+            hidden={activeTab() !== 'primary'}
           >
-            <Show when={activeTab() === 'configuration'}>
-              <AppOverviewPanel
-                {...(props.app ? { app: props.app } : {})}
-                {...(props.importedApp ? { importedApp: props.importedApp } : {})}
-                containers={props.containers}
-                pendingContainers={props.pendingContainers}
-                dockerReachable={props.dockerReachable}
-                busy={props.busy}
-                actionError={props.actionError}
-                {...(props.onStart ? { onStart: props.onStart } : {})}
-                {...(props.onStop ? { onStop: props.onStop } : {})}
-                {...(props.onRestart ? { onRestart: props.onRestart } : {})}
-                onDelete={props.onDelete}
-                {...(props.onSaveConfiguration ? { onSaveConfiguration: props.onSaveConfiguration } : {})}
-                onStartContainer={props.onStartContainer}
-                onStopContainer={props.onStopContainer}
-                onRestartContainer={props.onRestartContainer}
-                onViewContainerLogs={handleViewContainerLogs}
-              />
+            <Show when={activeTab() === 'primary'}>
+              <Show
+                when={props.container}
+                fallback={
+                  <AppOverviewPanel
+                    {...(props.app ? { app: props.app } : {})}
+                    {...(props.importedApp ? { importedApp: props.importedApp } : {})}
+                    containers={props.containers}
+                    pendingContainers={props.pendingContainers}
+                    dockerReachable={props.dockerReachable}
+                    busy={props.busy}
+                    actionError={props.actionError}
+                    {...(props.onStart ? { onStart: props.onStart } : {})}
+                    {...(props.onStop ? { onStop: props.onStop } : {})}
+                    {...(props.onRestart ? { onRestart: props.onRestart } : {})}
+                    onDelete={props.onDelete}
+                    {...(props.onSaveConfiguration ? { onSaveConfiguration: props.onSaveConfiguration } : {})}
+                    onStartContainer={props.onStartContainer}
+                    onStopContainer={props.onStopContainer}
+                    onRestartContainer={props.onRestartContainer}
+                    onViewContainerLogs={handleViewContainerLogs}
+                  />
+                }
+              >
+                {(containerAccessor) => (
+                  <ContainerDetailsPanel
+                    container={containerAccessor()}
+                    pending={props.pendingContainers}
+                    dockerReachable={props.dockerReachable}
+                    actionError={props.actionError}
+                    onStart={props.onStartContainer}
+                    onStop={props.onStopContainer}
+                    onRestart={props.onRestartContainer}
+                    onImport={(id) => props.onImportContainer?.(id)}
+                    onDelete={(target) => props.onDeleteContainer?.(target)}
+                  />
+                )}
+              </Show>
             </Show>
           </div>
           <div
@@ -185,7 +239,7 @@ export function AppDetailsModal(props: AppDetailsModalProps): JSX.Element {
           >
             <Show when={activeTab() === 'compose'}>
               <AppComposePanel
-                kind={isManaged() ? 'managed' : 'imported'}
+                kind={composeKind()}
                 identifier={composeIdentifier()}
                 busy={props.busy}
                 onApplied={props.onComposeApplied}
@@ -200,17 +254,24 @@ export function AppDetailsModal(props: AppDetailsModalProps): JSX.Element {
             hidden={activeTab() !== 'logs'}
           >
             <Show when={activeTab() === 'logs'}>
-              <AppLogsPanel
-                appName={props.app?.().app_name}
-                containers={props.containers}
-                selectedContainerID={() => {
-                  const chosen = selectedLogContainerID();
-                  if (chosen) return chosen;
-                  if (!props.app) return props.containers()[0]?.id ?? '';
-                  return '';
-                }}
-                onSelectContainerID={setSelectedLogContainerID}
-              />
+              <Show
+                when={props.container?.()}
+                fallback={
+                  <AppLogsPanel
+                    appName={props.app?.().app_name}
+                    containers={props.containers}
+                    selectedContainerID={() => {
+                      const chosen = selectedLogContainerID();
+                      if (chosen) return chosen;
+                      if (!props.app) return props.containers()[0]?.id ?? '';
+                      return '';
+                    }}
+                    onSelectContainerID={setSelectedLogContainerID}
+                  />
+                }
+              >
+                {(container) => <AppLogsPanel fixedContainerID={container().id} />}
+              </Show>
             </Show>
           </div>
         </div>

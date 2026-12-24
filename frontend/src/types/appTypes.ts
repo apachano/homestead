@@ -49,7 +49,7 @@ export interface AppLogs {
 /** Stored Compose document and editability metadata returned by the compose endpoints. */
 export interface AppComposeFile {
   readonly compose: string;
-  readonly source: 'custom' | 'marketplace' | 'imported';
+  readonly source: 'custom' | 'marketplace' | 'imported' | 'foreign';
   readonly writable: boolean;
   readonly read_only_reason?: string;
 }

@@ -878,6 +878,59 @@ func TestLimitedBufferConcurrentWritesRaceSafe(t *testing.T) {
 	}
 }
 
+func TestContainerDetailsAndCompose(t *testing.T) {
+	dir := t.TempDir()
+	composeFile := filepath.Join(dir, "docker-compose.yml")
+	composeYAML := "services:\n  web:\n    image: nginx:alpine\n"
+	if err := os.WriteFile(composeFile, []byte(composeYAML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	labelsJSON, err := json.Marshal(map[string]string{
+		"com.docker.compose.project":              "outside",
+		"com.docker.compose.service":              "web",
+		"com.docker.compose.project.working_dir":  dir,
+		"com.docker.compose.project.config_files": composeFile,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Run("returns non-secret details and Compose source", func(t *testing.T) {
+		manager := newTestManager(t, &fakeCommandRunner{output: func(_ context.Context, req commandRequest) ([]byte, error) {
+			if strings.Contains(strings.Join(req.arguments, " "), ".NetworkSettings.Ports") {
+				return []byte(`"a1b2c3d4e5f67890"` + "\n" + `"/outside-web"` + "\n" + `"nginx:alpine"` + "\n" + `"running"` + "\n" + string(labelsJSON) + "\n" + `{"80/tcp":[{"HostIp":"127.0.0.1","HostPort":"8080"}]}` + "\n" + `"unless-stopped"` + "\n"), nil
+			}
+			return labelsJSON, nil
+		}})
+		details, err := manager.Details(context.Background(), "a1b2c3d4e5f6")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if details.ID != "a1b2c3d4e5f6" || details.Name != "outside-web" || details.ServiceName != "web" || !details.CanImport {
+			t.Fatalf("unexpected details: %+v", details)
+		}
+		if len(details.Ports) != 1 || details.Ports[0] != "127.0.0.1:8080 -> 80/tcp" {
+			t.Fatalf("unexpected ports: %+v", details.Ports)
+		}
+		if len(details.ComposeFiles) != 1 || details.ComposeFiles[0] != composeFile {
+			t.Fatalf("unexpected compose files: %+v", details.ComposeFiles)
+		}
+		content, reason, err := manager.ReadContainerCompose(context.Background(), "a1b2c3d4e5f6")
+		if err != nil || content != composeYAML || reason == "" {
+			t.Fatalf("ReadContainerCompose = (%q, %q, %v)", content, reason, err)
+		}
+	})
+
+	t.Run("returns blank Compose and reason for standalone container", func(t *testing.T) {
+		manager := newTestManager(t, &fakeCommandRunner{output: func(context.Context, commandRequest) ([]byte, error) {
+			return []byte("{}"), nil
+		}})
+		content, reason, err := manager.ReadContainerCompose(context.Background(), "a1b2c3d4e5f6")
+		if err != nil || content != "" || reason == "" {
+			t.Fatalf("expected blank Compose with reason, got (%q, %q, %v)", content, reason, err)
+		}
+	})
+}
+
 func newTestManager(t *testing.T, runner commandRunner) *Manager {
 	t.Helper()
 	root := t.TempDir()
