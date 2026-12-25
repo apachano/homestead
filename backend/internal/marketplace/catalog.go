@@ -73,11 +73,7 @@ func Load(path, dataDir string) (Catalog, error) {
 	}
 	catalog := Catalog{Apps: make([]App, 0, len(fileContents.Apps))}
 	for _, entry := range fileContents.Apps {
-		catalog.Apps = append(catalog.Apps, App{
-			ID: entry.ID, Name: entry.Name, Description: entry.Description,
-			Category: entry.Category, Version: entry.Version, AppName: entry.AppName,
-			Domain: entry.Domain, Port: entry.Port, Compose: entry.Compose,
-		})
+		catalog.Apps = append(catalog.Apps, App(entry))
 	}
 	if err := catalog.Validate(dataDir); err != nil {
 		return Catalog{}, fmt.Errorf("validate marketplace catalog %q: %w", path, err)

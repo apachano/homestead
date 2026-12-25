@@ -1,0 +1,128 @@
+name: CI
+
+on:
+  pull_request:
+    branches:
+      - main
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  workflows:
+    name: Workflow Lint (actionlint)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.sum
+
+      - name: Run actionlint
+        run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.7
+
+  backend:
+    name: Backend (Lint & Test)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.sum
+
+      - name: Check formatting (gofmt)
+        run: |
+          UNFORMATTED="$(gofmt -l backend)"
+          if [ -n "$UNFORMATTED" ]; then
+            echo "Unformatted Go files:" >&2
+            echo "$UNFORMATTED" >&2
+            exit 1
+          fi
+
+      - name: Prepare embedded static directory
+        run: |
+          mkdir -p backend/internal/api/static
+          : > backend/internal/api/static/placeholder.txt
+
+      - name: Lint (go vet)
+        working-directory: backend
+        run: go vet ./...
+
+      - name: Lint (golangci-lint)
+        uses: golangci/golangci-lint-action@v6
+        with:
+          version: v1.64
+          working-directory: backend
+
+      - name: Vulnerability check (govulncheck, advisory until Go toolchain upgrade)
+        working-directory: backend
+        continue-on-error: true
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.1.4 ./...
+
+      - name: Test (go test -race)
+        working-directory: backend
+        run: go test -race ./...
+
+      - name: Cross-compile binaries (amd64 & arm64)
+        working-directory: backend
+        run: |
+          mkdir -p /tmp/homestead-ci-build
+          for ARCH in amd64 arm64; do
+            CGO_ENABLED=0 GOOS=linux GOARCH="$ARCH" go build -o "/tmp/homestead-ci-build/homestead-manager-linux-${ARCH}" ./cmd/homestead-manager
+            CGO_ENABLED=0 GOOS=linux GOARCH="$ARCH" go build -o "/tmp/homestead-ci-build/homestead-updater-linux-${ARCH}" ./cmd/homestead-updater
+          done
+
+  frontend:
+    name: Frontend (Lint, Type-check & Test)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install dependencies
+        working-directory: frontend
+        run: npm ci
+
+      - name: Type-check
+        working-directory: frontend
+        run: npm run type-check
+
+      - name: Lint
+        working-directory: frontend
+        run: npm run lint
+
+      - name: Test
+        working-directory: frontend
+        run: npm test -- --run
+
+      - name: Build
+        working-directory: frontend
+        run: npm run build
+
+      - name: Dependency audit (advisory)
+        working-directory: frontend
+        continue-on-error: true
+        run: npm audit --audit-level=high

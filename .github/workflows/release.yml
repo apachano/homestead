@@ -31,6 +31,7 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.sum
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -80,9 +81,11 @@ jobs:
             IS_PRERELEASE="false"
             MANIFEST_NAME="manager-release.json"
           fi
-          echo "channel=${CHANNEL}" >> "$GITHUB_OUTPUT"
-          echo "prerelease=${IS_PRERELEASE}" >> "$GITHUB_OUTPUT"
-          echo "manifest_name=${MANIFEST_NAME}" >> "$GITHUB_OUTPUT"
+          {
+            echo "channel=${CHANNEL}"
+            echo "prerelease=${IS_PRERELEASE}"
+            echo "manifest_name=${MANIFEST_NAME}"
+          } >> "$GITHUB_OUTPUT"
 
           COMMIT="$(git rev-parse --short HEAD)"
           BUILD_TIME="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
