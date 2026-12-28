@@ -33,10 +33,14 @@ interface DeleteContainerModalProps {
  * @returns Confirmation dialog element.
  */
 export function DeleteContainerModal(props: DeleteContainerModalProps): JSX.Element {
-  const setDialogElement = useFocusTrap(props.onClose);
+  const handleClose = (): void => {
+    if (props.isDeleting) return;
+    props.onClose();
+  };
+  const setDialogElement = useFocusTrap(handleClose);
 
   const handleBackdropClick = (event: MouseEvent): void => {
-    if (event.target === event.currentTarget) props.onClose();
+    if (event.target === event.currentTarget) handleClose();
   };
 
   const titleText = (): string => {
@@ -66,7 +70,7 @@ export function DeleteContainerModal(props: DeleteContainerModalProps): JSX.Elem
             <p class={sharedStyles.eyebrow}>Confirm deletion</p>
             <h2 id="delete-container-title">{titleText()}</h2>
           </div>
-          <button type="button" class={sharedStyles.modalCloseButton} aria-label="Close" onClick={props.onClose}>
+          <button type="button" class={sharedStyles.modalCloseButton} aria-label="Close" disabled={props.isDeleting} onClick={handleClose}>
             ×
           </button>
         </header>

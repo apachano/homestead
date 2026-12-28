@@ -90,3 +90,61 @@ func TestCheckerSetChannelClearsCachedState(t *testing.T) {
 		t.Fatalf("expected beta update 0.1.0-beta.1, got (%+v, %v)", update, err)
 	}
 }
+
+type blockingFetcher struct {
+	started chan struct{}
+	release chan struct{}
+	files   map[string][]byte
+}
+
+func (f blockingFetcher) Fetch(_ context.Context, rawURL string, _ int64) ([]byte, error) {
+	select {
+	case <-f.started:
+	default:
+		close(f.started)
+	}
+	<-f.release
+	data, ok := f.files[rawURL]
+	if !ok {
+		return nil, fmt.Errorf("missing %s", rawURL)
+	}
+	return data, nil
+}
+
+func TestCheckerIgnoresStaleFetchAfterChannelSwitch(t *testing.T) {
+	pub, priv := testKeyPair(t)
+	raw, sig := signedTestManifest(t, priv, nil)
+	stableURL := "https://github.com/apachano/homestead/releases/latest/download/manager-release.json"
+	betaURL := "https://github.com/apachano/homestead/releases/download/channel-beta/manager-release-beta.json"
+	started := make(chan struct{})
+	release := make(chan struct{})
+	checker := NewChecker(CheckerOptions{
+		CurrentVersion: "0.1.0",
+		Channel:        "stable",
+		ManifestURL:    stableURL,
+		Interval:       time.Hour,
+		TrustedKeys:    []ed25519.PublicKey{pub},
+		Platform:       "linux/amd64",
+		Fetcher: blockingFetcher{
+			started: started,
+			release: release,
+			files:   map[string][]byte{stableURL: raw, stableURL + ".sig": []byte(sig)},
+		},
+		Now: func() time.Time { return time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC) },
+	})
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = checker.CheckNow(context.Background())
+	}()
+	<-started
+	checker.SetChannel("beta", betaURL)
+	close(release)
+	<-done
+
+	update, checkedAt, checkErr := checker.CachedStatus()
+	if update != nil || checkedAt != nil || checkErr != "" {
+		t.Fatalf("stale fetch polluted cache after SetChannel: update=%+v checkedAt=%v err=%q", update, checkedAt, checkErr)
+	}
+}

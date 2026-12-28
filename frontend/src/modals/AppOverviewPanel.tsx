@@ -1,4 +1,4 @@
-import { createSignal, For, Show, type Accessor, type JSX } from 'solid-js';
+import { createEffect, createSignal, For, Show, type Accessor, type JSX } from 'solid-js';
 
 import { UpdateStatusPill } from '@/components/UpdateStatusPill';
 import { sharedStyles } from '@/styles/sharedStyles';
@@ -48,6 +48,20 @@ export function AppOverviewPanel(props: AppOverviewPanelProps): JSX.Element {
   const [isDetaching, setIsDetaching] = createSignal(false);
   const [error, setError] = createSignal('');
   const [saved, setSaved] = createSignal(false);
+  let lastAppName = props.app?.().app_name ?? '';
+
+  createEffect((): void => {
+    const app = props.app?.();
+    if (!app) return;
+    if (app.app_name !== lastAppName) {
+      lastAppName = app.app_name;
+      setDomain(app.domain);
+      setPort(app.port);
+      setError('');
+      setSaved(false);
+      setIsConfirmingDetach(false);
+    }
+  });
 
   /** Converts a Marketplace-managed app to a Custom app after inline confirmation. */
   const handleConfirmDetach = async (): Promise<void> => {
@@ -300,7 +314,7 @@ export function AppOverviewPanel(props: AppOverviewPanelProps): JSX.Element {
                   <button
                     type="button"
                     class={sharedStyles.secondaryAction}
-                    disabled={props.busy() || !canToggle()}
+                    disabled={props.busy() || !props.dockerReachable() || !canToggle()}
                     onClick={handleToggleApp}
                   >
                     {isStopped() ? 'Start' : 'Stop'}
@@ -308,7 +322,7 @@ export function AppOverviewPanel(props: AppOverviewPanelProps): JSX.Element {
                   <button
                     type="button"
                     class={sharedStyles.secondaryAction}
-                    disabled={props.busy() || app().status !== 'running'}
+                    disabled={props.busy() || !props.dockerReachable() || app().status !== 'running'}
                     onClick={props.onRestart}
                   >
                     Restart

@@ -301,10 +301,11 @@ describe('application lifecycle controls', () => {
       last_error: '',
       operation_in_progress: false,
     };
-    api.getApps
-      .mockResolvedValueOnce([])
-      .mockResolvedValueOnce([])
-      .mockResolvedValueOnce([installedApp]);
+    let installed = false;
+    api.installMarketplaceApp.mockImplementation(async () => {
+      installed = true;
+    });
+    api.getApps.mockImplementation(async () => (installed ? [installedApp] : []));
     api.getMarketplace.mockResolvedValue([{
       id: 'nginx-demo',
       name: 'Nginx',

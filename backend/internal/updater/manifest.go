@@ -269,7 +269,8 @@ func cmpInt(left int, right int) int {
 	return 0
 }
 
-// comparePrerelease orders release versions above prereleases and compares tags lexically.
+// comparePrerelease orders release versions above prereleases and compares dot-separated
+// identifiers per SemVer 2.0.0 section 11.4 (numeric identifiers sort numerically).
 func comparePrerelease(left string, right string) int {
 	if left == right {
 		return 0
@@ -280,8 +281,33 @@ func comparePrerelease(left string, right string) int {
 	if right == "" {
 		return -1
 	}
-	if left < right {
-		return -1
+	leftParts := strings.Split(left, ".")
+	rightParts := strings.Split(right, ".")
+	limit := len(leftParts)
+	if len(rightParts) < limit {
+		limit = len(rightParts)
 	}
-	return 1
+	for index := 0; index < limit; index++ {
+		if leftParts[index] == rightParts[index] {
+			continue
+		}
+		leftNum, leftErr := strconv.ParseUint(leftParts[index], 10, 64)
+		rightNum, rightErr := strconv.ParseUint(rightParts[index], 10, 64)
+		switch {
+		case leftErr == nil && rightErr == nil:
+			if leftNum < rightNum {
+				return -1
+			}
+			return 1
+		case leftErr == nil:
+			return -1
+		case rightErr == nil:
+			return 1
+		case leftParts[index] < rightParts[index]:
+			return -1
+		default:
+			return 1
+		}
+	}
+	return cmpInt(len(leftParts), len(rightParts))
 }

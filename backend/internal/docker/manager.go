@@ -40,6 +40,8 @@ var (
 	ErrProtectedContainer = errors.New("Homestead infrastructure container is protected")
 	// ErrPartOfStack indicates that a container belongs to a multi-container managed stack and cannot be deleted alone.
 	ErrPartOfStack = errors.New("container belongs to a multi-container stack and must be deleted as a stack")
+	// ErrConflict indicates that another operation is already running on the same Compose project.
+	ErrConflict = errors.New("operation already in progress")
 	// ErrDockerUnavailable indicates that the Docker API rejected or failed a request.
 	ErrDockerUnavailable = errors.New("Docker container API unavailable")
 )
@@ -649,6 +651,13 @@ func (manager *Manager) Delete(ctx context.Context, id string) (DeleteResult, er
 	if projectName == "homestead" {
 		return DeleteResult{}, ErrProtectedContainer
 	}
+	if projectName != "" {
+		lock := manager.projectLock(projectName)
+		if !lock.TryLock() {
+			return DeleteResult{}, ErrConflict
+		}
+		defer lock.Unlock()
+	}
 	state := manager.state.Snapshot()
 	if strings.HasPrefix(projectName, "homestead-") {
 		appName := strings.TrimPrefix(projectName, "homestead-")
@@ -717,6 +726,11 @@ func (manager *Manager) DeleteImportedProject(ctx context.Context, projectName s
 	if !projectNamePattern.MatchString(projectName) {
 		return ErrContainerNotFound
 	}
+	lock := manager.projectLock(projectName)
+	if !lock.TryLock() {
+		return ErrConflict
+	}
+	defer lock.Unlock()
 	state := manager.state.Snapshot()
 	imported, exists := state.ImportedProjects[projectName]
 	if !exists {
@@ -950,6 +964,11 @@ func (manager *Manager) Import(ctx context.Context, id string) (system.ImportedP
 	if !projectNamePattern.MatchString(projectName) {
 		return system.ImportedProject{}, "", ErrNotImportable
 	}
+	lock := manager.projectLock(projectName)
+	if !lock.TryLock() {
+		return system.ImportedProject{}, "", ErrConflict
+	}
+	defer lock.Unlock()
 	state := manager.state.Snapshot()
 	if _, managed := manager.managedAppName(projectName, state); managed {
 		return system.ImportedProject{}, "", ErrAlreadyManaged

@@ -80,6 +80,40 @@ type Manager struct {
 	onProjectUpdated func(projectName string)
 	locks            map[string]*sync.Mutex
 	lockMux          sync.Mutex
+	routeMux         sync.Mutex
+	wg               sync.WaitGroup
+}
+
+// RecoverStuckStates marks any app left in a transitional state after a crash or restart as failed.
+func (manager *Manager) RecoverStuckStates() {
+	snapshot := manager.state.Snapshot()
+	for name, app := range snapshot.Apps {
+		switch app.Status {
+		case "deploying", "starting", "stopping", "restarting", "updating", "deleting":
+			previousStatus := app.Status
+			slog.Warn("recovering app stuck in transitional state", "app", name, "status", previousStatus)
+			app.Status = "failed"
+			app.LastError = fmt.Sprintf("previous %s operation was interrupted by a manager restart", previousStatus)
+			if err := manager.state.PutApp(name, app); err != nil {
+				slog.Error("could not persist recovered app state", "app", name, "error", err)
+			}
+		}
+	}
+}
+
+// Wait blocks until all in-flight background Compose operations finish or ctx expires.
+func (manager *Manager) Wait(ctx context.Context) error {
+	done := make(chan struct{})
+	go func() {
+		manager.wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // NewManager creates a compose manager.
@@ -121,6 +155,23 @@ func (manager *Manager) Deploy(request DeployRequest) error {
 	return manager.DeployWithMetadata(request, AppMetadata{Source: "custom"})
 }
 
+// checkRouteCollisionLocked ensures no other app already claims the given domain or port.
+// Callers must hold manager.routeMux.
+func (manager *Manager) checkRouteCollisionLocked(appName, domain string, port int) error {
+	for existingName, existing := range manager.state.Snapshot().Apps {
+		if existingName == appName {
+			continue
+		}
+		if existing.Domain == domain {
+			return fmt.Errorf("%w: domain %q is already in use by %s", ErrConflict, domain, existingName)
+		}
+		if existing.Port == port {
+			return fmt.Errorf("%w: port %d is already in use by %s", ErrConflict, port, existingName)
+		}
+	}
+	return nil
+}
+
 // DeployWithMetadata validates and asynchronously deploys an application with server-owned metadata.
 func (manager *Manager) DeployWithMetadata(request DeployRequest, meta AppMetadata) error {
 	if err := request.Validate(); err != nil {
@@ -136,7 +187,25 @@ func (manager *Manager) DeployWithMetadata(request DeployRequest, meta AppMetada
 	if !lock.TryLock() {
 		return ErrConflict
 	}
+	manager.routeMux.Lock()
+	if err := manager.checkRouteCollisionLocked(request.AppName, request.Domain, request.Port); err != nil {
+		manager.routeMux.Unlock()
+		lock.Unlock()
+		return err
+	}
+	if err := manager.state.PutApp(request.AppName, system.AppRecord{
+		Domain: request.Domain, Port: request.Port, Status: "deploying",
+		Source: meta.Source, MarketplaceID: meta.MarketplaceID, MarketplaceVersion: meta.MarketplaceVersion,
+	}); err != nil {
+		manager.routeMux.Unlock()
+		lock.Unlock()
+		return fmt.Errorf("persist deploying app state: %w", err)
+	}
+	manager.routeMux.Unlock()
+
+	manager.wg.Add(1)
 	go func() {
+		defer manager.wg.Done()
 		defer lock.Unlock()
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 		defer cancel()
@@ -146,22 +215,20 @@ func (manager *Manager) DeployWithMetadata(request DeployRequest, meta AppMetada
 			return
 		}
 		composePath := filepath.Join(appDir, "docker-compose.yml")
-		if err := os.WriteFile(composePath, []byte(request.Compose), 0o600); err != nil {
+		if err := writeFileAtomic(composePath, []byte(request.Compose), 0o600); err != nil {
 			manager.markFailed(request.AppName, err)
 			return
 		}
-		_ = manager.state.PutApp(request.AppName, system.AppRecord{
-			Domain: request.Domain, Port: request.Port, Status: "deploying",
-			Source: meta.Source, MarketplaceID: meta.MarketplaceID, MarketplaceVersion: meta.MarketplaceVersion,
-		})
 		if err := manager.run(ctx, appDir, "up", "-d"); err != nil {
 			manager.markFailed(request.AppName, err)
 			return
 		}
-		_ = manager.state.PutApp(request.AppName, system.AppRecord{
+		if err := manager.state.PutApp(request.AppName, system.AppRecord{
 			Domain: request.Domain, Port: request.Port, Status: "running",
 			Source: meta.Source, MarketplaceID: meta.MarketplaceID, MarketplaceVersion: meta.MarketplaceVersion,
-		})
+		}); err != nil {
+			slog.Error("could not persist running state after deploy", "app", request.AppName, "error", err)
+		}
 	}()
 	return nil
 }
@@ -200,7 +267,9 @@ func (manager *Manager) Update(name string) error {
 		lock.Unlock()
 		return ErrReadOnly
 	}
+	manager.wg.Add(1)
 	go func() {
+		defer manager.wg.Done()
 		defer lock.Unlock()
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 		defer cancel()
@@ -313,7 +382,9 @@ func (manager *Manager) UpgradeMarketplace(name, composeYAML, marketplaceID, ver
 		lock.Unlock()
 		return fmt.Errorf("write upgraded Compose file: %w", err)
 	}
+	manager.wg.Add(1)
 	go func() {
+		defer manager.wg.Done()
 		defer lock.Unlock()
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 		defer cancel()
@@ -470,7 +541,9 @@ func (manager *Manager) UpdateCompose(name, composeYAML string) error {
 		lock.Unlock()
 		return fmt.Errorf("write updated Compose file: %w", err)
 	}
+	manager.wg.Add(1)
 	go func() {
+		defer manager.wg.Done()
 		defer lock.Unlock()
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 		defer cancel()
@@ -627,27 +700,37 @@ func (manager *Manager) Delete(name string) error {
 	if !lock.TryLock() {
 		return ErrConflict
 	}
+	manager.wg.Add(1)
 	go func() {
+		defer manager.wg.Done()
 		defer lock.Unlock()
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
 		app.Status = "deleting"
 		app.LastError = ""
-		_ = manager.state.PutApp(name, app)
+		if err := manager.state.PutApp(name, app); err != nil {
+			slog.Error("could not persist deleting state", "app", name, "error", err)
+		}
 		appDir := filepath.Join(manager.cfg.DataDir, "apps", name)
 		if err := manager.run(ctx, appDir, "down", "--volumes", "--remove-orphans"); err != nil {
 			app.Status = "failed"
 			app.LastError = err.Error()
-			_ = manager.state.PutApp(name, app)
+			if saveErr := manager.state.PutApp(name, app); saveErr != nil {
+				slog.Error("could not persist failed state after delete", "app", name, "error", saveErr)
+			}
 			return
 		}
 		if err := os.RemoveAll(appDir); err != nil {
 			app.Status = "failed"
 			app.LastError = err.Error()
-			_ = manager.state.PutApp(name, app)
+			if saveErr := manager.state.PutApp(name, app); saveErr != nil {
+				slog.Error("could not persist failed state after removing app dir", "app", name, "error", saveErr)
+			}
 			return
 		}
-		_ = manager.state.DeleteApp(name)
+		if err := manager.state.DeleteApp(name); err != nil {
+			slog.Error("could not delete app state record", "app", name, "error", err)
+		}
 	}()
 	return nil
 }
@@ -660,9 +743,19 @@ func (manager *Manager) UpdateDomain(name, domain string, port int) error {
 	if port < 1 || port > 65535 {
 		return fmt.Errorf("port must be between 1 and 65535")
 	}
+	lock := manager.lock(name)
+	if !lock.TryLock() {
+		return ErrConflict
+	}
+	defer lock.Unlock()
+	manager.routeMux.Lock()
+	defer manager.routeMux.Unlock()
 	app, exists := manager.app(name)
 	if !exists {
 		return ErrNotFound
+	}
+	if err := manager.checkRouteCollisionLocked(name, domain, port); err != nil {
+		return err
 	}
 	app.Domain = domain
 	app.Port = port
@@ -737,11 +830,15 @@ func (manager *Manager) lifecycle(name, transitional, finalStatus, action string
 	if !lock.TryLock() {
 		return ErrConflict
 	}
+	manager.wg.Add(1)
 	go func() {
+		defer manager.wg.Done()
 		defer lock.Unlock()
 		app.Status = transitional
 		app.LastError = ""
-		_ = manager.state.PutApp(name, app)
+		if err := manager.state.PutApp(name, app); err != nil {
+			slog.Error("could not persist transitional app state", "app", name, "status", transitional, "error", err)
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
 		appDir := filepath.Join(manager.cfg.DataDir, "apps", name)
@@ -751,7 +848,9 @@ func (manager *Manager) lifecycle(name, transitional, finalStatus, action string
 		} else {
 			app.Status = finalStatus
 		}
-		_ = manager.state.PutApp(name, app)
+		if err := manager.state.PutApp(name, app); err != nil {
+			slog.Error("could not persist final app state", "app", name, "status", app.Status, "error", err)
+		}
 	}()
 	return nil
 }
@@ -832,5 +931,7 @@ func (manager *Manager) markFailed(name string, err error) {
 	}
 	app.Status = "failed"
 	app.LastError = err.Error()
-	_ = manager.state.PutApp(name, app)
+	if saveErr := manager.state.PutApp(name, app); saveErr != nil {
+		slog.Error("could not persist failed app state", "app", name, "error", saveErr)
+	}
 }

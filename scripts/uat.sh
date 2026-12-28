@@ -132,7 +132,7 @@ remove_app() {
   if [[ "$status" == "missing" ]]; then
     return 0
   fi
-  api -X DELETE "$API_URL/api/apps/$name" >/dev/null
+  api -X DELETE -H 'Content-Type: application/json' "$API_URL/api/apps/$name" >/dev/null
   for _ in {1..120}; do
     status="$(app_status "$name")"
     [[ "$status" == "missing" ]] && return 0

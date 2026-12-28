@@ -13,6 +13,8 @@ interface AppComposePanelProps {
   readonly onApplied: () => void;
 }
 
+const APPLY_SETTLE_FALLBACK_MS = 5000;
+
 /**
  * Displays an app's Compose file: editable with policy validation and Save & Apply for Custom apps,
  * and read-only with an explanation for Marketplace and Imported apps.
@@ -28,7 +30,15 @@ export function AppComposePanel(props: AppComposePanelProps): JSX.Element {
   const [error, setError] = createSignal('');
   const [notice, setNotice] = createSignal('');
   let activeRequest: AbortController | undefined;
+  let applyFallbackTimer: number | undefined;
   let sawBusyDuringApply = false;
+
+  const clearApplyFallback = (): void => {
+    if (applyFallbackTimer !== undefined) {
+      window.clearTimeout(applyFallbackTimer);
+      applyFallbackTimer = undefined;
+    }
+  };
 
   /** Loads the stored Compose document for the selected app or imported project. */
   const loadCompose = async (): Promise<void> => {
@@ -43,10 +53,11 @@ export function AppComposePanel(props: AppComposePanelProps): JSX.Element {
         : props.kind === 'imported'
           ? await getImportCompose(props.identifier, request.signal)
           : await getContainerCompose(props.identifier, request.signal);
+      if (request.signal.aborted) return;
       setLoaded(result);
       setDraft(result.compose);
     } catch (loadError) {
-      if (!(loadError instanceof Error && loadError.name === 'AbortError')) {
+      if (!request.signal.aborted && !(loadError instanceof Error && loadError.name === 'AbortError')) {
         setError(loadError instanceof Error ? loadError.message : 'Could not load Compose file');
       }
     } finally {
@@ -88,6 +99,13 @@ export function AppComposePanel(props: AppComposePanelProps): JSX.Element {
       await updateAppCompose(props.identifier, draft());
       sawBusyDuringApply = props.busy();
       setAwaitingApply(true);
+      clearApplyFallback();
+      applyFallbackTimer = window.setTimeout((): void => {
+        if (!awaitingApply() || sawBusyDuringApply || props.busy()) return;
+        setAwaitingApply(false);
+        setNotice('Apply finished. Reloaded active Compose file.');
+        void loadCompose();
+      }, APPLY_SETTLE_FALLBACK_MS);
       setNotice('Compose update accepted. Applying changes...');
       props.onApplied();
     } catch (saveError) {
@@ -101,9 +119,11 @@ export function AppComposePanel(props: AppComposePanelProps): JSX.Element {
     if (!awaitingApply()) return;
     if (props.busy()) {
       sawBusyDuringApply = true;
+      clearApplyFallback();
       return;
     }
     if (sawBusyDuringApply) {
+      clearApplyFallback();
       sawBusyDuringApply = false;
       setAwaitingApply(false);
       setNotice('Apply finished. Reloaded active Compose file.');
@@ -117,7 +137,10 @@ export function AppComposePanel(props: AppComposePanelProps): JSX.Element {
   onMount((): void => {
     void loadCompose();
   });
-  onCleanup((): void => activeRequest?.abort());
+  onCleanup((): void => {
+    clearApplyFallback();
+    activeRequest?.abort();
+  });
 
   return (
     <section class={styles.composePanel} aria-label="Compose file">
@@ -169,7 +192,7 @@ export function AppComposePanel(props: AppComposePanelProps): JSX.Element {
           aria-label="docker-compose.yml"
           value={draft()}
           placeholder={!isWritable() && !draft() ? 'No Compose file available.' : undefined}
-          readOnly={!isWritable()}
+          readOnly={!isWritable() || isSaving() || awaitingApply() || props.busy()}
           spellcheck={false}
           onInput={(event) => {
             setDraft(event.currentTarget.value);

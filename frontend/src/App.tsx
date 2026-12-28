@@ -1,6 +1,8 @@
-import { createSignal, For, onCleanup, onMount, Show, type Accessor, type JSX } from 'solid-js';
+import { createMemo, createSignal, For, onCleanup, onMount, Show, type Accessor, type JSX } from 'solid-js';
+import { createStore, reconcile } from 'solid-js/store';
 
 import { ThemeProvider, useTheme } from '@/context/ThemeContext';
+import { useFocusTrap } from '@/hooks/useFocusTrap';
 import { ContainerInventory } from '@/components/ContainerInventory';
 import { HeaderMenu } from '@/components/HeaderMenu';
 import { StatusBadge } from '@/components/StatusBadge';
@@ -85,9 +87,9 @@ function HomesteadApp(): JSX.Element {
     hostnames: ['appliance.local'],
     docker_reachable: true,
   });
-  const [apps, setApps] = createSignal<AppStack[]>([]);
-  const [importedApps, setImportedApps] = createSignal<ImportedApp[]>([]);
-  const [containers, setContainers] = createSignal<ContainerTelemetry[]>([]);
+  const [apps, setApps] = createStore<AppStack[]>([]);
+  const [importedApps, setImportedApps] = createStore<ImportedApp[]>([]);
+  const [containers, setContainers] = createStore<ContainerTelemetry[]>([]);
   const [deleteTarget, setDeleteTarget] = createSignal<DeleteTarget | undefined>(undefined);
   const [deleteError, setDeleteError] = createSignal('');
   const [isDeletingTarget, setIsDeletingTarget] = createSignal(false);
@@ -116,22 +118,30 @@ function HomesteadApp(): JSX.Element {
   const [refreshError, setRefreshError] = createSignal('');
   const [containerError, setContainerError] = createSignal('');
   const [serverName, setServerName] = createSignal('');
+  /** Sorted view of managed apps preserving reconciled store references across polls. */
+  const sortedApps = createMemo<AppStack[]>(() =>
+    [...apps].sort((left, right) => left.app_name.localeCompare(right.app_name)),
+  );
+  /** Sorted view of imported apps preserving reconciled store references across polls. */
+  const sortedImportedApps = createMemo<ImportedApp[]>(() =>
+    [...importedApps].sort((left, right) => left.project_name.localeCompare(right.project_name)),
+  );
   /** Resolves the selected app against the latest polled app state. */
-  const selectedApp = (): AppStack | undefined => apps().find((app) => app.app_name === selectedAppName());
+  const selectedApp = (): AppStack | undefined => apps.find((app) => app.app_name === selectedAppName());
   /** Resolves the selected imported project against the latest polled imports. */
   const selectedImportedApp = (): ImportedApp | undefined =>
-    importedApps().find((imported) => imported.project_name === selectedImportProject());
+    importedApps.find((imported) => imported.project_name === selectedImportProject());
   /** Resolves the selected container against the latest polled container inventory. */
   const selectedContainer = (): ContainerTelemetry | undefined =>
-    containers().find((container) => container.id === selectedContainerID());
+    containers.find((container) => container.id === selectedContainerID());
   /** Returns discovered containers belonging to a Compose project name. */
   const containersForProject = (projectName: string): ContainerTelemetry[] =>
-    containers().filter((container) => container.project_name === projectName);
+    containers.filter((container) => container.project_name === projectName);
   /** Compose project names already represented by cards in the top apps grid. */
   const managedProjectNames = (): ReadonlySet<string> => {
     const names = new Set<string>();
-    for (const app of apps()) names.add(`homestead-${app.app_name}`);
-    for (const imported of importedApps()) names.add(imported.project_name);
+    for (const app of apps) names.add(`homestead-${app.app_name}`);
+    for (const imported of importedApps) names.add(imported.project_name);
     return names;
   };
   /** Reports transitional state used to disable app actions and settings. */
@@ -144,27 +154,25 @@ function HomesteadApp(): JSX.Element {
   const displayedAppStatus = (app: AppStack): AppStatus =>
     pendingOperations()[app.app_name]?.status ?? app.status;
 
-  let refreshInProgress = false;
+  let activeRefresh: Promise<void> | undefined;
   let refreshRequested = false;
-  /** Refreshes system and application data from the API. */
-  const refresh = async (): Promise<void> => {
-    if (refreshInProgress) {
-      refreshRequested = true;
-      return;
-    }
-    refreshInProgress = true;
+  /** Runs one poll cycle of system, app, container, and import state. */
+  const runRefreshCycle = async (): Promise<void> => {
     try {
       const updatedSystem = await getSystem();
       setSystem(updatedSystem);
       const updatedApps = await getApps();
-      setApps(updatedApps);
+      setApps(reconcile(updatedApps, { key: 'app_name' }));
       setRefreshError('');
+      let containersRefreshed = false;
+      let importsRefreshed = false;
       if (updatedSystem.docker_reachable) {
         try {
-          setContainers(await getContainers());
+          const updatedContainers = await getContainers();
+          setContainers(reconcile(updatedContainers, { key: 'id' }));
           setContainerError('');
+          containersRefreshed = true;
         } catch (containerRefreshError) {
-          setContainers([]);
           setContainerError(
             containerRefreshError instanceof Error
               ? containerRefreshError.message
@@ -172,23 +180,26 @@ function HomesteadApp(): JSX.Element {
           );
         }
         try {
-          setImportedApps(await getImportedApps());
+          const updatedImports = await getImportedApps();
+          setImportedApps(reconcile(updatedImports, { key: 'project_name' }));
+          importsRefreshed = true;
         } catch {
           // Keep dashboard usable if /api/imports is unavailable on older backends or test mocks.
         }
       } else {
-        setContainers([]);
+        setContainers(reconcile([], { key: 'id' }));
         setContainerError('');
+        containersRefreshed = true;
       }
       if (selectedAppName() && !updatedApps.some((app) => app.app_name === selectedAppName())) {
         setSelectedAppName('');
       }
-      if (selectedImportProject()) {
-        const stillImported = importedApps().some((imp) => imp.project_name === selectedImportProject());
+      if (importsRefreshed && selectedImportProject()) {
+        const stillImported = importedApps.some((imp) => imp.project_name === selectedImportProject());
         if (!stillImported) setSelectedImportProject('');
       }
-      if (selectedContainerID()) {
-        const stillExists = containers().some((container) => container.id === selectedContainerID());
+      if (containersRefreshed && selectedContainerID()) {
+        const stillExists = containers.some((container) => container.id === selectedContainerID());
         if (!stillExists) setSelectedContainerID('');
       }
       setPendingOperations((current) => {
@@ -219,13 +230,26 @@ function HomesteadApp(): JSX.Element {
       });
     } catch (caughtError) {
       setRefreshError(caughtError instanceof Error ? caughtError.message : 'Could not connect');
-    } finally {
-      refreshInProgress = false;
-      if (refreshRequested) {
-        refreshRequested = false;
-        void refresh();
-      }
     }
+  };
+
+  /** Refreshes system and application data, coalescing concurrent callers so each awaits fresh data. */
+  const refresh = (): Promise<void> => {
+    if (activeRefresh) {
+      refreshRequested = true;
+      return activeRefresh;
+    }
+    activeRefresh = (async (): Promise<void> => {
+      try {
+        do {
+          refreshRequested = false;
+          await runRefreshCycle();
+        } while (refreshRequested);
+      } finally {
+        activeRefresh = undefined;
+      }
+    })();
+    return activeRefresh;
   };
 
   const refreshUpdates = async (): Promise<void> => {
@@ -245,18 +269,20 @@ function HomesteadApp(): JSX.Element {
     }
   };
 
+  const loadMarketplace = async (): Promise<void> => {
+    try {
+      setMarketplace(await getMarketplace());
+    } catch (marketplaceError) {
+      setError(marketplaceError instanceof Error ? marketplaceError.message : 'Could not load marketplace');
+    } finally {
+      setMarketplaceLoaded(true);
+    }
+  };
+
   onMount(() => {
     void refresh();
     void refreshUpdates();
-    void getMarketplace()
-      .then((catalog) => {
-        setMarketplace(catalog);
-        setMarketplaceLoaded(true);
-      })
-      .catch((marketplaceError: unknown) => {
-        setMarketplaceLoaded(true);
-        setError(marketplaceError instanceof Error ? marketplaceError.message : 'Could not load marketplace');
-      });
+    void loadMarketplace();
     const interval = window.setInterval(() => void refresh(), 2000);
     const updateInterval = window.setInterval(() => void refreshUpdates(), 30000);
     onCleanup(() => {
@@ -287,6 +313,7 @@ function HomesteadApp(): JSX.Element {
     appName: string,
     pendingStatus: PendingAppOperation['status'],
     onError: (message: string) => void = setError,
+    reportConflict = false,
   ): Promise<void> => {
     setPendingOperations((current) => ({
       ...current,
@@ -303,8 +330,12 @@ function HomesteadApp(): JSX.Element {
         return next;
       });
       if (operationError instanceof HomesteadApiError && operationError.code === 'Conflict') {
-        onError('');
-        await refresh();
+        if (reportConflict) {
+          onError(operationError.message || 'Another operation is already in progress');
+        } else {
+          onError('');
+          await refresh();
+        }
         return;
       }
       onError(operationError instanceof Error ? operationError.message : 'Operation failed');
@@ -432,7 +463,7 @@ function HomesteadApp(): JSX.Element {
   const handleCheckContainerUpdates = async (): Promise<void> => {
     setIsCheckingContainerUpdates(true);
     try {
-      setContainers(await checkContainerUpdates());
+      setContainers(reconcile(await checkContainerUpdates(), { key: 'id' }));
       setContainerError('');
     } catch (caughtError) {
       setError(caughtError instanceof Error ? caughtError.message : 'Could not check container updates');
@@ -446,7 +477,7 @@ function HomesteadApp(): JSX.Element {
     setIsCheckingContainerUpdates(true);
     setAppActionError('');
     try {
-      setContainers(await checkAppUpdates(appName));
+      setContainers(reconcile(await checkAppUpdates(appName), { key: 'id' }));
     } catch (caughtError) {
       setAppActionError(caughtError instanceof Error ? caughtError.message : 'Could not check app updates');
     } finally {
@@ -507,6 +538,7 @@ function HomesteadApp(): JSX.Element {
       await refresh();
     } catch (caughtError) {
       setAppActionError(caughtError instanceof Error ? caughtError.message : 'Could not detach app');
+      throw caughtError;
     }
   };
 
@@ -518,20 +550,21 @@ function HomesteadApp(): JSX.Element {
     setUpdateTargetError('');
     try {
       if (target.kind === 'marketplace-app') {
-        await handleLifecycle(upgradeMarketplaceApp, target.name, 'updating', setUpdateTargetError);
+        await handleLifecycle(upgradeMarketplaceApp, target.name, 'updating', setUpdateTargetError, true);
         if (updateTargetError()) return;
       } else if (target.kind === 'app') {
-        await handleLifecycle(updateApp, target.name, 'updating', setUpdateTargetError);
+        await handleLifecycle(updateApp, target.name, 'updating', setUpdateTargetError, true);
         if (updateTargetError()) return;
       } else if (target.id) {
-        setPendingContainerOperations((current) => ({ ...current, [target.id as string]: 'updating' }));
+        const targetID = target.id;
+        setPendingContainerOperations((current) => ({ ...current, [targetID]: 'updating' }));
         try {
-          await updateContainer(target.id);
+          await updateContainer(targetID);
           await refresh();
         } finally {
           setPendingContainerOperations((current) => {
             const next = { ...current };
-            delete next[target.id as string];
+            delete next[targetID];
             return next;
           });
         }
@@ -551,12 +584,12 @@ function HomesteadApp(): JSX.Element {
   const openDeleteContainer = (container: ContainerTelemetry): void => {
     setDeleteError('');
     if (container.origin === 'homestead' && container.app_name) {
-      const matchedApp = apps().find((app) => app.app_name === container.app_name);
+      const matchedApp = apps.find((app) => app.app_name === container.app_name);
       if (matchedApp) {
         setDeleteTarget({ kind: 'managed-app', name: matchedApp.app_name, projectName: container.project_name, image: container.image });
         return;
       }
-      const matchedImport = importedApps().find((imp) => imp.project_name === container.project_name);
+      const matchedImport = importedApps.find((imp) => imp.project_name === container.project_name);
       if (matchedImport) {
         setDeleteTarget({
           kind: 'imported-app',
@@ -589,22 +622,23 @@ function HomesteadApp(): JSX.Element {
     setDeleteError('');
     try {
       if (target.kind === 'managed-app') {
-        await handleLifecycle(deleteApp, target.name, 'deleting', setDeleteError);
+        await handleLifecycle(deleteApp, target.name, 'deleting', setDeleteError, true);
         if (deleteError()) return;
       } else if (target.kind === 'imported-app' && target.projectName) {
         await deleteImportedProject(target.projectName);
         setError('');
         await refresh();
       } else if (target.kind === 'foreign-container' && target.id) {
-        setPendingContainerOperations((current) => ({ ...current, [target.id as string]: 'deleting' }));
+        const targetID = target.id;
+        setPendingContainerOperations((current) => ({ ...current, [targetID]: 'deleting' }));
         try {
-          await deleteContainer(target.id);
+          await deleteContainer(targetID);
           setError('');
           await refresh();
         } finally {
           setPendingContainerOperations((current) => {
             const next = { ...current };
-            delete next[target.id as string];
+            delete next[targetID];
             return next;
           });
         }
@@ -669,7 +703,7 @@ function HomesteadApp(): JSX.Element {
       />
 
       <Show when={error()}>
-        <section class={styles.errorBanner}>{error()}</section>
+        <section class={styles.errorBanner} role="alert">{error()}</section>
       </Show>
       <Show when={refreshError()}>
         <section class={styles.errorBanner} role="alert">{refreshError()}</section>
@@ -684,7 +718,7 @@ function HomesteadApp(): JSX.Element {
           <MarketplacePage
             catalog={marketplace}
             loaded={marketplaceLoaded}
-            apps={apps}
+            apps={() => apps}
             dockerReachable={() => system().docker_reachable}
             pending={pendingMarketplaceInstalls}
             onInstall={(id) => void handleMarketplaceInstall(id)}
@@ -692,7 +726,7 @@ function HomesteadApp(): JSX.Element {
         }
       >
       <Show when={!system().docker_reachable}>
-        <section class={styles.bannerDanger}>Docker is unavailable. Start the Docker socket proxy and retry.</section>
+        <section class={styles.bannerDanger} role="alert">Docker is unavailable. Start the Docker socket proxy and retry.</section>
       </Show>
       <Show when={!system().is_configured}>
         <section class={styles.setupBanner}>
@@ -706,11 +740,11 @@ function HomesteadApp(): JSX.Element {
           </div>
         </section>
       </Show>
-      <Show when={apps().length === 0 && importedApps().length === 0}>
+      <Show when={apps.length === 0 && importedApps.length === 0}>
         <section class={styles.empty}>No applications deployed yet.</section>
       </Show>
       <section class={styles.grid}>
-        <For each={[...apps()].sort((left, right) => left.app_name.localeCompare(right.app_name))}>
+        <For each={sortedApps()}>
           {(app) => {
             /** Opens this app's details when the card surface is clicked. */
             const handleCardClick = (): void => openAppDetails(app.app_name);
@@ -756,7 +790,7 @@ function HomesteadApp(): JSX.Element {
             );
           }}
         </For>
-        <For each={[...importedApps()].sort((left, right) => left.project_name.localeCompare(right.project_name))}>
+        <For each={sortedImportedApps()}>
           {(imported) => {
             const importedStatus = (): ImportedStackStatus =>
               deriveImportedStatus(containersForProject(imported.project_name), pendingContainerOperations());
@@ -806,7 +840,7 @@ function HomesteadApp(): JSX.Element {
       </section>
 
       <ContainerInventory
-        containers={containers}
+        containers={() => containers}
         managedProjectNames={managedProjectNames}
         pending={pendingContainerOperations}
         dockerReachable={() => system().docker_reachable}
@@ -1030,6 +1064,12 @@ function DeployModal(props: DeployModalProps): JSX.Element {
   const [submitError, setSubmitError] = createSignal('');
   const [isDeploying, setIsDeploying] = createSignal(false);
 
+  const handleClose = (): void => {
+    if (isDeploying()) return;
+    props.onClose();
+  };
+  const setDialogElement = useFocusTrap(handleClose);
+
   /** Clears a single field's validation message when the user edits that input. */
   const clearFieldError = (field: keyof DeployFieldErrors): void => {
     setFieldErrors((current) => ({ ...current, [field]: undefined }));
@@ -1061,88 +1101,106 @@ function DeployModal(props: DeployModalProps): JSX.Element {
     }
   };
 
+  const handleSubmit = (event: SubmitEvent): void => {
+    event.preventDefault();
+    void handleDeploy();
+  };
+
   return (
-    <div class={sharedStyles.modalBackdrop} onClick={(event) => event.target === event.currentTarget && props.onClose()}>
-      <section class={styles.modal} role="dialog" aria-modal="true" aria-labelledby="deploy-title">
+    <div class={sharedStyles.modalBackdrop} onClick={(event) => event.target === event.currentTarget && handleClose()}>
+      <section
+        ref={setDialogElement}
+        class={styles.modal}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="deploy-title"
+        tabindex="-1"
+      >
         <div class={styles.cardHeader}>
           <h2 id="deploy-title">Deploy Compose Stack</h2>
-          <button type="button" class={sharedStyles.modalCloseButton} aria-label="Close" onClick={props.onClose}>×</button>
+          <button type="button" class={sharedStyles.modalCloseButton} aria-label="Close" disabled={isDeploying()} onClick={handleClose}>×</button>
         </div>
-        <label>
-          App name
-          <input
-            value={appName()}
-            aria-invalid={Boolean(fieldErrors().appName)}
-            aria-describedby={fieldErrors().appName ? 'deploy-app-name-error' : undefined}
-            onInput={(event) => {
-              setAppName(event.currentTarget.value);
-              clearFieldError('appName');
-            }}
-            placeholder="nginx"
-          />
-          <Show when={fieldErrors().appName}>
-            <span id="deploy-app-name-error" class={sharedStyles.fieldError} role="alert">{fieldErrors().appName}</span>
+        <form onSubmit={handleSubmit} novalidate>
+          <label>
+            App name
+            <input
+              value={appName()}
+              disabled={isDeploying()}
+              aria-invalid={Boolean(fieldErrors().appName)}
+              aria-describedby={fieldErrors().appName ? 'deploy-app-name-error' : undefined}
+              onInput={(event) => {
+                setAppName(event.currentTarget.value);
+                clearFieldError('appName');
+              }}
+              placeholder="nginx"
+            />
+            <Show when={fieldErrors().appName}>
+              <span id="deploy-app-name-error" class={sharedStyles.fieldError} role="alert">{fieldErrors().appName}</span>
+            </Show>
+          </label>
+          <label>
+            Local domain
+            <input
+              value={domain()}
+              disabled={isDeploying()}
+              aria-invalid={Boolean(fieldErrors().domain)}
+              aria-describedby={fieldErrors().domain ? 'deploy-domain-error' : undefined}
+              onInput={(event) => {
+                setDomain(event.currentTarget.value);
+                clearFieldError('domain');
+              }}
+              placeholder="portal"
+            />
+            <Show when={fieldErrors().domain}>
+              <span id="deploy-domain-error" class={sharedStyles.fieldError} role="alert">{fieldErrors().domain}</span>
+            </Show>
+          </label>
+          <label>
+            Loopback port
+            <input
+              type="number"
+              value={port()}
+              disabled={isDeploying()}
+              aria-invalid={Boolean(fieldErrors().port)}
+              aria-describedby={fieldErrors().port ? 'deploy-port-error' : undefined}
+              onInput={(event) => {
+                setPort(Number(event.currentTarget.value));
+                clearFieldError('port');
+              }}
+            />
+            <Show when={fieldErrors().port}>
+              <span id="deploy-port-error" class={sharedStyles.fieldError} role="alert">{fieldErrors().port}</span>
+            </Show>
+          </label>
+          <label>
+            docker-compose.yml
+            <textarea
+              value={compose()}
+              disabled={isDeploying()}
+              aria-invalid={Boolean(fieldErrors().compose)}
+              aria-describedby={fieldErrors().compose ? 'deploy-compose-error' : undefined}
+              onInput={(event) => {
+                setCompose(event.currentTarget.value);
+                clearFieldError('compose');
+              }}
+              rows={12}
+            />
+            <Show when={fieldErrors().compose}>
+              <span id="deploy-compose-error" class={sharedStyles.fieldError} role="alert">{fieldErrors().compose}</span>
+            </Show>
+          </label>
+          <Show when={submitError()}>
+            <div class={sharedStyles.calloutDanger} role="alert">{submitError()}</div>
           </Show>
-        </label>
-        <label>
-          Local domain
-          <input
-            value={domain()}
-            aria-invalid={Boolean(fieldErrors().domain)}
-            aria-describedby={fieldErrors().domain ? 'deploy-domain-error' : undefined}
-            onInput={(event) => {
-              setDomain(event.currentTarget.value);
-              clearFieldError('domain');
-            }}
-            placeholder="portal"
-          />
-          <Show when={fieldErrors().domain}>
-            <span id="deploy-domain-error" class={sharedStyles.fieldError} role="alert">{fieldErrors().domain}</span>
-          </Show>
-        </label>
-        <label>
-          Loopback port
-          <input
-            type="number"
-            value={port()}
-            aria-invalid={Boolean(fieldErrors().port)}
-            aria-describedby={fieldErrors().port ? 'deploy-port-error' : undefined}
-            onInput={(event) => {
-              setPort(Number(event.currentTarget.value));
-              clearFieldError('port');
-            }}
-          />
-          <Show when={fieldErrors().port}>
-            <span id="deploy-port-error" class={sharedStyles.fieldError} role="alert">{fieldErrors().port}</span>
-          </Show>
-        </label>
-        <label>
-          docker-compose.yml
-          <textarea
-            value={compose()}
-            aria-invalid={Boolean(fieldErrors().compose)}
-            aria-describedby={fieldErrors().compose ? 'deploy-compose-error' : undefined}
-            onInput={(event) => {
-              setCompose(event.currentTarget.value);
-              clearFieldError('compose');
-            }}
-            rows={12}
-          />
-          <Show when={fieldErrors().compose}>
-            <span id="deploy-compose-error" class={sharedStyles.fieldError} role="alert">{fieldErrors().compose}</span>
-          </Show>
-        </label>
-        <Show when={submitError()}>
-          <div class={sharedStyles.calloutDanger} role="alert">{submitError()}</div>
-        </Show>
-        <div class={sharedStyles.modalActions}>
-          <button type="button" class={sharedStyles.secondaryAction} disabled={isDeploying()} onClick={props.onClose}>
-            Cancel
-          </button>
-          <button type="button" class={sharedStyles.primaryAction} disabled={isDeploying()} onClick={() => void handleDeploy()}>
-            {isDeploying() ? 'Deploying...' : 'Deploy'}
-          </button>
-        </div>
+          <div class={sharedStyles.modalActions}>
+            <button type="button" class={sharedStyles.secondaryAction} disabled={isDeploying()} onClick={handleClose}>
+              Cancel
+            </button>
+            <button type="submit" class={sharedStyles.primaryAction} disabled={isDeploying()}>
+              {isDeploying() ? 'Deploying...' : 'Deploy'}
+            </button>
+          </div>
+        </form>
       </section>
     </div>
   );

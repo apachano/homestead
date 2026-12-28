@@ -234,3 +234,90 @@ func TestEngineManualRollback(t *testing.T) {
 		t.Fatalf("unexpected rollback versions: %+v", status)
 	}
 }
+
+type ctxCapturingService struct {
+	restarts int
+	lastErr  error
+	failAt   int
+}
+
+func (s *ctxCapturingService) Restart(ctx context.Context) error {
+	s.restarts++
+	s.lastErr = ctx.Err()
+	if s.failAt > 0 && s.restarts == s.failAt {
+		return errors.New("restart failed")
+	}
+	return nil
+}
+
+func TestEngineRollbackAfterFailureUsesFreshContext(t *testing.T) {
+	cfg := setupTestEngineRoot(t)
+	svc := &ctxCapturingService{}
+	engine := NewEngine(cfg, EngineDeps{
+		Service: svc,
+		Now:     func() time.Time { return time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC) },
+	})
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	status, err := engine.rollbackAfterFailure(canceledCtx, activateOptions{
+		oldVersion: "0.1.0",
+		newVersion: "0.2.0",
+	}, errors.New("health check canceled"), nil)
+	if err == nil {
+		t.Fatal("expected rollback error")
+	}
+	if svc.restarts != 1 || svc.lastErr != nil {
+		t.Fatalf("rollback restart should use fresh non-canceled context: restarts=%d ctxErr=%v", svc.restarts, svc.lastErr)
+	}
+	if status.CurrentVersion != "0.1.0" {
+		t.Fatalf("expected rollback to restore 0.1.0, got %+v", status)
+	}
+}
+
+func TestEngineManualRollbackRestoresSymlinksOnRestartFailure(t *testing.T) {
+	cfg := setupTestEngineRoot(t)
+	newDir := filepath.Join(cfg.BaseDir, "releases", "0.2.0")
+	if err := os.MkdirAll(newDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := swapSymlinkAtomic(filepath.Join(cfg.BaseDir, "previous"), filepath.Join("releases", "0.1.0")); err != nil {
+		t.Fatal(err)
+	}
+	if err := swapSymlinkAtomic(filepath.Join(cfg.BaseDir, "current"), filepath.Join("releases", "0.2.0")); err != nil {
+		t.Fatal(err)
+	}
+	engine := NewEngine(cfg, EngineDeps{
+		Service: &ctxCapturingService{failAt: 1},
+		Health:  &fakeHealth{responses: []HealthSnapshot{{Status: "ok", Version: "0.2.0", StateLoaded: true}}},
+		Now:     func() time.Time { return time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC) },
+	})
+
+	status, err := engine.Rollback(context.Background(), nil)
+	if err == nil {
+		t.Fatal("expected rollback restart failure")
+	}
+	if status.CurrentVersion != "0.2.0" || status.PreviousVersion != "0.1.0" {
+		t.Fatalf("expected symlinks restored after failed rollback, got %+v", status)
+	}
+}
+
+func TestEngineAcquireLockClearsStalePending(t *testing.T) {
+	cfg := setupTestEngineRoot(t)
+	if err := os.MkdirAll(cfg.StateDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	pendingPath := filepath.Join(cfg.StateDir, "pending.json")
+	if err := os.WriteFile(pendingPath, []byte(`{"old_version":"0.1.0","new_version":"0.2.0"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	engine := NewEngine(cfg, EngineDeps{})
+	unlock, err := engine.acquireLock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	if _, err := os.Stat(pendingPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected stale pending.json removed, stat err = %v", err)
+	}
+}

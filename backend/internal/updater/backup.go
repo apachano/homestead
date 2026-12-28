@@ -41,7 +41,7 @@ func CreateBackup(opts BackupOptions) (string, error) {
 		now = time.Now().UTC()
 	}
 	name := fmt.Sprintf("pre-update-%s-to-%s-%d.tar.gz",
-		sanitizeLabel(opts.FromVersion), sanitizeLabel(opts.ToVersion), now.Unix())
+		sanitizeLabel(opts.FromVersion), sanitizeLabel(opts.ToVersion), now.UnixNano())
 	finalPath := filepath.Join(backupDir, name)
 	tempFile, err := os.CreateTemp(backupDir, ".backup-*.tmp")
 	if err != nil {

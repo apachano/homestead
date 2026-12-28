@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/exec"
@@ -373,16 +374,38 @@ func (engine *Engine) Rollback(ctx context.Context, emit func(ProgressEvent)) (S
 	engine.emitEvent(emit, StageRollingBack, fmt.Sprintf("Rolling back to %s", previousVersion), previousVersion)
 	previousLink := filepath.Join(engine.cfg.BaseDir, "previous")
 	currentLink := filepath.Join(engine.cfg.BaseDir, "current")
+	restoreLinks := func() {
+		if currentVersion != "" {
+			if linkErr := swapSymlinkAtomic(currentLink, filepath.Join("releases", currentVersion)); linkErr != nil {
+				slog.Error("failed to restore current symlink after manual rollback failure", "version", currentVersion, "error", linkErr)
+			}
+		}
+		if previousVersion != "" {
+			if linkErr := swapSymlinkAtomic(previousLink, filepath.Join("releases", previousVersion)); linkErr != nil {
+				slog.Error("failed to restore previous symlink after manual rollback failure", "version", previousVersion, "error", linkErr)
+			}
+		}
+	}
 	if err := swapSymlinkAtomic(currentLink, filepath.Join("releases", previousVersion)); err != nil {
 		return engine.Status(), err
 	}
 	if currentVersion != "" && currentVersion != previousVersion {
-		_ = swapSymlinkAtomic(previousLink, filepath.Join("releases", currentVersion))
+		if err := swapSymlinkAtomic(previousLink, filepath.Join("releases", currentVersion)); err != nil {
+			restoreLinks()
+			return engine.Status(), fmt.Errorf("update previous symlink failed: %w", err)
+		}
 	}
 	if err := engine.service.Restart(ctx); err != nil {
+		restoreLinks()
 		return engine.Status(), fmt.Errorf("restart after rollback failed: %w", err)
 	}
 	if err := engine.waitForHealthy(ctx, previousVersion, false); err != nil {
+		restoreLinks()
+		rollbackCtx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cancel()
+		if restartErr := engine.service.Restart(rollbackCtx); restartErr != nil {
+			slog.Error("failed to restart previous release after rollback health failure", "error", restartErr)
+		}
 		return engine.Status(), fmt.Errorf("health check after rollback failed: %w", err)
 	}
 	result := LastResult{
@@ -461,7 +484,7 @@ func (engine *Engine) activateAndVerify(ctx context.Context, opts activateOption
 }
 
 // rollbackAfterFailure reverts the current symlink, restores state.json, and restarts the old release.
-func (engine *Engine) rollbackAfterFailure(ctx context.Context, opts activateOptions, cause error, emit func(ProgressEvent)) (StatusSnapshot, error) {
+func (engine *Engine) rollbackAfterFailure(_ context.Context, opts activateOptions, cause error, emit func(ProgressEvent)) (StatusSnapshot, error) {
 	engine.emitEvent(emit, StageRollingBack, fmt.Sprintf("Update failed (%s); rolling back to %s", cause, opts.oldVersion), opts.oldVersion)
 	if opts.oldVersion != "" {
 		if err := swapSymlinkAtomic(filepath.Join(engine.cfg.BaseDir, "current"), filepath.Join("releases", opts.oldVersion)); err != nil {
@@ -478,7 +501,9 @@ func (engine *Engine) rollbackAfterFailure(ctx context.Context, opts activateOpt
 			cause = fmt.Errorf("%w (state restore warning: %v)", cause, err)
 		}
 	}
-	if err := engine.service.Restart(ctx); err != nil {
+	rollbackCtx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	if err := engine.service.Restart(rollbackCtx); err != nil {
 		_ = engine.writeLastResult(LastResult{
 			State: StageFailed, TargetVersion: opts.newVersion, ActiveVersion: opts.oldVersion,
 			Reason: fmt.Sprintf("rollback restart failed: %v", err), FinishedAt: engine.now(),
@@ -501,6 +526,10 @@ func (engine *Engine) rollbackAfterFailure(ctx context.Context, opts activateOpt
 func (engine *Engine) checkPreconditions(ctx context.Context) (HealthSnapshot, error) {
 	health, err := engine.health.Check(ctx)
 	if err != nil {
+		if ctx.Err() != nil {
+			return HealthSnapshot{}, ctx.Err()
+		}
+		slog.Warn("pre-update health check unavailable; proceeding cautiously", "error", err)
 		return HealthSnapshot{}, nil
 	}
 	if health.ActiveOperations > 0 {
@@ -810,10 +839,33 @@ func (engine *Engine) acquireLock() (func(), error) {
 		_ = file.Close()
 		return nil, ErrBusy
 	}
+	engine.recoverStalePending()
 	return func() {
 		_ = syscall.Flock(int(file.Fd()), syscall.LOCK_UN)
 		_ = file.Close()
 	}, nil
+}
+
+// recoverStalePending logs and clears an orphaned pending.json left by a crashed updater process.
+func (engine *Engine) recoverStalePending() {
+	pendingPath := filepath.Join(engine.cfg.StateDir, "pending.json")
+	data, err := os.ReadFile(pendingPath)
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			slog.Warn("could not read stale pending transaction file", "path", pendingPath, "error", err)
+		}
+		return
+	}
+	var tx pendingTx
+	if err := json.Unmarshal(data, &tx); err != nil {
+		slog.Warn("removing unreadable stale pending transaction file", "path", pendingPath, "error", err)
+	} else {
+		slog.Warn("clearing orphaned pending update transaction from prior crash",
+			"old_version", tx.OldVersion, "new_version", tx.NewVersion, "started_at", tx.StartedAt)
+	}
+	if err := os.Remove(pendingPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+		slog.Warn("could not remove stale pending transaction file", "path", pendingPath, "error", err)
+	}
 }
 
 // failBeforeSwap emits a failure event without touching symlinks or state.
