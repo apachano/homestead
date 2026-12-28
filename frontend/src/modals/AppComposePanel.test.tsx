@@ -100,6 +100,7 @@ describe('AppComposePanel', () => {
     await waitFor(() => expect(api.updateAppCompose).toHaveBeenCalledTimes(1));
     expect(screen.getByRole('status').textContent).toContain('Applying changes');
     expect((screen.getByRole('button', { name: 'Applying...' }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole('textbox', { name: 'docker-compose.yml' }) as HTMLTextAreaElement).readOnly).toBe(true);
 
     setBusy(true);
     setBusy(false);

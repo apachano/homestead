@@ -103,18 +103,33 @@ func NewSocketClient(socketPath string) *SocketClient {
 	}
 }
 
+const maxUpdaterLineBytes = 1024 * 1024
+
 // Status queries the privileged updater for current/previous releases and last outcome.
 func (client *SocketClient) Status(ctx context.Context) (StatusSnapshot, error) {
 	conn, err := client.dial(ctx)
 	if err != nil {
 		return StatusSnapshot{}, err
 	}
+	stopCancel := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stopCancel()
 	defer conn.Close()
+	if deadline, ok := ctx.Deadline(); ok {
+		_ = conn.SetDeadline(deadline)
+	}
 	if err := writeJSONLine(conn, Request{Action: "status"}); err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return StatusSnapshot{}, ctxErr
+		}
 		return StatusSnapshot{}, err
 	}
-	resp, err := readResponseLine(bufio.NewScanner(conn))
+	scanner := bufio.NewScanner(conn)
+	scanner.Buffer(make([]byte, 0, 64*1024), maxUpdaterLineBytes)
+	resp, err := readResponseLine(scanner)
 	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return StatusSnapshot{}, ctxErr
+		}
 		return StatusSnapshot{}, err
 	}
 	if resp.Error != "" {
@@ -132,12 +147,20 @@ func (client *SocketClient) StreamAction(ctx context.Context, req Request, onEve
 	if err != nil {
 		return StatusSnapshot{}, err
 	}
+	stopCancel := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stopCancel()
 	defer conn.Close()
+	if deadline, ok := ctx.Deadline(); ok {
+		_ = conn.SetDeadline(deadline)
+	}
 	if err := writeJSONLine(conn, req); err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return StatusSnapshot{}, ctxErr
+		}
 		return StatusSnapshot{}, err
 	}
 	scanner := bufio.NewScanner(conn)
-	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+	scanner.Buffer(make([]byte, 0, 64*1024), maxUpdaterLineBytes)
 	var finalStatus StatusSnapshot
 	for scanner.Scan() {
 		var resp Response
@@ -155,7 +178,13 @@ func (client *SocketClient) StreamAction(ctx context.Context, req Request, onEve
 		}
 	}
 	if err := scanner.Err(); err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return finalStatus, ctxErr
+		}
 		return finalStatus, fmt.Errorf("read updater stream: %w", err)
+	}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return finalStatus, ctxErr
 	}
 	return finalStatus, nil
 }

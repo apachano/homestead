@@ -102,4 +102,41 @@ describe('UpdateModal', () => {
     );
     fetchMock.mockRestore();
   });
+
+  it('uses an inline rollback confirmation instead of window.confirm', async () => {
+    const confirmSpy = vi.spyOn(window, 'confirm');
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(JSON.stringify({ status: 'rolling_back' }), {
+        status: 202,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    );
+
+    render(() => (
+      <UpdateModal
+        status={() => readyStatus}
+        onStatusChange={vi.fn()}
+        onUpdated={vi.fn()}
+        onClose={vi.fn()}
+      />
+    ));
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Roll back to v0.0.9' }));
+    expect(confirmSpy).not.toHaveBeenCalled();
+    expect(screen.getByText(/Running containers will not restart/)).toBeTruthy();
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByRole('button', { name: 'Confirm rollback' })).toBeNull();
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Roll back to v0.0.9' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Confirm rollback' }));
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        '/api/updates/rollback',
+        expect.objectContaining({ method: 'POST' }),
+      );
+    });
+    confirmSpy.mockRestore();
+    fetchMock.mockRestore();
+  });
 });

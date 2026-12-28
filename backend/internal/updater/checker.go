@@ -78,9 +78,10 @@ type CheckerOptions struct {
 
 // Checker periodically fetches and caches verified update metadata.
 type Checker struct {
-	opts   CheckerOptions
-	mutex  sync.RWMutex
-	cached cachedCheck
+	opts       CheckerOptions
+	mutex      sync.RWMutex
+	generation uint64
+	cached     cachedCheck
 }
 
 type cachedCheck struct {
@@ -105,7 +106,8 @@ func NewChecker(opts CheckerOptions) *Checker {
 
 // Run polls immediately and then on the configured interval until ctx is canceled.
 func (checker *Checker) Run(ctx context.Context) {
-	if checker.opts.ManifestURL == "" || checker.opts.Interval <= 0 {
+	_, manifestURL, _, _, _ := checker.snapshotConfig()
+	if manifestURL == "" || checker.opts.Interval <= 0 {
 		return
 	}
 	if _, err := checker.CheckNow(ctx); err != nil {
@@ -128,23 +130,23 @@ func (checker *Checker) Run(ctx context.Context) {
 // CheckNow fetches, verifies, and caches whether a newer compatible release exists.
 func (checker *Checker) CheckNow(ctx context.Context) (*AvailableUpdate, error) {
 	now := checker.opts.Now()
-	channel, manifestURL, currentVersion, platform, keys := checker.snapshotConfig()
+	channel, manifestURL, currentVersion, platform, keys, generation := checker.snapshotConfigWithGen()
 	if len(keys) == 0 {
 		loaded, err := TrustedPublicKeys()
 		if err != nil {
-			checker.storeResult(nil, now, err.Error())
+			checker.storeResult(generation, nil, now, err.Error())
 			return nil, err
 		}
 		keys = loaded
 	}
 	rawManifest, err := checker.opts.Fetcher.Fetch(ctx, manifestURL, MaxManifestBytes)
 	if err != nil {
-		checker.storeResult(nil, now, err.Error())
+		checker.storeResult(generation, nil, now, err.Error())
 		return nil, err
 	}
 	rawSig, err := checker.opts.Fetcher.Fetch(ctx, manifestURL+".sig", 4096)
 	if err != nil {
-		checker.storeResult(nil, now, err.Error())
+		checker.storeResult(generation, nil, now, err.Error())
 		return nil, err
 	}
 	manifest, err := ParseAndVerifyManifest(VerifyOptions{
@@ -155,15 +157,15 @@ func (checker *Checker) CheckNow(ctx context.Context) (*AvailableUpdate, error) 
 		Now:         now,
 	})
 	if err != nil {
-		checker.storeResult(nil, now, err.Error())
+		checker.storeResult(generation, nil, now, err.Error())
 		return nil, err
 	}
 	available, err := selectAvailableUpdate(manifest, currentVersion, platform)
 	if err != nil {
-		checker.storeResult(nil, now, err.Error())
+		checker.storeResult(generation, nil, now, err.Error())
 		return nil, err
 	}
-	checker.storeResult(available, now, "")
+	checker.storeResult(generation, available, now, "")
 	return available, nil
 }
 
@@ -176,14 +178,21 @@ func (checker *Checker) SetChannel(channel string, manifestURL string) {
 	}
 	checker.opts.Channel = channel
 	checker.opts.ManifestURL = manifestURL
+	checker.generation++
 	checker.cached = cachedCheck{}
 }
 
 // snapshotConfig reads mutable checker configuration under lock.
 func (checker *Checker) snapshotConfig() (string, string, string, string, []ed25519.PublicKey) {
+	channel, manifestURL, currentVersion, platform, keys, _ := checker.snapshotConfigWithGen()
+	return channel, manifestURL, currentVersion, platform, keys
+}
+
+// snapshotConfigWithGen reads mutable checker configuration and cache generation under lock.
+func (checker *Checker) snapshotConfigWithGen() (string, string, string, string, []ed25519.PublicKey, uint64) {
 	checker.mutex.RLock()
 	defer checker.mutex.RUnlock()
-	return checker.opts.Channel, checker.opts.ManifestURL, checker.opts.CurrentVersion, checker.opts.Platform, checker.opts.TrustedKeys
+	return checker.opts.Channel, checker.opts.ManifestURL, checker.opts.CurrentVersion, checker.opts.Platform, checker.opts.TrustedKeys, checker.generation
 }
 
 // CachedStatus returns the latest cached update check results.
@@ -203,10 +212,13 @@ func (checker *Checker) CachedStatus() (*AvailableUpdate, *time.Time, string) {
 	return updateCopy, timeCopy, checker.cached.checkError
 }
 
-// storeResult updates the cached check state safely under lock.
-func (checker *Checker) storeResult(available *AvailableUpdate, checkedAt time.Time, errMsg string) {
+// storeResult updates the cached check state safely under lock unless generation changed mid-flight.
+func (checker *Checker) storeResult(generation uint64, available *AvailableUpdate, checkedAt time.Time, errMsg string) {
 	checker.mutex.Lock()
 	defer checker.mutex.Unlock()
+	if checker.generation != generation {
+		return
+	}
 	checker.cached = cachedCheck{
 		available:     available,
 		lastCheckedAt: &checkedAt,

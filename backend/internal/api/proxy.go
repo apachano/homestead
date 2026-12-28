@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
@@ -20,26 +21,51 @@ type Proxy struct {
 	adminProxy *httputil.ReverseProxy
 }
 
-// NewProxy creates the reverse proxy server.
-func NewProxy(address string, state *system.StateStore, access *LANAccess) (*Proxy, error) {
+// NewProxy creates the reverse proxy server forwarding admin requests to apiAddr (default 127.0.0.1:8080).
+func NewProxy(address string, state *system.StateStore, access *LANAccess, apiAddr ...string) (*Proxy, error) {
+	if state == nil {
+		return nil, fmt.Errorf("state store cannot be nil")
+	}
 	if access == nil {
 		return nil, fmt.Errorf("LAN access checker cannot be nil")
 	}
-	target, err := url.Parse("http://127.0.0.1:8080")
+	targetAddr := "127.0.0.1:8080"
+	if len(apiAddr) > 0 && apiAddr[0] != "" {
+		targetAddr = normalizeLoopbackTarget(apiAddr[0])
+	}
+	target, err := url.Parse("http://" + targetAddr)
 	if err != nil {
 		return nil, fmt.Errorf("parse admin proxy target: %w", err)
+	}
+	adminProxy := httputil.NewSingleHostReverseProxy(target)
+	adminProxy.ErrorHandler = func(w http.ResponseWriter, _ *http.Request, _ error) {
+		writeServiceError(w, http.StatusBadGateway, "Homestead Manager API is unavailable")
 	}
 	proxy := &Proxy{
 		state:      state,
 		lanAccess:  access,
-		adminProxy: httputil.NewSingleHostReverseProxy(target),
+		adminProxy: adminProxy,
 	}
 	proxy.server = &http.Server{
 		Addr:              address,
 		Handler:           http.HandlerFunc(proxy.serve),
 		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       120 * time.Second,
+		MaxHeaderBytes:    1 << 20,
 	}
 	return proxy, nil
+}
+
+// normalizeLoopbackTarget maps wildcard bind addresses (:8080, 0.0.0.0:8080, [::]:8080) to 127.0.0.1.
+func normalizeLoopbackTarget(addr string) string {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return addr
+	}
+	if host == "" || host == "0.0.0.0" || host == "::" {
+		return net.JoinHostPort("127.0.0.1", port)
+	}
+	return net.JoinHostPort(host, port)
 }
 
 // ListenAndServe starts the proxy listener.

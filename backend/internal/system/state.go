@@ -126,36 +126,62 @@ func (store *StateStore) Snapshot() State {
 func (store *StateStore) RenameServer(name string) error {
 	store.mutex.Lock()
 	defer store.mutex.Unlock()
+	previousName := store.state.ServerName
+	previousConfigured := store.state.IsConfigured
 	store.state.ServerName = name
 	store.state.IsConfigured = true
-	return store.saveLocked(store.state)
+	if err := store.saveLocked(store.state); err != nil {
+		store.state.ServerName = previousName
+		store.state.IsConfigured = previousConfigured
+		return err
+	}
+	return nil
 }
 
 // SetUpdateChannel persists the selected manager update channel.
 func (store *StateStore) SetUpdateChannel(channel string) error {
 	store.mutex.Lock()
 	defer store.mutex.Unlock()
+	previousChannel := store.state.UpdateChannel
 	store.state.UpdateChannel = channel
-	return store.saveLocked(store.state)
+	if err := store.saveLocked(store.state); err != nil {
+		store.state.UpdateChannel = previousChannel
+		return err
+	}
+	return nil
 }
 
 // PutApp persists an application record.
 func (store *StateStore) PutApp(name string, app AppRecord) error {
 	store.mutex.Lock()
 	defer store.mutex.Unlock()
+	previous, existed := store.state.Apps[name]
 	store.state.Apps[name] = app
-	return store.saveLocked(store.state)
+	if err := store.saveLocked(store.state); err != nil {
+		if existed {
+			store.state.Apps[name] = previous
+		} else {
+			delete(store.state.Apps, name)
+		}
+		return err
+	}
+	return nil
 }
 
 // DeleteApp removes an application record.
 func (store *StateStore) DeleteApp(name string) error {
 	store.mutex.Lock()
 	defer store.mutex.Unlock()
-	if _, exists := store.state.Apps[name]; !exists {
+	previous, exists := store.state.Apps[name]
+	if !exists {
 		return ErrNotFound
 	}
 	delete(store.state.Apps, name)
-	return store.saveLocked(store.state)
+	if err := store.saveLocked(store.state); err != nil {
+		store.state.Apps[name] = previous
+		return err
+	}
+	return nil
 }
 
 // PutImportedProject stores the Homestead ownership record for a Compose project.
@@ -180,19 +206,27 @@ func (store *StateStore) PutImportedProject(projectName string, project Imported
 func (store *StateStore) DeleteImportedProject(projectName string) error {
 	store.mutex.Lock()
 	defer store.mutex.Unlock()
-	if _, exists := store.state.ImportedProjects[projectName]; !exists {
+	previous, exists := store.state.ImportedProjects[projectName]
+	if !exists {
 		return ErrNotFound
 	}
 	delete(store.state.ImportedProjects, projectName)
-	return store.saveLocked(store.state)
+	if err := store.saveLocked(store.state); err != nil {
+		store.state.ImportedProjects[projectName] = previous
+		return err
+	}
+	return nil
 }
 
 // Save atomically replaces the state file.
 func (store *StateStore) Save(state State) error {
 	store.mutex.Lock()
 	defer store.mutex.Unlock()
+	if err := store.saveLocked(state); err != nil {
+		return err
+	}
 	store.state = state
-	return store.saveLocked(state)
+	return nil
 }
 
 // saveLocked atomically writes state; callers must hold the store mutex.

@@ -95,3 +95,53 @@ func TestStateStoreDeleteImportedProjectAndAppSource(t *testing.T) {
 		t.Fatalf("expected ErrNotFound, got %v", err)
 	}
 }
+
+func TestStateStoreRevertsInMemoryOnSaveFailure(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "state.json")
+	store, err := NewStateStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.RenameServer("alpha"); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.PutApp("web", AppRecord{Domain: "web", Port: 8080, Status: "running"}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Replace state.json with a directory so os.Rename fails deterministically.
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := store.RenameServer("beta"); err == nil {
+		t.Fatal("expected RenameServer to fail when state path is a directory")
+	}
+	if err := store.SetUpdateChannel("beta"); err == nil {
+		t.Fatal("expected SetUpdateChannel to fail")
+	}
+	if err := store.PutApp("api", AppRecord{Domain: "api", Port: 8081, Status: "running"}); err == nil {
+		t.Fatal("expected PutApp to fail")
+	}
+	if err := store.DeleteApp("web"); err == nil {
+		t.Fatal("expected DeleteApp to fail")
+	}
+
+	snap := store.Snapshot()
+	if snap.ServerName != "alpha" {
+		t.Fatalf("ServerName mutated on failed save: got %q, want alpha", snap.ServerName)
+	}
+	if snap.UpdateChannel != "" {
+		t.Fatalf("UpdateChannel mutated on failed save: got %q", snap.UpdateChannel)
+	}
+	if _, exists := snap.Apps["api"]; exists {
+		t.Fatal("PutApp left new app in memory after failed save")
+	}
+	if _, exists := snap.Apps["web"]; !exists {
+		t.Fatal("DeleteApp removed existing app from memory after failed save")
+	}
+}

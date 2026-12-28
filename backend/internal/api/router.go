@@ -502,6 +502,8 @@ func (router *Router) handleDeleteImport(w http.ResponseWriter, r *http.Request)
 		switch {
 		case errors.Is(err, docker.ErrContainerNotFound):
 			writeServiceError(w, http.StatusNotFound, "imported project not found")
+		case errors.Is(err, docker.ErrConflict):
+			writeServiceError(w, http.StatusConflict, "operation already in progress")
 		case errors.Is(err, docker.ErrDockerUnavailable):
 			writeServiceError(w, http.StatusServiceUnavailable, "Docker container operation is unavailable")
 		default:
@@ -527,6 +529,8 @@ func (router *Router) handleDeleteContainer(w http.ResponseWriter, r *http.Reque
 			writeServiceError(w, http.StatusConflict, "Homestead infrastructure containers cannot be deleted")
 		case errors.Is(err, docker.ErrPartOfStack):
 			writeServiceError(w, http.StatusConflict, "container belongs to a multi-container stack; delete the whole app instead")
+		case errors.Is(err, docker.ErrConflict):
+			writeServiceError(w, http.StatusConflict, "operation already in progress")
 		case errors.Is(err, docker.ErrDockerUnavailable):
 			writeServiceError(w, http.StatusServiceUnavailable, "Docker container operation is unavailable")
 		default:
@@ -617,6 +621,8 @@ func (router *Router) handleImportContainer(w http.ResponseWriter, r *http.Reque
 			writeServiceError(w, http.StatusUnprocessableEntity, "container has no accessible Compose file")
 		case errors.Is(err, docker.ErrAlreadyManaged):
 			writeServiceError(w, http.StatusConflict, "Compose project is already managed")
+		case errors.Is(err, docker.ErrConflict):
+			writeServiceError(w, http.StatusConflict, "operation already in progress")
 		case errors.Is(err, docker.ErrContainerNotFound):
 			writeServiceError(w, http.StatusNotFound, "container not found")
 		case errors.Is(err, docker.ErrInvalidCompose):
@@ -1030,9 +1036,13 @@ func writeManagerError(w http.ResponseWriter, err error) {
 	writeServiceError(w, http.StatusUnprocessableEntity, err.Error())
 }
 
-// dockerReachable checks whether the Docker CLI can query the configured endpoint.
+const dockerProbeTimeout = 3 * time.Second
+
+// dockerReachable checks whether the Docker CLI can query the configured endpoint within a bounded timeout.
 func dockerReachable(dockerHost string) bool {
-	command := exec.Command("docker", "info")
+	ctx, cancel := context.WithTimeout(context.Background(), dockerProbeTimeout)
+	defer cancel()
+	command := exec.CommandContext(ctx, "docker", "info")
 	command.Env = config.DockerEnv(dockerHost)
 	return command.Run() == nil
 }

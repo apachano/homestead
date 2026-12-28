@@ -70,13 +70,16 @@ export function AppLogsPanel(props: AppLogsPanelProps): JSX.Element {
       const result = sourceID
         ? await getContainerLogs(sourceID, request.signal, timestamps)
         : await getAppLogs(props.appName ?? '', request.signal, timestamps);
+      if (request.signal.aborted) return;
       setLogs(result.logs);
       setTruncated(result.truncated);
       queueMicrotask((): void => {
-        if (outputElement) outputElement.scrollTop = outputElement.scrollHeight;
+        if (!request.signal.aborted && outputElement) {
+          outputElement.scrollTop = outputElement.scrollHeight;
+        }
       });
     } catch (loadError) {
-      if (!(loadError instanceof Error && loadError.name === 'AbortError')) {
+      if (!request.signal.aborted && !(loadError instanceof Error && loadError.name === 'AbortError')) {
         setError(loadError instanceof Error ? loadError.message : 'Could not load logs');
       }
     } finally {

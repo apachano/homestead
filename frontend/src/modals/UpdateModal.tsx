@@ -34,31 +34,47 @@ export function UpdateModal(props: UpdateModalProps): JSX.Element {
   const [isWorking, setIsWorking] = createSignal(false);
   const [isChecking, setIsChecking] = createSignal(false);
   const [isChangingChannel, setIsChangingChannel] = createSignal(false);
+  const [isConfirmingRollback, setIsConfirmingRollback] = createSignal(false);
   const [localMessage, setLocalMessage] = createSignal('');
   const [errorMessage, setErrorMessage] = createSignal('');
   const streamEvent = useUpdateStream();
-  const setDialogElement = useFocusTrap(props.onClose);
+  let isDisposed = false;
   let pollTimer: number | undefined;
 
+  const handleClose = (): void => {
+    if (isWorking()) return;
+    props.onClose();
+  };
+
+  const setDialogElement = useFocusTrap(handleClose);
+
   onCleanup((): void => {
-    if (pollTimer !== undefined) window.clearTimeout(pollTimer);
+    isDisposed = true;
+    if (pollTimer !== undefined) {
+      window.clearTimeout(pollTimer);
+      pollTimer = undefined;
+    }
   });
 
   const handleBackdropClick = (event: MouseEvent): void => {
-    if (event.target === event.currentTarget) props.onClose();
+    if (event.target === event.currentTarget) handleClose();
   };
 
   const pollUntilVersion = (targetVersion: string, previousFinishedAt: string, attempt = 0): void => {
+    if (isDisposed) return;
     if (attempt >= RECONNECT_MAX_ATTEMPTS) {
       setIsWorking(false);
       setErrorMessage('Timed out waiting for Homestead Manager to restart.');
       return;
     }
     pollTimer = window.setTimeout((): void => {
+      if (isDisposed) return;
       void (async (): Promise<void> => {
         try {
           const systemState = await getSystem();
+          if (isDisposed) return;
           const latest = await getUpdateStatus();
+          if (isDisposed) return;
           props.onStatusChange(latest);
           if (systemState.version === targetVersion || latest.current_version === targetVersion) {
             setIsWorking(false);
@@ -83,7 +99,9 @@ export function UpdateModal(props: UpdateModalProps): JSX.Element {
         } catch {
           // Expected briefly while homestead-manager restarts.
         }
-        pollUntilVersion(targetVersion, previousFinishedAt, attempt + 1);
+        if (!isDisposed) {
+          pollUntilVersion(targetVersion, previousFinishedAt, attempt + 1);
+        }
       })();
     }, RECONNECT_POLL_MS);
   };
@@ -135,7 +153,7 @@ export function UpdateModal(props: UpdateModalProps): JSX.Element {
   const handleRollback = async (): Promise<void> => {
     const previousVersion = props.status()?.previous_version;
     if (!previousVersion) return;
-    if (!window.confirm(`Roll back to v${previousVersion}? Running containers will not restart.`)) return;
+    setIsConfirmingRollback(false);
     const previousFinishedAt = props.status()?.last_result?.finished_at ?? '';
     setIsWorking(true);
     setErrorMessage('');
@@ -177,7 +195,7 @@ export function UpdateModal(props: UpdateModalProps): JSX.Element {
             <p class={sharedStyles.eyebrow}>Homestead Manager Updates</p>
             <h2 id="update-modal-title">v{props.status()?.current_version || 'dev'}</h2>
           </div>
-          <button type="button" class={sharedStyles.modalCloseButton} aria-label="Close" onClick={props.onClose}>
+          <button type="button" class={sharedStyles.modalCloseButton} aria-label="Close" disabled={isWorking()} onClick={handleClose}>
             ×
           </button>
         </header>
@@ -231,12 +249,28 @@ export function UpdateModal(props: UpdateModalProps): JSX.Element {
           <div class={sharedStyles.calloutDanger} role="alert">{errorMessage()}</div>
         </Show>
 
+        <Show when={isConfirmingRollback() && props.status()?.previous_version}>
+          {(prev) => (
+            <div class={sharedStyles.calloutNotice} role="alert">
+              <p>Roll back to <b>v{prev()}</b>? Running containers will not restart.</p>
+              <div class={sharedStyles.modalActions}>
+                <button type="button" class={sharedStyles.secondaryAction} disabled={isWorking()} onClick={() => setIsConfirmingRollback(false)}>
+                  Cancel
+                </button>
+                <button type="button" class={sharedStyles.primaryAction} disabled={isWorking()} onClick={() => void handleRollback()}>
+                  Confirm rollback
+                </button>
+              </div>
+            </div>
+          )}
+        </Show>
+
         <div class={sharedStyles.modalActions}>
           <button type="button" class={sharedStyles.secondaryAction} disabled={isChecking() || isWorking()} onClick={() => void handleCheck()}>
             {isChecking() ? 'Checking...' : 'Check now'}
           </button>
-          <Show when={props.status()?.previous_version}>
-            <button type="button" class={sharedStyles.secondaryAction} disabled={!canRollback()} onClick={() => void handleRollback()}>
+          <Show when={props.status()?.previous_version && !isConfirmingRollback()}>
+            <button type="button" class={sharedStyles.secondaryAction} disabled={!canRollback()} onClick={() => setIsConfirmingRollback(true)}>
               Roll back to v{props.status()?.previous_version}
             </button>
           </Show>

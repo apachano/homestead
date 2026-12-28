@@ -53,6 +53,7 @@ func main() {
 	}
 
 	manager := compose.NewManager(cfg, stateStore)
+	manager.RecoverStuckStates()
 	lanAccess := api.NewLANAccess(cfg, nil)
 	router, err := api.NewRouter(cfg, stateStore, manager, lanAccess)
 	if err != nil {
@@ -91,15 +92,20 @@ func main() {
 		Addr:              cfg.APIAddr,
 		Handler:           router,
 		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		IdleTimeout:       120 * time.Second,
+		MaxHeaderBytes:    1 << 20,
 	}
+	serverErrs := make(chan error, 2)
 	go func() {
 		slog.Info("Homestead Manager listening", "address", cfg.APIAddr)
 		if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			slog.Error("API server stopped", "error", err)
+			serverErrs <- err
 		}
 	}()
 
-	proxy, err := api.NewProxy(cfg.ProxyAddr, stateStore, lanAccess)
+	proxy, err := api.NewProxy(cfg.ProxyAddr, stateStore, lanAccess, cfg.APIAddr)
 	if err != nil {
 		slog.Error("could not configure proxy", "error", err)
 		os.Exit(1)
@@ -108,13 +114,27 @@ func main() {
 		slog.Info("Homestead proxy listening", "address", cfg.ProxyAddr)
 		if err := proxy.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			slog.Error("proxy server stopped", "error", err)
+			serverErrs <- err
 		}
 	}()
 
-	<-ctx.Done()
+	exitCode := 0
+	select {
+	case <-ctx.Done():
+	case err := <-serverErrs:
+		slog.Error("shutting down after listener failure", "error", err)
+		stop()
+		exitCode = 1
+	}
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	_ = server.Shutdown(shutdownCtx)
 	_ = proxy.Shutdown(shutdownCtx)
+	if err := manager.Wait(shutdownCtx); err != nil {
+		slog.Warn("timed out waiting for background compose operations", "error", err)
+	}
+	if exitCode != 0 {
+		os.Exit(exitCode)
+	}
 }

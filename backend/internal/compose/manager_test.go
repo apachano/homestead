@@ -446,3 +446,46 @@ func TestUpgradeMarketplaceSuccessAndRollback(t *testing.T) {
 		t.Fatalf("UpgradeMarketplace while locked = %v, want ErrConflict", err)
 	}
 }
+
+func TestRecoverStuckStatesAndRouteCollisions(t *testing.T) {
+	dataDir := t.TempDir()
+	state, err := system.NewStateStore(filepath.Join(dataDir, "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := state.PutApp("stuck-app", system.AppRecord{
+		Domain: "stuck", Port: 8090, Status: "updating",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := state.PutApp("healthy-app", system.AppRecord{
+		Domain: "healthy", Port: 8091, Status: "running",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	manager := NewManager(config.Config{DataDir: dataDir, DockerHost: "tcp://127.0.0.1:2375"}, state)
+	manager.RecoverStuckStates()
+
+	recovered := state.Snapshot().Apps["stuck-app"]
+	if recovered.Status != "failed" || !strings.Contains(recovered.LastError, "updating") {
+		t.Fatalf("unexpected recovered app: %+v", recovered)
+	}
+	if healthy := state.Snapshot().Apps["healthy-app"]; healthy.Status != "running" {
+		t.Fatalf("healthy app should remain running, got %+v", healthy)
+	}
+
+	if err := manager.UpdateDomain("stuck-app", "healthy", 8090); !errors.Is(err, ErrConflict) {
+		t.Fatalf("expected domain collision ErrConflict, got %v", err)
+	}
+	if err := manager.UpdateDomain("stuck-app", "stuck", 8091); !errors.Is(err, ErrConflict) {
+		t.Fatalf("expected port collision ErrConflict, got %v", err)
+	}
+	if err := manager.UpdateDomain("stuck-app", "stuck-new", 8092); err != nil {
+		t.Fatalf("expected non-colliding UpdateDomain to succeed, got %v", err)
+	}
+
+	validCompose := "services:\n  web:\n    image: nginx:alpine\n    ports:\n      - \"127.0.0.1:8095:80\"\n"
+	if err := manager.Deploy(DeployRequest{AppName: "dup-app", Domain: "healthy", Port: 8095, Compose: validCompose}); !errors.Is(err, ErrConflict) {
+		t.Fatalf("expected deploy domain collision ErrConflict, got %v", err)
+	}
+}

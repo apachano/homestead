@@ -25,13 +25,18 @@ export function useUpdateStream(): Accessor<UpdateProgressEvent | undefined> {
           const parsed: unknown = JSON.parse(message.data);
           if (isUpdateProgressEvent(parsed)) {
             setLatestEvent(parsed);
+          } else if (import.meta.env.DEV) {
+            console.warn('Dropped invalid update progress SSE frame', parsed);
           }
-        } catch {
-          // Ignore malformed SSE frames so the stream stays open.
+        } catch (parseError) {
+          if (import.meta.env.DEV) {
+            console.warn('Failed to parse update progress SSE frame', parseError);
+          }
         }
       };
       source.onerror = (): void => {
         if (source?.readyState === EventSource.CLOSED && !isDisposed) {
+          if (reconnectTimer !== undefined) window.clearTimeout(reconnectTimer);
           reconnectTimer = window.setTimeout(connect, SSE_RECONNECT_DELAY_MS);
         }
       };

@@ -32,10 +32,14 @@ interface UpdateContainerModalProps {
  * @returns Confirmation dialog element.
  */
 export function UpdateContainerModal(props: UpdateContainerModalProps): JSX.Element {
-  const setDialogElement = useFocusTrap(props.onClose);
+  const handleClose = (): void => {
+    if (props.isUpdating) return;
+    props.onClose();
+  };
+  const setDialogElement = useFocusTrap(handleClose);
 
   const handleBackdropClick = (event: MouseEvent): void => {
-    if (event.target === event.currentTarget) props.onClose();
+    if (event.target === event.currentTarget) handleClose();
   };
 
   const eyebrowText = (): string =>
@@ -81,7 +85,8 @@ export function UpdateContainerModal(props: UpdateContainerModalProps): JSX.Elem
             type="button"
             class={sharedStyles.modalCloseButton}
             aria-label="Close"
-            onClick={props.onClose}
+            disabled={props.isUpdating}
+            onClick={handleClose}
           >
             ×
           </button>

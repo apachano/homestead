@@ -42,8 +42,10 @@ import (
 	"log/slog"
 	"net"
 	"os"
+	"os/signal"
 	"strconv"
 	"sync"
+	"syscall"
 	"time"
 
 	"homestead/internal/buildinfo"
@@ -147,6 +149,11 @@ func serveSystemdSocket(engine *updater.Engine) error {
 	}
 	defer listener.Close()
 
+	signalCtx, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stopSignals()
+	stopAccept := context.AfterFunc(signalCtx, func() { _ = listener.Close() })
+	defer stopAccept()
+
 	unixListener, ok := listener.(*net.UnixListener)
 	var waitGroup sync.WaitGroup
 	for {
@@ -159,6 +166,10 @@ func serveSystemdSocket(engine *updater.Engine) error {
 		if err != nil {
 			// Wait for any in-flight update/rollback goroutine to finish cleanly
 			// before exiting so we never cut a transaction short.
+			if signalCtx.Err() != nil {
+				waitGroup.Wait()
+				return nil
+			}
 			if netErr, isNet := err.(net.Error); isNet && netErr.Timeout() {
 				waitGroup.Wait()
 				return nil
@@ -200,13 +211,20 @@ func openInheritedListener(file *os.File) (net.Listener, error) {
 // "rollback"). Unprivileged callers cannot supply URLs, file paths, or shell
 // commands; "apply" takes only a version string, which Engine verifies against
 // the independently fetched and Ed25519-signed channel manifest.
+const (
+	connReadDeadline  = 10 * time.Second
+	connWriteDeadline = 10 * time.Second
+)
+
 func handleConn(conn net.Conn, engine *updater.Engine) error {
+	_ = conn.SetReadDeadline(time.Now().Add(connReadDeadline))
 	scanner := bufio.NewScanner(conn)
 	// Cap incoming request lines at 64 KiB; valid requests are tiny JSON objects.
 	scanner.Buffer(make([]byte, 0, 16*1024), 64*1024)
 	if !scanner.Scan() {
 		return scanner.Err()
 	}
+	_ = conn.SetReadDeadline(time.Time{})
 	var req updater.Request
 	if err := json.Unmarshal(scanner.Bytes(), &req); err != nil {
 		return sendResponse(conn, updater.Response{Type: "error", Error: "invalid JSON request"})
@@ -257,6 +275,7 @@ func sendResponse(conn net.Conn, resp updater.Response) error {
 		return err
 	}
 	payload = append(payload, '\n')
+	_ = conn.SetWriteDeadline(time.Now().Add(connWriteDeadline))
 	_, err = conn.Write(payload)
 	return err
 }
