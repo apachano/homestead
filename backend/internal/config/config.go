@@ -17,7 +17,9 @@ const (
 	// DefaultUpdateManifestURL points to the public GitHub Releases manifest for stable updates.
 	DefaultUpdateManifestURL = "https://github.com/apachano/homestead/releases/latest/download/manager-release.json"
 	// DefaultBetaUpdateManifestURL points to the rolling GitHub prerelease manifest for beta updates.
-	DefaultBetaUpdateManifestURL = "https://github.com/apachano/homestead/releases/download/beta/manager-release-beta.json"
+	DefaultBetaUpdateManifestURL = "https://github.com/apachano/homestead/releases/download/channel-beta/manager-release-beta.json"
+	// LegacyBetaUpdateManifestURL is the pre-0.2 rolling beta tag retained during migration.
+	LegacyBetaUpdateManifestURL = "https://github.com/apachano/homestead/releases/download/beta/manager-release-beta.json"
 	// DefaultUpdateCheckInterval is how often the manager polls for new releases.
 	DefaultUpdateCheckInterval = 6 * time.Hour
 	// DefaultUpdaterSocket is the socket-activated Unix path for homestead-updater.
@@ -30,6 +32,14 @@ func DefaultManifestURLForChannel(channel string) string {
 		return DefaultBetaUpdateManifestURL
 	}
 	return DefaultUpdateManifestURL
+}
+
+// IsDefaultManifestURL reports whether manifestURL is empty or matches a built-in release channel URL.
+func IsDefaultManifestURL(manifestURL string) bool {
+	return manifestURL == "" ||
+		manifestURL == DefaultUpdateManifestURL ||
+		manifestURL == DefaultBetaUpdateManifestURL ||
+		manifestURL == LegacyBetaUpdateManifestURL
 }
 
 // DockerEnv returns the minimal subprocess environment needed to invoke the Docker CLI against dockerHost.

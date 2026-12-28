@@ -198,7 +198,7 @@ func TestTrustedPublicKeysDecodesEmbeddedKey(t *testing.T) {
 
 func TestValidateDownloadURL(t *testing.T) {
 	allowed := []string{
-		"https://github.com/apachano/homestead/releases/download/beta/manager-release-beta.json",
+		"https://github.com/apachano/homestead/releases/download/channel-beta/manager-release-beta.json",
 		"https://release-assets.githubusercontent.com/github-production-release-asset/123/asset",
 		"https://objects.githubusercontent.com/github-production-release-asset/123/asset",
 	}

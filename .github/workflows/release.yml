@@ -180,15 +180,19 @@ jobs:
             dist-release/${{ steps.build_release.outputs.manifest_name }}.sig
           generate_release_notes: true
 
-      - name: Update rolling beta channel manifest
+      - name: Update rolling beta channel manifests
         if: steps.build_release.outputs.channel == 'beta'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          if gh release view beta >/dev/null 2>&1; then
-            gh release upload beta dist-release/manager-release-beta.json dist-release/manager-release-beta.json.sig --clobber
-          else
-            gh release create beta dist-release/manager-release-beta.json dist-release/manager-release-beta.json.sig \
-              --prerelease --title "Beta Channel" --notes "Rolling signed manifest for the beta update channel."
-          fi
+          # Dual-publish to channel-beta and legacy beta for one release cycle
+          # so existing v0.1.0 installs transition smoothly.
+          for TAG in channel-beta beta; do
+            if gh release view "$TAG" >/dev/null 2>&1; then
+              gh release upload "$TAG" dist-release/manager-release-beta.json dist-release/manager-release-beta.json.sig --clobber
+            else
+              gh release create "$TAG" dist-release/manager-release-beta.json dist-release/manager-release-beta.json.sig \
+                --prerelease --title "Beta Channel" --notes "Rolling signed manifest for the beta update channel."
+            fi
+          done

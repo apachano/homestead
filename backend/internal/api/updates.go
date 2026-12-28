@@ -146,9 +146,7 @@ func (router *Router) activeUpdateChannel() string {
 
 // manifestURLForChannel resolves the default manifest URL unless a custom mirror is configured.
 func (router *Router) manifestURLForChannel(channel string) string {
-	if router.cfg.UpdateManifestURL == "" ||
-		router.cfg.UpdateManifestURL == config.DefaultUpdateManifestURL ||
-		router.cfg.UpdateManifestURL == config.DefaultBetaUpdateManifestURL {
+	if config.IsDefaultManifestURL(router.cfg.UpdateManifestURL) {
 		return config.DefaultManifestURLForChannel(channel)
 	}
 	return router.cfg.UpdateManifestURL
