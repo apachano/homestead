@@ -74,7 +74,7 @@ jobs:
 
       - name: Vulnerability check (govulncheck)
         working-directory: backend
-        run: go run golang.org/x/vuln/cmd/govulncheck@v1.1.4 ./...
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
 
       - name: Test (go test -race)
         working-directory: backend
