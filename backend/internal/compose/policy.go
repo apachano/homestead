@@ -437,16 +437,27 @@ func ensureWithinAppDir(serviceName, kind, rawPath, appDir string) error {
 		if segment == ".." {
 			return fmt.Errorf("service %q %s must stay within the app directory", serviceName, kind)
 		}
-		candidate := filepath.Join(current, segment)
-		info, lstatErr := os.Lstat(candidate)
-		if lstatErr != nil {
-			if os.IsNotExist(lstatErr) {
+		entries, readErr := os.ReadDir(current)
+		if readErr != nil {
+			if os.IsNotExist(readErr) {
 				// Remaining segments do not exist yet, and current is already verified inside resolvedAppDir.
 				return nil
 			}
 			return fmt.Errorf("service %q %s cannot be resolved", serviceName, kind)
 		}
-		if info.Mode()&os.ModeSymlink != 0 {
+		var matched os.DirEntry
+		for _, entry := range entries {
+			if entry.Name() == segment {
+				matched = entry
+				break
+			}
+		}
+		if matched == nil {
+			// Segment does not exist yet under verified directory current.
+			return nil
+		}
+		candidate := filepath.Join(current, matched.Name())
+		if matched.Type()&os.ModeSymlink != 0 {
 			target, evalErr := filepath.EvalSymlinks(candidate)
 			if evalErr != nil {
 				return fmt.Errorf("service %q %s cannot be resolved", serviceName, kind)
