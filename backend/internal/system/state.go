@@ -8,7 +8,10 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
+	"strings"
 	"sync"
+	"time"
 )
 
 // dnsLabelPattern restricts app, domain, server, and catalog identifiers to lowercase DNS labels.
@@ -24,7 +27,132 @@ var (
 	ErrNotFound = errors.New("not found")
 	// ErrConflict indicates that an application operation is already in progress.
 	ErrConflict = errors.New("conflict")
+	// ErrInvalidInput indicates a settings or identifier validation failure.
+	ErrInvalidInput = errors.New("invalid input")
 )
+
+const (
+	// DefaultManagerUpdateCheckInterval is the default polling cadence for manager updates.
+	DefaultManagerUpdateCheckInterval = "6h"
+	// DefaultContainerUpdateCheckInterval is the default polling cadence for container digest checks.
+	DefaultContainerUpdateCheckInterval = "24h"
+	// DefaultThemeDark is the default dark UI color scheme.
+	DefaultThemeDark = "dark"
+	// DefaultThemeLight is the light UI color scheme.
+	DefaultThemeLight = "light"
+	// MinUpdateCheckInterval bounds custom polling intervals to prevent aggressive registry/GitHub traffic.
+	MinUpdateCheckInterval = 15 * time.Minute
+	// MaxUpdateCheckInterval bounds custom polling intervals to a sensible maximum.
+	MaxUpdateCheckInterval = 30 * 24 * time.Hour
+)
+
+var dayDurationPattern = regexp.MustCompile(`^(\d+)d$`)
+
+// Settings holds user-configurable manager preferences persisted in state.json.
+type Settings struct {
+	ManagerUpdateCheckInterval   string `json:"manager_update_check_interval"`
+	ContainerUpdateCheckInterval string `json:"container_update_check_interval"`
+	ShowUpdateBanners            bool   `json:"show_update_banners"`
+	DefaultTheme                 string `json:"default_theme"`
+}
+
+// SettingsPatch describes a partial update to persisted server identity and preferences.
+type SettingsPatch struct {
+	ServerName                   *string
+	UpdateChannel                *string
+	ManagerUpdateCheckInterval   *string
+	ContainerUpdateCheckInterval *string
+	ShowUpdateBanners            *bool
+	DefaultTheme                 *string
+}
+
+// DefaultSettings returns baseline persisted preferences for new or migrated stores.
+func DefaultSettings() Settings {
+	return Settings{
+		ManagerUpdateCheckInterval:   DefaultManagerUpdateCheckInterval,
+		ContainerUpdateCheckInterval: DefaultContainerUpdateCheckInterval,
+		ShowUpdateBanners:            true,
+		DefaultTheme:                 DefaultThemeDark,
+	}
+}
+
+// NormalizeSettings fills any omitted or empty preference fields with defaults.
+func NormalizeSettings(settings Settings) Settings {
+	if settings.ManagerUpdateCheckInterval == "" {
+		settings.ManagerUpdateCheckInterval = DefaultManagerUpdateCheckInterval
+	}
+	if settings.ContainerUpdateCheckInterval == "" {
+		settings.ContainerUpdateCheckInterval = DefaultContainerUpdateCheckInterval
+	}
+	if settings.DefaultTheme == "" {
+		settings.DefaultTheme = DefaultThemeDark
+	}
+	return settings
+}
+
+// ParseCheckInterval parses a preset or custom update-check interval ("15m"-"30d", plus "Xd" days shorthand).
+func ParseCheckInterval(raw string) (time.Duration, error) {
+	trimmed := strings.TrimSpace(raw)
+	if match := dayDurationPattern.FindStringSubmatch(trimmed); len(match) == 2 {
+		days, err := strconv.Atoi(match[1])
+		if err != nil || days <= 0 {
+			return 0, fmt.Errorf("invalid day duration %q", raw)
+		}
+		duration := time.Duration(days) * 24 * time.Hour
+		if duration < MinUpdateCheckInterval || duration > MaxUpdateCheckInterval {
+			return 0, fmt.Errorf("interval must be between 15m and 30d")
+		}
+		return duration, nil
+	}
+	duration, err := time.ParseDuration(trimmed)
+	if err != nil {
+		return 0, fmt.Errorf("invalid duration %q (use formats like 30m, 6h, 12h, or 7d)", raw)
+	}
+	if duration < MinUpdateCheckInterval || duration > MaxUpdateCheckInterval {
+		return 0, fmt.Errorf("interval must be between 15m and 30d")
+	}
+	return duration, nil
+}
+
+// IsValidManagerCheckInterval reports whether value is an allowed manager update check interval.
+func IsValidManagerCheckInterval(value string) bool {
+	_, err := ParseCheckInterval(value)
+	return err == nil
+}
+
+// IsValidContainerCheckInterval reports whether value is "off" or an allowed container update check interval.
+func IsValidContainerCheckInterval(value string) bool {
+	if strings.TrimSpace(value) == "off" {
+		return true
+	}
+	_, err := ParseCheckInterval(value)
+	return err == nil
+}
+
+// IsValidTheme reports whether value is a supported UI color theme.
+func IsValidTheme(value string) bool {
+	return value == DefaultThemeDark || value == DefaultThemeLight
+}
+
+// ValidateSettingsPatch checks that every populated field in patch holds a valid value.
+func ValidateSettingsPatch(patch SettingsPatch) error {
+	if patch.ServerName != nil && !IsValidDNSLabel(*patch.ServerName) {
+		return fmt.Errorf("%w: server_name must be a lowercase DNS label", ErrInvalidInput)
+	}
+	if patch.UpdateChannel != nil && *patch.UpdateChannel != "stable" && *patch.UpdateChannel != "beta" {
+		return fmt.Errorf("%w: update_channel must be stable or beta", ErrInvalidInput)
+	}
+	if patch.ManagerUpdateCheckInterval != nil && !IsValidManagerCheckInterval(*patch.ManagerUpdateCheckInterval) {
+		return fmt.Errorf("%w: manager_update_check_interval must be a duration between 15m and 30d", ErrInvalidInput)
+	}
+	if patch.ContainerUpdateCheckInterval != nil && !IsValidContainerCheckInterval(*patch.ContainerUpdateCheckInterval) {
+		return fmt.Errorf("%w: container_update_check_interval must be off or a duration between 15m and 30d", ErrInvalidInput)
+	}
+	if patch.DefaultTheme != nil && !IsValidTheme(*patch.DefaultTheme) {
+		return fmt.Errorf("%w: default_theme must be dark or light", ErrInvalidInput)
+	}
+	return nil
+}
 
 // AppRecord describes persisted application metadata.
 type AppRecord struct {
@@ -44,7 +172,7 @@ type ImportedProject struct {
 }
 
 // CurrentSchemaVersion is the current state.json schema version.
-const CurrentSchemaVersion = 1
+const CurrentSchemaVersion = 2
 
 // State is the persisted Homestead state.
 type State struct {
@@ -52,6 +180,7 @@ type State struct {
 	ServerName       string                     `json:"server_name"`
 	IsConfigured     bool                       `json:"is_configured"`
 	UpdateChannel    string                     `json:"update_channel,omitempty"`
+	Settings         Settings                   `json:"settings"`
 	Apps             map[string]AppRecord       `json:"apps"`
 	ImportedProjects map[string]ImportedProject `json:"imported_projects"`
 }
@@ -69,6 +198,7 @@ func NewStateStore(path string) (*StateStore, error) {
 		path: path,
 		state: State{
 			SchemaVersion:    CurrentSchemaVersion,
+			Settings:         DefaultSettings(),
 			Apps:             make(map[string]AppRecord),
 			ImportedProjects: make(map[string]ImportedProject),
 		},
@@ -89,9 +219,10 @@ func NewStateStore(path string) (*StateStore, error) {
 	if err := json.Unmarshal(data, &store.state); err != nil {
 		return nil, fmt.Errorf("decode state: %w", err)
 	}
-	if store.state.SchemaVersion == 0 {
+	if store.state.SchemaVersion < CurrentSchemaVersion {
 		store.state.SchemaVersion = CurrentSchemaVersion
 	}
+	store.state.Settings = NormalizeSettings(store.state.Settings)
 	if store.state.Apps == nil {
 		store.state.Apps = make(map[string]AppRecord)
 	}
@@ -110,6 +241,7 @@ func (store *StateStore) Snapshot() State {
 		ServerName:       store.state.ServerName,
 		IsConfigured:     store.state.IsConfigured,
 		UpdateChannel:    store.state.UpdateChannel,
+		Settings:         store.state.Settings,
 		Apps:             make(map[string]AppRecord, len(store.state.Apps)),
 		ImportedProjects: make(map[string]ImportedProject, len(store.state.ImportedProjects)),
 	}
@@ -122,33 +254,68 @@ func (store *StateStore) Snapshot() State {
 	return result
 }
 
-// RenameServer updates the server name.
-func (store *StateStore) RenameServer(name string) error {
+// UpdateSettings validates and atomically persists partial settings updates, reverting on failure.
+func (store *StateStore) UpdateSettings(patch SettingsPatch) (State, error) {
+	if err := ValidateSettingsPatch(patch); err != nil {
+		return State{}, err
+	}
 	store.mutex.Lock()
 	defer store.mutex.Unlock()
-	previousName := store.state.ServerName
-	previousConfigured := store.state.IsConfigured
-	store.state.ServerName = name
-	store.state.IsConfigured = true
-	if err := store.saveLocked(store.state); err != nil {
-		store.state.ServerName = previousName
-		store.state.IsConfigured = previousConfigured
-		return err
+	prevName := store.state.ServerName
+	prevConfigured := store.state.IsConfigured
+	prevChannel := store.state.UpdateChannel
+	prevSettings := store.state.Settings
+	prevSchema := store.state.SchemaVersion
+
+	if patch.ServerName != nil {
+		store.state.ServerName = *patch.ServerName
+		store.state.IsConfigured = true
 	}
-	return nil
+	if patch.UpdateChannel != nil {
+		store.state.UpdateChannel = *patch.UpdateChannel
+	}
+	if patch.ManagerUpdateCheckInterval != nil {
+		store.state.Settings.ManagerUpdateCheckInterval = *patch.ManagerUpdateCheckInterval
+	}
+	if patch.ContainerUpdateCheckInterval != nil {
+		store.state.Settings.ContainerUpdateCheckInterval = *patch.ContainerUpdateCheckInterval
+	}
+	if patch.ShowUpdateBanners != nil {
+		store.state.Settings.ShowUpdateBanners = *patch.ShowUpdateBanners
+	}
+	if patch.DefaultTheme != nil {
+		store.state.Settings.DefaultTheme = *patch.DefaultTheme
+	}
+	store.state.Settings = NormalizeSettings(store.state.Settings)
+	store.state.SchemaVersion = CurrentSchemaVersion
+
+	if err := store.saveLocked(store.state); err != nil {
+		store.state.ServerName = prevName
+		store.state.IsConfigured = prevConfigured
+		store.state.UpdateChannel = prevChannel
+		store.state.Settings = prevSettings
+		store.state.SchemaVersion = prevSchema
+		return State{}, err
+	}
+	return State{
+		SchemaVersion: store.state.SchemaVersion,
+		ServerName:    store.state.ServerName,
+		IsConfigured:  store.state.IsConfigured,
+		UpdateChannel: store.state.UpdateChannel,
+		Settings:      store.state.Settings,
+	}, nil
+}
+
+// RenameServer updates the server name.
+func (store *StateStore) RenameServer(name string) error {
+	_, err := store.UpdateSettings(SettingsPatch{ServerName: &name})
+	return err
 }
 
 // SetUpdateChannel persists the selected manager update channel.
 func (store *StateStore) SetUpdateChannel(channel string) error {
-	store.mutex.Lock()
-	defer store.mutex.Unlock()
-	previousChannel := store.state.UpdateChannel
-	store.state.UpdateChannel = channel
-	if err := store.saveLocked(store.state); err != nil {
-		store.state.UpdateChannel = previousChannel
-		return err
-	}
-	return nil
+	_, err := store.UpdateSettings(SettingsPatch{UpdateChannel: &channel})
+	return err
 }
 
 // PutApp persists an application record.

@@ -1,0 +1,166 @@
+package api
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"net/http"
+
+	"homestead/internal/buildinfo"
+	"homestead/internal/system"
+	"homestead/internal/updater"
+)
+
+// settingsRuntime exposes read-only host configuration and status alongside editable settings.
+type settingsRuntime struct {
+	Version          string   `json:"version"`
+	Commit           string   `json:"commit"`
+	BuildTime        string   `json:"build_time"`
+	Hostnames        []string `json:"hostnames"`
+	APIAddr          string   `json:"api_addr"`
+	ProxyAddr        string   `json:"proxy_addr"`
+	AdminInterfaces  []string `json:"admin_interfaces"`
+	AdminSubnets     []string `json:"admin_subnets"`
+	LogLevel         string   `json:"log_level"`
+	UpdatesEnabled   bool     `json:"updates_enabled"`
+	UpdaterAvailable bool     `json:"updater_available"`
+	DockerReachable  bool     `json:"docker_reachable"`
+}
+
+// settingsResponse is the JSON payload returned by GET and PATCH /api/settings.
+type settingsResponse struct {
+	ServerName    string          `json:"server_name"`
+	IsConfigured  bool            `json:"is_configured"`
+	UpdateChannel string          `json:"update_channel"`
+	Settings      system.Settings `json:"settings"`
+	Runtime       settingsRuntime `json:"runtime"`
+}
+
+// settingsPatchRequest is the JSON payload accepted by PATCH /api/settings.
+type settingsPatchRequest struct {
+	ServerName                   *string `json:"server_name"`
+	UpdateChannel                *string `json:"update_channel"`
+	ManagerUpdateCheckInterval   *string `json:"manager_update_check_interval"`
+	ContainerUpdateCheckInterval *string `json:"container_update_check_interval"`
+	ShowUpdateBanners            *bool   `json:"show_update_banners"`
+	DefaultTheme                 *string `json:"default_theme"`
+}
+
+// toPatch converts the decoded wire payload into a system.SettingsPatch.
+func (request settingsPatchRequest) toPatch() system.SettingsPatch {
+	return system.SettingsPatch{
+		ServerName:                   request.ServerName,
+		UpdateChannel:                request.UpdateChannel,
+		ManagerUpdateCheckInterval:   request.ManagerUpdateCheckInterval,
+		ContainerUpdateCheckInterval: request.ContainerUpdateCheckInterval,
+		ShowUpdateBanners:            request.ShowUpdateBanners,
+		DefaultTheme:                 request.DefaultTheme,
+	}
+}
+
+// handleGetSettings returns persisted manager preferences and read-only host runtime details.
+func (router *Router) handleGetSettings(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, router.buildSettingsResponse(r.Context()))
+}
+
+// handlePatchSettings validates and atomically persists partial settings updates.
+func (router *Router) handlePatchSettings(w http.ResponseWriter, r *http.Request) {
+	request, err := decodeJSON[settingsPatchRequest](w, r)
+	if err != nil {
+		return
+	}
+	patch := request.toPatch()
+	if err := system.ValidateSettingsPatch(patch); err != nil {
+		writeServiceError(w, http.StatusUnprocessableEntity, err.Error())
+		return
+	}
+	if patch.UpdateChannel != nil {
+		if !router.requireUpdatesEnabled(w) {
+			return
+		}
+		if router.updates.isRunning() {
+			writeServiceError(w, http.StatusConflict, "cannot change update channel while an update is in progress")
+			return
+		}
+	}
+	if _, err := router.state.UpdateSettings(patch); err != nil {
+		if errors.Is(err, system.ErrInvalidInput) {
+			writeServiceError(w, http.StatusUnprocessableEntity, err.Error())
+			return
+		}
+		writeInternalError(w, err)
+		return
+	}
+	if patch.UpdateChannel != nil {
+		router.notifyUpdateChannelChanged(r.Context(), *patch.UpdateChannel)
+	}
+	writeJSON(w, http.StatusOK, router.buildSettingsResponse(r.Context()))
+}
+
+// buildSettingsResponse assembles editable settings with read-only host and updater status.
+func (router *Router) buildSettingsResponse(ctx context.Context) settingsResponse {
+	state := router.state.Snapshot()
+	info := buildinfo.Current()
+	hostnames := buildHostnames(state)
+
+	adminInterfaces := make([]string, len(router.cfg.AdminInterfaces))
+	copy(adminInterfaces, router.cfg.AdminInterfaces)
+	adminSubnets := make([]string, 0, len(router.cfg.AdminSubnets))
+	for _, prefix := range router.cfg.AdminSubnets {
+		adminSubnets = append(adminSubnets, prefix.String())
+	}
+
+	updaterAvailable := false
+	if router.updater != nil {
+		if snap, err := router.updater.Status(ctx); err == nil {
+			updaterAvailable = snap.UpdaterAvailable
+		} else if !errors.Is(err, updater.ErrUpdaterUnavailable) {
+			slog.Warn("could not read updater status for settings", "error", err)
+		}
+	}
+
+	return settingsResponse{
+		ServerName:    state.ServerName,
+		IsConfigured:  state.IsConfigured,
+		UpdateChannel: router.activeUpdateChannel(),
+		Settings:      system.NormalizeSettings(state.Settings),
+		Runtime: settingsRuntime{
+			Version:          info.Version,
+			Commit:           info.Commit,
+			BuildTime:        info.BuildTime,
+			Hostnames:        hostnames,
+			APIAddr:          router.cfg.APIAddr,
+			ProxyAddr:        router.cfg.ProxyAddr,
+			AdminInterfaces:  adminInterfaces,
+			AdminSubnets:     adminSubnets,
+			LogLevel:         router.cfg.LogLevel,
+			UpdatesEnabled:   router.cfg.UpdateEnabled,
+			UpdaterAvailable: updaterAvailable,
+			DockerReachable:  dockerReachable(router.cfg.DockerHost),
+		},
+	}
+}
+
+// buildHostnames returns the active local hostnames derived from persisted server and app state.
+func buildHostnames(state system.State) []string {
+	if !state.IsConfigured {
+		return []string{"appliance.local"}
+	}
+	hostnames := make([]string, 0, len(state.Apps)+2)
+	hostnames = append(hostnames, state.ServerName+".local", "settings."+state.ServerName+".local")
+	for _, app := range state.Apps {
+		hostnames = append(hostnames, app.Domain+".local")
+	}
+	return hostnames
+}
+
+// notifyUpdateChannelChanged updates the background manifest checker and refreshes it immediately.
+func (router *Router) notifyUpdateChannelChanged(ctx context.Context, channel string) {
+	if router.checker == nil {
+		return
+	}
+	router.checker.SetChannel(channel, router.manifestURLForChannel(channel))
+	if _, err := router.checker.CheckNow(ctx); err != nil {
+		slog.Warn("update check after channel change failed", "channel", channel, "error", err)
+	}
+}

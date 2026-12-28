@@ -187,20 +187,23 @@ func TestHandleUpdateApplyValidationAndBusyConflict(t *testing.T) {
 		t.Fatalf("invalid version HTTP = %d, want 422", badRec.Code)
 	}
 
-	// Simulate an active app lifecycle lock via a slow fake docker command.
+	// Simulate an active app lifecycle lock via a fake docker command held open until cleanup.
 	if err := router.state.PutApp("media", system.AppRecord{Domain: "media", Port: 8096, Status: "stopped"}); err != nil {
 		t.Fatal(err)
 	}
 	binDir := t.TempDir()
+	releasePath := filepath.Join(binDir, "release")
 	fakeDocker := filepath.Join(binDir, "docker")
-	if err := writeExecutable(fakeDocker, "#!/bin/sh\nsleep 0.2\n"); err != nil {
+	script := "#!/bin/sh\nwhile [ ! -f \"" + releasePath + "\" ]; do sleep 0.01; done\n"
+	if err := writeExecutable(fakeDocker, script); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("PATH", binDir+":"+t.TempDir())
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	if err := manager.Start("media"); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
+		_ = os.WriteFile(releasePath, []byte("done"), 0o600)
 		deadline := time.Now().Add(2 * time.Second)
 		for manager.IsBusy("media") && time.Now().Before(deadline) {
 			time.Sleep(10 * time.Millisecond)
