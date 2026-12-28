@@ -13,7 +13,6 @@ import (
 	"net/url"
 	"os/exec"
 	"strings"
-	"sync"
 	"time"
 
 	"homestead/internal/buildinfo"
@@ -1038,7 +1037,6 @@ func dockerReachable(dockerHost string) bool {
 
 // SSEBroker fans out telemetry snapshots to subscribers.
 type SSEBroker struct {
-	mutex   sync.RWMutex
 	clients map[chan []byte]struct{}
 }
 
