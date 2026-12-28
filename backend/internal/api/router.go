@@ -164,6 +164,8 @@ func (router *Router) routes() {
 	router.mux.HandleFunc("GET /api/health", router.handleHealth)
 	router.mux.HandleFunc("GET /api/system", router.handleSystem)
 	router.mux.HandleFunc("POST /api/system/rename", router.handleRename)
+	router.mux.HandleFunc("GET /api/settings", router.handleGetSettings)
+	router.mux.HandleFunc("PATCH /api/settings", router.handlePatchSettings)
 	router.mux.HandleFunc("GET /api/updates/status", router.handleUpdateStatus)
 	router.mux.HandleFunc("POST /api/updates/check", router.handleUpdateCheck)
 	router.mux.HandleFunc("PATCH /api/updates/channel", router.handleUpdateChannel)
@@ -367,18 +369,9 @@ type systemResponse struct {
 func (router *Router) handleSystem(w http.ResponseWriter, r *http.Request) {
 	state := router.state.Snapshot()
 	info := buildinfo.Current()
-	hostnames := []string{}
-	if state.IsConfigured {
-		hostnames = append(hostnames, state.ServerName+".local", "settings."+state.ServerName+".local")
-		for _, app := range state.Apps {
-			hostnames = append(hostnames, app.Domain+".local")
-		}
-	} else {
-		hostnames = append(hostnames, "appliance.local")
-	}
 	writeJSON(w, http.StatusOK, systemResponse{
 		ServerName: state.ServerName, IsConfigured: state.IsConfigured,
-		Hostnames: hostnames, DockerReachable: dockerReachable(router.cfg.DockerHost),
+		Hostnames: buildHostnames(state), DockerReachable: dockerReachable(router.cfg.DockerHost),
 		Version: info.Version, Commit: info.Commit, BuildTime: info.BuildTime,
 		UpdateChannel: router.activeUpdateChannel(),
 	})

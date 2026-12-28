@@ -145,3 +145,111 @@ func TestStateStoreRevertsInMemoryOnSaveFailure(t *testing.T) {
 		t.Fatal("DeleteApp removed existing app from memory after failed save")
 	}
 }
+
+func TestStateStoreMigratesV1ToV2WithDefaultSettings(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	v1 := `{"schema_version":1,"server_name":"cosmos","is_configured":true,"update_channel":"beta","apps":{"web":{"domain":"web","port":8080,"status":"running","last_error":""}},"imported_projects":{"pantry":{"app_name":"pantry-1234"}}}`
+	if err := os.WriteFile(path, []byte(v1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := NewStateStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snap := store.Snapshot()
+	if snap.SchemaVersion != CurrentSchemaVersion {
+		t.Fatalf("schema_version = %d, want %d", snap.SchemaVersion, CurrentSchemaVersion)
+	}
+	if snap.ServerName != "cosmos" || !snap.IsConfigured || snap.UpdateChannel != "beta" {
+		t.Fatalf("lost v1 fields: %+v", snap)
+	}
+	if snap.Settings != DefaultSettings() {
+		t.Fatalf("migrated settings = %+v, want %+v", snap.Settings, DefaultSettings())
+	}
+	if _, ok := snap.Apps["web"]; !ok {
+		t.Fatal("lost app record during v1->v2 migration")
+	}
+	if _, ok := snap.ImportedProjects["pantry"]; !ok {
+		t.Fatal("lost imported project during v1->v2 migration")
+	}
+}
+
+func TestStateStoreUpdateSettingsValidationAndRollback(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	store, err := NewStateStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	showBanners := false
+	interval := "12h"
+	containerInterval := "off"
+	theme := DefaultThemeLight
+	channel := "beta"
+	name := "homelab"
+
+	updated, err := store.UpdateSettings(SettingsPatch{
+		ServerName:                   &name,
+		UpdateChannel:                &channel,
+		ManagerUpdateCheckInterval:   &interval,
+		ContainerUpdateCheckInterval: &containerInterval,
+		ShowUpdateBanners:            &showBanners,
+		DefaultTheme:                 &theme,
+	})
+	if err != nil {
+		t.Fatalf("UpdateSettings failed: %v", err)
+	}
+	if updated.ServerName != "homelab" || !updated.IsConfigured || updated.UpdateChannel != "beta" {
+		t.Fatalf("unexpected updated identity: %+v", updated)
+	}
+	if updated.Settings.ManagerUpdateCheckInterval != "12h" ||
+		updated.Settings.ContainerUpdateCheckInterval != "off" ||
+		updated.Settings.ShowUpdateBanners ||
+		updated.Settings.DefaultTheme != "light" {
+		t.Fatalf("unexpected updated settings: %+v", updated.Settings)
+	}
+
+	reloaded, err := NewStateStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reloaded.Snapshot().Settings.ShowUpdateBanners {
+		t.Fatal("expected show_update_banners=false to persist across reload")
+	}
+
+	invalid := "bad"
+	invalidName := "Bad_Name"
+	cases := []struct {
+		name  string
+		patch SettingsPatch
+	}{
+		{"invalid server_name", SettingsPatch{ServerName: &invalidName}},
+		{"invalid update_channel", SettingsPatch{UpdateChannel: &invalid}},
+		{"invalid manager interval", SettingsPatch{ManagerUpdateCheckInterval: &invalid}},
+		{"invalid container interval", SettingsPatch{ContainerUpdateCheckInterval: &invalid}},
+		{"invalid theme", SettingsPatch{DefaultTheme: &invalid}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := store.UpdateSettings(tc.patch); err == nil {
+				t.Fatalf("expected validation error for %s", tc.name)
+			}
+		})
+	}
+
+	// Replace state.json with a directory to force save failure and verify rollback.
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	newName := "other"
+	newTheme := DefaultThemeDark
+	if _, err := store.UpdateSettings(SettingsPatch{ServerName: &newName, DefaultTheme: &newTheme}); err == nil {
+		t.Fatal("expected save failure when state path is a directory")
+	}
+	afterFail := store.Snapshot()
+	if afterFail.ServerName != "homelab" || afterFail.Settings.DefaultTheme != "light" {
+		t.Fatalf("in-memory settings diverged on failed save: %+v", afterFail)
+	}
+}

@@ -245,12 +245,7 @@ func (router *Router) handleUpdateChannel(w http.ResponseWriter, r *http.Request
 		writeInternalError(w, err)
 		return
 	}
-	if router.checker != nil {
-		router.checker.SetChannel(request.Channel, router.manifestURLForChannel(request.Channel))
-		if _, err := router.checker.CheckNow(r.Context()); err != nil {
-			slog.Warn("update check after channel change failed", "channel", request.Channel, "error", err)
-		}
-	}
+	router.notifyUpdateChannelChanged(r.Context(), request.Channel)
 	router.handleUpdateStatus(w, r)
 }
 
