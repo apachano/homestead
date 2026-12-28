@@ -70,7 +70,7 @@ func main() {
 		manifestURL := cfg.UpdateManifestURL
 		if saved := stateStore.Snapshot().UpdateChannel; saved == "stable" || saved == "beta" {
 			activeChannel = saved
-			if manifestURL == config.DefaultUpdateManifestURL || manifestURL == config.DefaultBetaUpdateManifestURL {
+			if config.IsDefaultManifestURL(manifestURL) {
 				manifestURL = config.DefaultManifestURLForChannel(saved)
 			}
 		}

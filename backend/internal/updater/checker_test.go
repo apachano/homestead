@@ -66,7 +66,7 @@ func TestCheckerSetChannelClearsCachedState(t *testing.T) {
 		m.Version = "0.1.0-beta.1"
 	})
 	stableURL := "https://github.com/apachano/homestead/releases/latest/download/manager-release.json"
-	betaURL := "https://github.com/apachano/homestead/releases/download/beta/manager-release-beta.json"
+	betaURL := "https://github.com/apachano/homestead/releases/download/channel-beta/manager-release-beta.json"
 	checker := NewChecker(CheckerOptions{
 		CurrentVersion: "0.0.0",
 		Channel:        "stable",

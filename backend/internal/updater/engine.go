@@ -521,7 +521,7 @@ func (engine *Engine) resolveChannelAndURL(requested string) (string, string, er
 		return "", "", fmt.Errorf("invalid update channel %q: must be stable or beta", channel)
 	}
 	manifestURL := engine.cfg.ManifestURL
-	if manifestURL == "" || manifestURL == config.DefaultUpdateManifestURL || manifestURL == config.DefaultBetaUpdateManifestURL {
+	if config.IsDefaultManifestURL(manifestURL) {
 		manifestURL = config.DefaultManifestURLForChannel(channel)
 	}
 	return channel, manifestURL, nil

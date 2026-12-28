@@ -132,3 +132,14 @@ func TestLoadUpdateConfig(t *testing.T) {
 		})
 	}
 }
+
+func TestIsDefaultManifestURL(t *testing.T) {
+	for _, raw := range []string{"", DefaultUpdateManifestURL, DefaultBetaUpdateManifestURL, LegacyBetaUpdateManifestURL} {
+		if !IsDefaultManifestURL(raw) {
+			t.Errorf("IsDefaultManifestURL(%q) = false, want true", raw)
+		}
+	}
+	if IsDefaultManifestURL("https://mirror.example.com/manager-release.json") {
+		t.Error("expected custom mirror URL not to be treated as default")
+	}
+}
