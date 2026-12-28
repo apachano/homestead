@@ -127,7 +127,7 @@ describe('application lifecycle controls', () => {
       expect(screen.getAllByText('stopping').length).toBeGreaterThan(0);
       expect((screen.getByRole('button', { name: 'Delete' }) as HTMLButtonElement).disabled).toBe(true);
     });
-    expect((screen.getByRole('button', { name: 'Start' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.queryByRole('button', { name: 'Start' })).toBeNull();
     expect((screen.getByRole('button', { name: 'Stop' }) as HTMLButtonElement).disabled).toBe(true);
     expect((screen.getByRole('textbox', { name: 'Local address' }) as HTMLInputElement).disabled).toBe(true);
   });
@@ -158,7 +158,7 @@ describe('application lifecycle controls', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'View media details' }));
     await screen.findByRole('dialog');
 
-    expect((screen.getByRole('button', { name: 'Start' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.queryByRole('button', { name: 'Start' })).toBeNull();
     expect((screen.getByRole('button', { name: 'Stop' }) as HTMLButtonElement).disabled).toBe(false);
     expect((screen.getByRole('button', { name: 'Delete' }) as HTMLButtonElement).disabled).toBe(false);
     expect(screen.queryByRole('button', { name: 'Save configuration' })).toBeNull();
