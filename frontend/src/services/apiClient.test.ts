@@ -99,7 +99,14 @@ describe('mutating API requests', () => {
   });
 
   it('sets JSON content type for requests without a body', async () => {
-    const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 202 }));
+    const fetchMock = vi.fn((input: RequestInfo | URL) => {
+      if (String(input).endsWith('/import')) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ status: 'imported', project_name: 'pantry', app_name: '' }), { status: 201 }),
+        );
+      }
+      return Promise.resolve(new Response(null, { status: 202 }));
+    });
     vi.stubGlobal('fetch', fetchMock);
 
     await startApp('media');

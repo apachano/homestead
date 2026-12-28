@@ -397,13 +397,23 @@ export async function detachApp(appName: string): Promise<void> {
   await mutate('POST', `/api/apps/${encodeURIComponent(appName)}/detach`);
 }
 
+/** Response returned after importing an existing Compose project into Homestead. */
+export interface ImportContainerResult {
+  readonly status: string;
+  readonly project_name: string;
+  readonly app_name: string;
+}
+
 /**
  * Imports an existing Compose project into Homestead's local state.
  * @param containerID - Docker container ID identifying the Compose project.
- * @returns A promise that resolves when the Compose file is stored.
+ * @returns Metadata identifying the newly imported Compose project.
  */
-export async function importContainer(containerID: string): Promise<void> {
-  await mutate('POST', `/api/containers/${encodeURIComponent(containerID)}/import`);
+export async function importContainer(containerID: string): Promise<ImportContainerResult> {
+  return await requestJSON<ImportContainerResult>(
+    'POST',
+    `/api/containers/${encodeURIComponent(containerID)}/import`,
+  );
 }
 
 /**

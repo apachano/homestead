@@ -1,4 +1,4 @@
-import { For, Show, type Accessor, type JSX } from 'solid-js';
+import { createSignal, For, Show, type Accessor, type JSX } from 'solid-js';
 
 import appStyles from '@/App.module.css';
 import { UpdateStatusPill } from '@/components/UpdateStatusPill';
@@ -10,6 +10,7 @@ import styles from './ContainerInventory.module.css';
 /** Container discovery results and actions used by the dashboard inventory. */
 interface ContainerInventoryProps {
   readonly containers: Accessor<ContainerTelemetry[]>;
+  readonly managedProjectNames?: Accessor<ReadonlySet<string>>;
   readonly pending: Accessor<Record<string, ContainerOperation>>;
   readonly dockerReachable: Accessor<boolean>;
   readonly isCheckingUpdates?: Accessor<boolean>;
@@ -18,31 +19,70 @@ interface ContainerInventoryProps {
 }
 
 /**
- * Shows all Docker containers as clickable cards that open the details modal for management.
+ * Shows discovered Docker containers as clickable cards. Containers already represented
+ * by a managed or imported app card in the top grid are hidden by default with a toggle.
  * @param props - Container data, operation state, and selection/update-check handlers.
  * @returns The container inventory section, or nothing when there are no containers.
  */
 export function ContainerInventory(props: ContainerInventoryProps): JSX.Element {
+  const [showManaged, setShowManaged] = createSignal(false);
+
+  const isManagedByTopCard = (container: ContainerTelemetry): boolean => {
+    const projects = props.managedProjectNames?.();
+    if (!projects || !container.project_name) return false;
+    return projects.has(container.project_name);
+  };
+
+  const managedCount = (): number =>
+    props.containers().filter(isManagedByTopCard).length;
+
+  const visibleContainers = (): ContainerTelemetry[] => {
+    const source = showManaged()
+      ? props.containers()
+      : props.containers().filter((container) => !isManagedByTopCard(container));
+    return [...source].sort((left, right) =>
+      left.name.localeCompare(right.name) || left.id.localeCompare(right.id),
+    );
+  };
+
   return (
     <Show when={props.containers().length > 0}>
       <section class={styles.section} aria-labelledby="container-inventory-title">
         <header class={styles.header}>
           <h2 id="container-inventory-title">Containers from Homestead and other Docker projects</h2>
-          <Show when={props.onCheckUpdates}>
-            <button
-              type="button"
-              class={sharedStyles.secondaryAction}
-              disabled={!props.dockerReachable() || props.isCheckingUpdates?.() === true}
-              onClick={() => props.onCheckUpdates?.()}
-            >
-              {props.isCheckingUpdates?.() ? 'Checking...' : 'Check for updates'}
-            </button>
-          </Show>
+          <div class={styles.headerControls}>
+            <Show when={managedCount() > 0}>
+              <label class={styles.toggleLabel}>
+                <input
+                  type="checkbox"
+                  checked={showManaged()}
+                  onChange={(event) => setShowManaged(event.currentTarget.checked)}
+                />
+                Show managed ({managedCount()})
+              </label>
+            </Show>
+            <Show when={props.onCheckUpdates}>
+              <button
+                type="button"
+                class={sharedStyles.secondaryAction}
+                disabled={!props.dockerReachable() || props.isCheckingUpdates?.() === true}
+                onClick={() => props.onCheckUpdates?.()}
+              >
+                {props.isCheckingUpdates?.() ? 'Checking...' : 'Check for updates'}
+              </button>
+            </Show>
+          </div>
         </header>
-        <div class={appStyles.grid}>
-          <For each={[...props.containers()].sort((left, right) =>
-            left.name.localeCompare(right.name) || left.id.localeCompare(right.id),
-          )}>
+        <Show
+          when={visibleContainers().length > 0}
+          fallback={
+            <p class={styles.emptyFiltered}>
+              All discovered containers belong to apps shown above. Enable &ldquo;Show managed&rdquo; to list them here.
+            </p>
+          }
+        >
+          <div class={appStyles.grid}>
+            <For each={visibleContainers()}>
             {(container) => {
               const operation = (): ContainerOperation | undefined => props.pending()[container.id];
               const isUpdating = (): boolean =>
@@ -99,6 +139,7 @@ export function ContainerInventory(props: ContainerInventoryProps): JSX.Element 
             }}
           </For>
         </div>
+        </Show>
       </section>
     </Show>
   );

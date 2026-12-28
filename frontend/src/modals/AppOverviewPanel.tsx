@@ -16,6 +16,7 @@ interface AppOverviewPanelProps {
   readonly dockerReachable: Accessor<boolean>;
   readonly busy: Accessor<boolean>;
   readonly actionError?: Accessor<string> | undefined;
+  readonly actionNotice?: Accessor<string> | undefined;
   readonly onStart?: () => void;
   readonly onStop?: () => void;
   readonly onRestart?: () => void;
@@ -96,6 +97,9 @@ export function AppOverviewPanel(props: AppOverviewPanelProps): JSX.Element {
 
   return (
     <div class={styles.overview}>
+      <Show when={props.actionNotice?.()}>
+        <div class={sharedStyles.calloutInfo} role="status">{props.actionNotice?.()}</div>
+      </Show>
       <Show when={props.app?.()?.update_error}>
         <div class={sharedStyles.calloutDanger} role="alert">
           <strong>Update failed</strong>
@@ -213,6 +217,7 @@ export function AppOverviewPanel(props: AppOverviewPanelProps): JSX.Element {
                       <Show when={container.image}>
                         <p class={styles.containerRowImage}>{container.image}</p>
                       </Show>
+                      <p class={styles.containerRowId}>ID: {container.id.slice(0, 12)}</p>
                     </div>
                     <div class={styles.actions}>
                       <button
