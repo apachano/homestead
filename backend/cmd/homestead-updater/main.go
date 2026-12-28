@@ -141,7 +141,7 @@ func serveSystemdSocket(engine *updater.Engine) error {
 		return fmt.Errorf("failed to open inherited socket fd 3")
 	}
 	defer file.Close()
-	listener, err := net.FileListener(file)
+	listener, err := openInheritedListener(file)
 	if err != nil {
 		return err
 	}
@@ -178,6 +178,19 @@ func serveSystemdSocket(engine *updater.Engine) error {
 			}
 		}(conn)
 	}
+}
+
+// openInheritedListener wraps a systemd-provided socket fd and explicitly
+// disables unlink-on-close so exiting after idle timeout never removes systemd's socket.
+func openInheritedListener(file *os.File) (net.Listener, error) {
+	listener, err := net.FileListener(file)
+	if err != nil {
+		return nil, err
+	}
+	if unixListener, ok := listener.(*net.UnixListener); ok {
+		unixListener.SetUnlinkOnClose(false)
+	}
+	return listener, nil
 }
 
 // handleConn processes a single newline-delimited JSON request over the Unix
