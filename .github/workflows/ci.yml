@@ -32,7 +32,7 @@ jobs:
           cache-dependency-path: backend/go.sum
 
       - name: Run actionlint
-        run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.7
+        run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
 
   backend:
     name: Backend (Lint & Test)
@@ -67,14 +67,13 @@ jobs:
         run: go vet ./...
 
       - name: Lint (golangci-lint)
-        uses: golangci/golangci-lint-action@55c2c1448f86e01eaae002a5a3a9624417608d84 # v6
+        uses: golangci/golangci-lint-action@7ea8a6a1a5d2fe712d3dd4b2c555144a110eb5b6 # v10.0.0
         with:
-          version: v1.64.8
+          version: v2.16.0
           working-directory: backend
 
-      - name: Vulnerability check (govulncheck, advisory until Go toolchain upgrade)
+      - name: Vulnerability check (govulncheck)
         working-directory: backend
-        continue-on-error: true
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.1.4 ./...
 
       - name: Test (go test -race)

@@ -1,8 +1,11 @@
-# Configuration for golangci-lint (pinned to v1.64.8 in CI).
+version: "2"
+
+# Configuration for golangci-lint v2 (pinned to v2.16.0 in CI).
 run:
   timeout: 5m
 
 linters:
+  default: standard
   enable:
     - errcheck
     - govet
