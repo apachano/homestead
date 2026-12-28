@@ -216,8 +216,21 @@ func TestStateStoreUpdateSettingsValidationAndRollback(t *testing.T) {
 		t.Fatal("expected show_update_banners=false to persist across reload")
 	}
 
+	// Custom valid intervals within 15m-30d (including day shorthand) are accepted.
+	for _, validInterval := range []string{"15m", "90m", "3d", "30d"} {
+		val := validInterval
+		if _, err := store.UpdateSettings(SettingsPatch{ManagerUpdateCheckInterval: &val}); err != nil {
+			t.Fatalf("expected valid custom manager interval %q, got %v", validInterval, err)
+		}
+		if _, err := store.UpdateSettings(SettingsPatch{ContainerUpdateCheckInterval: &val}); err != nil {
+			t.Fatalf("expected valid custom container interval %q, got %v", validInterval, err)
+		}
+	}
+
 	invalid := "bad"
 	invalidName := "Bad_Name"
+	tooShort := "5m"
+	tooLong := "31d"
 	cases := []struct {
 		name  string
 		patch SettingsPatch
@@ -225,7 +238,11 @@ func TestStateStoreUpdateSettingsValidationAndRollback(t *testing.T) {
 		{"invalid server_name", SettingsPatch{ServerName: &invalidName}},
 		{"invalid update_channel", SettingsPatch{UpdateChannel: &invalid}},
 		{"invalid manager interval", SettingsPatch{ManagerUpdateCheckInterval: &invalid}},
+		{"manager interval too short", SettingsPatch{ManagerUpdateCheckInterval: &tooShort}},
+		{"manager interval too long", SettingsPatch{ManagerUpdateCheckInterval: &tooLong}},
 		{"invalid container interval", SettingsPatch{ContainerUpdateCheckInterval: &invalid}},
+		{"container interval too short", SettingsPatch{ContainerUpdateCheckInterval: &tooShort}},
+		{"container interval too long", SettingsPatch{ContainerUpdateCheckInterval: &tooLong}},
 		{"invalid theme", SettingsPatch{DefaultTheme: &invalid}},
 	}
 	for _, tc := range cases {
@@ -251,5 +268,33 @@ func TestStateStoreUpdateSettingsValidationAndRollback(t *testing.T) {
 	afterFail := store.Snapshot()
 	if afterFail.ServerName != "homelab" || afterFail.Settings.DefaultTheme != "light" {
 		t.Fatalf("in-memory settings diverged on failed save: %+v", afterFail)
+	}
+}
+
+func TestParseCheckInterval(t *testing.T) {
+	tests := []struct {
+		raw     string
+		wantOK  bool
+		wantStr string
+	}{
+		{"15m", true, "15m0s"},
+		{"6h", true, "6h0m0s"},
+		{"2d", true, "48h0m0s"},
+		{"30d", true, "720h0m0s"},
+		{"0s", false, ""},
+		{"14m", false, ""},
+		{"31d", false, ""},
+		{"0d", false, ""},
+		{"-1h", false, ""},
+		{"abc", false, ""},
+	}
+	for _, tc := range tests {
+		got, err := ParseCheckInterval(tc.raw)
+		if tc.wantOK && (err != nil || got.String() != tc.wantStr) {
+			t.Fatalf("ParseCheckInterval(%q) = (%v, %v), want (%s, nil)", tc.raw, got, err, tc.wantStr)
+		}
+		if !tc.wantOK && err == nil {
+			t.Fatalf("ParseCheckInterval(%q) succeeded (%v), want error", tc.raw, got)
+		}
 	}
 }

@@ -8,7 +8,10 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
+	"strings"
 	"sync"
+	"time"
 )
 
 // dnsLabelPattern restricts app, domain, server, and catalog identifiers to lowercase DNS labels.
@@ -37,23 +40,13 @@ const (
 	DefaultThemeDark = "dark"
 	// DefaultThemeLight is the light UI color scheme.
 	DefaultThemeLight = "light"
+	// MinUpdateCheckInterval bounds custom polling intervals to prevent aggressive registry/GitHub traffic.
+	MinUpdateCheckInterval = 15 * time.Minute
+	// MaxUpdateCheckInterval bounds custom polling intervals to a sensible maximum.
+	MaxUpdateCheckInterval = 30 * 24 * time.Hour
 )
 
-var (
-	validManagerCheckIntervals = map[string]struct{}{
-		"1h":  {},
-		"6h":  {},
-		"12h": {},
-		"24h": {},
-	}
-	validContainerCheckIntervals = map[string]struct{}{
-		"off": {},
-		"6h":  {},
-		"12h": {},
-		"24h": {},
-		"7d":  {},
-	}
-)
+var dayDurationPattern = regexp.MustCompile(`^(\d+)d$`)
 
 // Settings holds user-configurable manager preferences persisted in state.json.
 type Settings struct {
@@ -97,16 +90,43 @@ func NormalizeSettings(settings Settings) Settings {
 	return settings
 }
 
-// IsValidManagerCheckInterval reports whether value is an allowed manager update check interval.
-func IsValidManagerCheckInterval(value string) bool {
-	_, ok := validManagerCheckIntervals[value]
-	return ok
+// ParseCheckInterval parses a preset or custom update-check interval ("15m"-"30d", plus "Xd" days shorthand).
+func ParseCheckInterval(raw string) (time.Duration, error) {
+	trimmed := strings.TrimSpace(raw)
+	if match := dayDurationPattern.FindStringSubmatch(trimmed); len(match) == 2 {
+		days, err := strconv.Atoi(match[1])
+		if err != nil || days <= 0 {
+			return 0, fmt.Errorf("invalid day duration %q", raw)
+		}
+		duration := time.Duration(days) * 24 * time.Hour
+		if duration < MinUpdateCheckInterval || duration > MaxUpdateCheckInterval {
+			return 0, fmt.Errorf("interval must be between 15m and 30d")
+		}
+		return duration, nil
+	}
+	duration, err := time.ParseDuration(trimmed)
+	if err != nil {
+		return 0, fmt.Errorf("invalid duration %q (use formats like 30m, 6h, 12h, or 7d)", raw)
+	}
+	if duration < MinUpdateCheckInterval || duration > MaxUpdateCheckInterval {
+		return 0, fmt.Errorf("interval must be between 15m and 30d")
+	}
+	return duration, nil
 }
 
-// IsValidContainerCheckInterval reports whether value is an allowed container update check interval.
+// IsValidManagerCheckInterval reports whether value is an allowed manager update check interval.
+func IsValidManagerCheckInterval(value string) bool {
+	_, err := ParseCheckInterval(value)
+	return err == nil
+}
+
+// IsValidContainerCheckInterval reports whether value is "off" or an allowed container update check interval.
 func IsValidContainerCheckInterval(value string) bool {
-	_, ok := validContainerCheckIntervals[value]
-	return ok
+	if strings.TrimSpace(value) == "off" {
+		return true
+	}
+	_, err := ParseCheckInterval(value)
+	return err == nil
 }
 
 // IsValidTheme reports whether value is a supported UI color theme.
@@ -123,10 +143,10 @@ func ValidateSettingsPatch(patch SettingsPatch) error {
 		return fmt.Errorf("%w: update_channel must be stable or beta", ErrInvalidInput)
 	}
 	if patch.ManagerUpdateCheckInterval != nil && !IsValidManagerCheckInterval(*patch.ManagerUpdateCheckInterval) {
-		return fmt.Errorf("%w: manager_update_check_interval must be one of 1h, 6h, 12h, 24h", ErrInvalidInput)
+		return fmt.Errorf("%w: manager_update_check_interval must be a duration between 15m and 30d", ErrInvalidInput)
 	}
 	if patch.ContainerUpdateCheckInterval != nil && !IsValidContainerCheckInterval(*patch.ContainerUpdateCheckInterval) {
-		return fmt.Errorf("%w: container_update_check_interval must be one of off, 6h, 12h, 24h, 7d", ErrInvalidInput)
+		return fmt.Errorf("%w: container_update_check_interval must be off or a duration between 15m and 30d", ErrInvalidInput)
 	}
 	if patch.DefaultTheme != nil && !IsValidTheme(*patch.DefaultTheme) {
 		return fmt.Errorf("%w: default_theme must be dark or light", ErrInvalidInput)
