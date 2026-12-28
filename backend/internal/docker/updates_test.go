@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -241,5 +242,55 @@ func TestUpdateContainerRespectsSharedProjectLock(t *testing.T) {
 
 	if err := manager.UpdateContainer(context.Background(), "a1b2c3d4e5f6"); !errors.Is(err, ErrUpdateInProgress) {
 		t.Fatalf("expected ErrUpdateInProgress when shared project lock is held, got %v", err)
+	}
+}
+
+func TestRegistrySSRFAndImageCoordGuards(t *testing.T) {
+	disallowedIPs := []string{"127.0.0.1", "::1", "10.0.0.1", "172.16.0.1", "192.168.1.1", "169.254.169.254", "0.0.0.0"}
+	for _, raw := range disallowedIPs {
+		ip := net.ParseIP(raw)
+		if !isDisallowedRegistryIP(ip) {
+			t.Errorf("expected %s to be blocked as disallowed registry IP", raw)
+		}
+	}
+	if isDisallowedRegistryIP(net.ParseIP("1.1.1.1")) {
+		t.Error("expected public IP 1.1.1.1 to be allowed")
+	}
+	for _, bad := range []string{"", "../secret", "repo?foo=bar", "tag#frag", "repo with spaces", "-leading-dash"} {
+		if isValidImageCoord(bad) {
+			t.Errorf("expected image coord %q to be rejected", bad)
+		}
+	}
+	client := newRegistryClient()
+	if _, err := client.FetchDigest(context.Background(), imageRef{
+		raw: "localhost:5000/app:latest", registry: "localhost:5000", repository: "app", reference: "latest",
+	}); err == nil {
+		t.Fatal("expected localhost registry fetch to be rejected")
+	}
+}
+
+func TestUpdateContainerRejectsFlagInjectionServiceLabel(t *testing.T) {
+	dir := t.TempDir()
+	composeFile := filepath.Join(dir, "docker-compose.yml")
+	if err := os.WriteFile(composeFile, []byte("services:\n  app:\n    image: busybox:latest\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	labelsJSON, err := json.Marshal(map[string]string{
+		"com.docker.compose.project":              "outside",
+		"com.docker.compose.service":              "--build",
+		"com.docker.compose.project.config_files": composeFile,
+		"com.docker.compose.project.working_dir":  dir,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager := newTestManager(t, &fakeCommandRunner{output: func(_ context.Context, req commandRequest) ([]byte, error) {
+		if strings.Contains(strings.Join(req.arguments, " "), "Config.Image") {
+			return []byte("busybox:latest\n"), nil
+		}
+		return labelsJSON, nil
+	}})
+	if err := manager.UpdateContainer(context.Background(), "a1b2c3d4e5f6"); !errors.Is(err, ErrUpdateNotAllowed) {
+		t.Fatalf("expected ErrUpdateNotAllowed for flag-like service name, got %v", err)
 	}
 }

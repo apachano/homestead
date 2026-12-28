@@ -130,9 +130,14 @@ export function AppOverviewPanel(props: AppOverviewPanelProps): JSX.Element {
             <p>Set the local address and the port already published to 127.0.0.1 by the app's Compose file.</p>
             <p class={styles.currentAddress}>
               <span class={styles.currentAddressLabel}>Current address</span>
-              <a class={styles.currentAddressLink} href={`http://${app().domain}.local`}>
-                {app().domain}.local
-              </a>
+              <Show
+                when={validateDomain(app().domain) === null}
+                fallback={<span>{app().domain}.local</span>}
+              >
+                <a class={styles.currentAddressLink} href={`http://${app().domain}.local`}>
+                  {app().domain}.local
+                </a>
+              </Show>
             </p>
             <div class={styles.configurationFields}>
               <label>

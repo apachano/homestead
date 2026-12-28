@@ -12,16 +12,22 @@ import (
 	"homestead/internal/system"
 )
 
-// allowedServiceKeys lists Compose service keys considered by the Phase 1 policy.
+// allowedTopLevelKeys lists the top-level Compose keys permitted in managed apps.
+var allowedTopLevelKeys = map[string]bool{
+	"services": true,
+	"volumes":  true,
+	"networks": true,
+}
+
+// allowedServiceKeys lists Compose service keys accepted by the security policy.
 var allowedServiceKeys = map[string]bool{
 	"image": true, "command": true, "entrypoint": true, "environment": true,
 	"env_file": true, "depends_on": true, "restart": true, "ports": true,
 	"expose": true, "volumes": true, "networks": true, "healthcheck": true,
 	"labels": true, "container_name": true, "working_dir": true, "user": true,
 	"stop_grace_period": true, "cap_drop": true, "cap_add": true,
-	"privileged": true, "devices": true, "security_opt": true, "pid": true,
-	"ipc": true, "uts": true, "cgroup": true, "userns_mode": true,
-	"network_mode": true, "volumes_from": true,
+	"privileged": true, "pid": true, "ipc": true, "uts": true,
+	"cgroup": true, "userns_mode": true, "network_mode": true,
 }
 
 var allowedCapabilities = map[string]bool{
@@ -33,9 +39,23 @@ func ValidatePolicy(appName, composeYAML, dataDir string, hostPort int) error {
 	if !system.IsValidDNSLabel(appName) {
 		return fmt.Errorf("invalid app_name")
 	}
+	if hostPort < 1 || hostPort > 65535 {
+		return fmt.Errorf("port must be between 1 and 65535")
+	}
 	var document map[string]interface{}
 	if err := yaml.Unmarshal([]byte(composeYAML), &document); err != nil {
 		return fmt.Errorf("invalid Compose YAML: %w", err)
+	}
+	for topKey := range document {
+		if !allowedTopLevelKeys[topKey] {
+			return fmt.Errorf("top-level Compose key %q is denied", topKey)
+		}
+	}
+	if err := validateTopLevelVolumes(document["volumes"]); err != nil {
+		return err
+	}
+	if err := validateTopLevelNetworks(document["networks"]); err != nil {
+		return err
 	}
 	services, ok := document["services"].(map[string]interface{})
 	if !ok || len(services) == 0 {
@@ -47,34 +67,8 @@ func ValidatePolicy(appName, composeYAML, dataDir string, hostPort int) error {
 		if !ok {
 			return fmt.Errorf("service %q must be a mapping", serviceName)
 		}
-		for key, value := range service {
-			if key == "devices" || key == "security_opt" || key == "volumes_from" ||
-				key == "build" || key == "include" || key == "extends" {
-				return fmt.Errorf("service %q key %q is denied", serviceName, key)
-			}
-			allowed, exists := allowedServiceKeys[key]
-			if !exists {
-				return fmt.Errorf("service %q uses denied key %q", serviceName, key)
-			}
-			if key == "ports" {
-				if err := validatePublishedPorts(serviceName, value, hostPort); err != nil {
-					return err
-				}
-				continue
-			}
-			if allowed && key == "privileged" && value == true {
-				return fmt.Errorf("service %q key \"privileged\" is denied", serviceName)
-			}
-			if key == "cap_add" {
-				if err := validateCapAdd(serviceName, value); err != nil {
-					return err
-				}
-			}
-			if key == "env_file" {
-				if err := validateEnvFiles(serviceName, value, appDir); err != nil {
-					return err
-				}
-			}
+		if err := validateServiceKeys(serviceName, service, appDir, hostPort); err != nil {
+			return err
 		}
 		if err := validateHostNamespaces(serviceName, service); err != nil {
 			return err
@@ -84,6 +78,132 @@ func ValidatePolicy(appName, composeYAML, dataDir string, hostPort int) error {
 		}
 	}
 	return nil
+}
+
+// validateTopLevelVolumes rejects external volumes and host-bind driver options.
+func validateTopLevelVolumes(raw interface{}) error {
+	if raw == nil {
+		return nil
+	}
+	volumes, ok := raw.(map[string]interface{})
+	if !ok {
+		return fmt.Errorf("top-level volumes must be a mapping")
+	}
+	for name, entry := range volumes {
+		if entry == nil {
+			continue
+		}
+		cfg, ok := entry.(map[string]interface{})
+		if !ok {
+			return fmt.Errorf("volume %q definition must be a mapping or null", name)
+		}
+		if ext, exists := cfg["external"]; exists && ext != false {
+			return fmt.Errorf("volume %q cannot be external", name)
+		}
+		if opts, exists := cfg["driver_opts"]; exists && opts != nil {
+			return fmt.Errorf("volume %q driver_opts is denied", name)
+		}
+	}
+	return nil
+}
+
+// validateTopLevelNetworks rejects external networks and custom driver options.
+func validateTopLevelNetworks(raw interface{}) error {
+	if raw == nil {
+		return nil
+	}
+	networks, ok := raw.(map[string]interface{})
+	if !ok {
+		return fmt.Errorf("top-level networks must be a mapping")
+	}
+	for name, entry := range networks {
+		if entry == nil {
+			continue
+		}
+		cfg, ok := entry.(map[string]interface{})
+		if !ok {
+			return fmt.Errorf("network %q definition must be a mapping or null", name)
+		}
+		if ext, exists := cfg["external"]; exists && ext != false {
+			return fmt.Errorf("network %q cannot be external", name)
+		}
+		if opts, exists := cfg["driver_opts"]; exists && opts != nil {
+			return fmt.Errorf("network %q driver_opts is denied", name)
+		}
+	}
+	return nil
+}
+
+// validateServiceKeys enforces the per-service allowlist and field-level policies.
+func validateServiceKeys(serviceName string, service map[string]interface{}, appDir string, hostPort int) error {
+	for key, value := range service {
+		if !allowedServiceKeys[key] {
+			return fmt.Errorf("service %q key %q is denied", serviceName, key)
+		}
+		switch key {
+		case "ports":
+			if err := validatePublishedPorts(serviceName, value, hostPort); err != nil {
+				return err
+			}
+		case "privileged":
+			priv, ok := value.(bool)
+			if !ok || priv {
+				return fmt.Errorf("service %q key \"privileged\" is denied", serviceName)
+			}
+		case "cap_add":
+			if err := validateCapAdd(serviceName, value); err != nil {
+				return err
+			}
+		case "env_file":
+			if err := validateEnvFiles(serviceName, value, appDir); err != nil {
+				return err
+			}
+		case "container_name":
+			name, ok := value.(string)
+			if !ok || strings.HasPrefix(strings.ToLower(strings.TrimSpace(name)), "homestead") {
+				return fmt.Errorf("service %q container_name cannot use the reserved homestead prefix", serviceName)
+			}
+		case "labels":
+			if err := validateLabels(serviceName, value); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// validateLabels rejects Compose or Homestead ownership labels inside user-provided YAML.
+func validateLabels(serviceName string, value interface{}) error {
+	checkKey := func(rawKey string) error {
+		key := strings.ToLower(strings.TrimSpace(rawKey))
+		if strings.HasPrefix(key, "com.docker.compose.") || strings.HasPrefix(key, "homestead.") {
+			return fmt.Errorf("service %q cannot set reserved label %q", serviceName, rawKey)
+		}
+		return nil
+	}
+	switch typed := value.(type) {
+	case map[string]interface{}:
+		for key := range typed {
+			if err := checkKey(key); err != nil {
+				return err
+			}
+		}
+		return nil
+	case []interface{}:
+		for _, raw := range typed {
+			entry, ok := raw.(string)
+			if !ok {
+				return fmt.Errorf("service %q labels list entries must be strings", serviceName)
+			}
+			key, _, _ := strings.Cut(entry, "=")
+			if err := checkKey(key); err != nil {
+				return err
+			}
+		}
+		return nil
+	default:
+		return fmt.Errorf("service %q labels must be a mapping or list", serviceName)
+	}
 }
 
 // validatePublishedPorts permits only TCP bindings on loopback at the app's configured port.
@@ -116,39 +236,91 @@ func validatePublishedPorts(serviceName string, value interface{}, hostPort int)
 	return nil
 }
 
-// validateHostNamespaces prevents services from sharing host namespaces.
+// validateHostNamespaces prevents services from sharing host or sibling container namespaces.
 func validateHostNamespaces(serviceName string, service map[string]interface{}) error {
 	for _, key := range []string{"pid", "ipc", "uts", "cgroup", "userns_mode", "network_mode"} {
-		if value, exists := service[key]; exists && strings.EqualFold(fmt.Sprint(value), "host") {
-			return fmt.Errorf("service %q key %q cannot use host", serviceName, key)
+		value, exists := service[key]
+		if !exists {
+			continue
+		}
+		raw, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("service %q key %q must be a string", serviceName, key)
+		}
+		lower := strings.ToLower(strings.TrimSpace(raw))
+		if lower == "host" || strings.HasPrefix(lower, "container:") || strings.HasPrefix(lower, "service:") {
+			return fmt.Errorf("service %q key %q cannot share host or container namespaces", serviceName, key)
 		}
 	}
 	return nil
 }
 
-// validateVolumes rejects bind mounts that escape the application's workspace.
+// validateVolumes strictly parses short- and long-form volume entries and rejects host escapes.
 func validateVolumes(serviceName string, service map[string]interface{}, appDir string) error {
-	volumes, _ := service["volumes"].([]interface{})
+	rawVolumes, exists := service["volumes"]
+	if !exists || rawVolumes == nil {
+		return nil
+	}
+	volumes, ok := rawVolumes.([]interface{})
+	if !ok {
+		return fmt.Errorf("service %q volumes must be a list", serviceName)
+	}
 	for _, raw := range volumes {
-		entry := strings.TrimSpace(fmt.Sprint(raw))
-		source := entry
-		if colon := strings.Index(entry, ":"); colon >= 0 {
-			source = entry[:colon]
-		}
-		if source == "" || !strings.Contains(entry, ":") {
-			continue
-		}
-		if !strings.HasPrefix(source, "/") && !strings.HasPrefix(source, ".") {
-			continue
-		}
-		if strings.TrimSpace(source) == "/var/run/docker.sock" {
-			return fmt.Errorf("service %q cannot mount the Docker socket", serviceName)
-		}
-		if err := ensureWithinAppDir(serviceName, "bind mount", source, appDir); err != nil {
-			return err
+		switch typed := raw.(type) {
+		case string:
+			entry := strings.TrimSpace(typed)
+			colon := strings.Index(entry, ":")
+			if colon < 0 {
+				continue
+			}
+			source := strings.TrimSpace(entry[:colon])
+			if err := validateBindSource(serviceName, source, appDir, false); err != nil {
+				return err
+			}
+		case map[string]interface{}:
+			volType, _ := typed["type"].(string)
+			volType = strings.ToLower(strings.TrimSpace(volType))
+			switch volType {
+			case "volume", "tmpfs":
+				continue
+			case "bind":
+				source, ok := typed["source"].(string)
+				if !ok || strings.TrimSpace(source) == "" {
+					return fmt.Errorf("service %q bind volume must specify a source path", serviceName)
+				}
+				if err := validateBindSource(serviceName, strings.TrimSpace(source), appDir, true); err != nil {
+					return err
+				}
+			default:
+				return fmt.Errorf("service %q volume type %q is denied", serviceName, volType)
+			}
+		default:
+			return fmt.Errorf("service %q volume entries must be strings or mappings", serviceName)
 		}
 	}
 	return nil
+}
+
+// validateBindSource rejects interpolated paths, Docker socket mounts, and paths outside appDir.
+func validateBindSource(serviceName, source, appDir string, forceBind bool) error {
+	if source == "" {
+		if forceBind {
+			return fmt.Errorf("service %q bind mount source cannot be empty", serviceName)
+		}
+		return nil
+	}
+	if strings.Contains(source, "$") || strings.HasPrefix(source, "~") {
+		return fmt.Errorf("service %q volume source cannot use environment or home expansion", serviceName)
+	}
+	if !forceBind && !strings.HasPrefix(source, "/") && !strings.HasPrefix(source, ".") {
+		// Named volume (e.g. "nginx_data:/data").
+		return nil
+	}
+	cleaned := filepath.Clean(source)
+	if cleaned == "/var/run/docker.sock" || cleaned == "/run/docker.sock" {
+		return fmt.Errorf("service %q cannot mount the Docker socket", serviceName)
+	}
+	return ensureWithinAppDir(serviceName, "bind mount", source, appDir)
 }
 
 // validateCapAdd permits only explicitly allowlisted Linux capabilities.
@@ -177,6 +349,9 @@ func validateEnvFiles(serviceName string, value interface{}, appDir string) erro
 		trimmed := strings.TrimSpace(rawPath)
 		if trimmed == "" {
 			return fmt.Errorf("service %q env_file path cannot be empty", serviceName)
+		}
+		if strings.Contains(trimmed, "$") || strings.HasPrefix(trimmed, "~") {
+			return fmt.Errorf("service %q env_file cannot use environment or home expansion", serviceName)
 		}
 		return ensureWithinAppDir(serviceName, "env_file", trimmed, appDir)
 	}
@@ -208,34 +383,64 @@ func validateEnvFiles(serviceName string, value interface{}, appDir string) erro
 	}
 }
 
+// resolveWithExistingAncestor resolves symlinks on the deepest existing ancestor
+// so non-existent paths beneath symlinked directories cannot escape appDir.
+func resolveWithExistingAncestor(path string) (string, error) {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return "", err
+	}
+	clean := filepath.Clean(abs)
+	if linfo, err := os.Lstat(clean); err == nil {
+		if linfo.Mode()&os.ModeSymlink != 0 {
+			resolved, evalErr := filepath.EvalSymlinks(clean)
+			if evalErr != nil {
+				return "", fmt.Errorf("dangling symlink")
+			}
+			return resolved, nil
+		}
+		return filepath.EvalSymlinks(clean)
+	}
+	var tail []string
+	cur := clean
+	for {
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return clean, nil
+		}
+		tail = append([]string{filepath.Base(cur)}, tail...)
+		cur = parent
+		if _, err := os.Lstat(cur); err == nil {
+			resolvedBase, evalErr := filepath.EvalSymlinks(cur)
+			if evalErr != nil {
+				return "", fmt.Errorf("dangling symlink ancestor")
+			}
+			parts := append([]string{resolvedBase}, tail...)
+			return filepath.Clean(filepath.Join(parts...)), nil
+		}
+	}
+}
+
 // ensureWithinAppDir rejects absolute or relative paths (including symlinks) that escape appDir.
 func ensureWithinAppDir(serviceName, kind, rawPath, appDir string) error {
 	source := rawPath
 	if !filepath.IsAbs(source) {
 		source = filepath.Join(appDir, source)
 	}
-	if _, err := os.Stat(source); err != nil {
-		absolute, absoluteErr := filepath.Abs(source)
-		if absoluteErr == nil {
-			source = absolute
-		}
-	} else {
-		resolved, err := filepath.EvalSymlinks(source)
-		if err != nil {
-			return fmt.Errorf("service %q %s %q cannot be resolved", serviceName, kind, source)
-		}
-		source = resolved
-	}
-	absoluteAppDir, err := filepath.Abs(appDir)
+	resolvedSource, err := resolveWithExistingAncestor(source)
 	if err != nil {
-		return err
+		return fmt.Errorf("service %q %s cannot be resolved", serviceName, kind)
 	}
-	if resolvedAppDir, err := filepath.EvalSymlinks(absoluteAppDir); err == nil {
-		absoluteAppDir = resolvedAppDir
+	if resolvedSource == "/var/run/docker.sock" || resolvedSource == "/run/docker.sock" {
+		return fmt.Errorf("service %q cannot mount the Docker socket", serviceName)
 	}
-	relative, err := filepath.Rel(absoluteAppDir, filepath.Clean(source))
+	resolvedAppDir, err := resolveWithExistingAncestor(appDir)
+	if err != nil {
+		return fmt.Errorf("service %q app directory cannot be resolved", serviceName)
+	}
+	relative, err := filepath.Rel(resolvedAppDir, resolvedSource)
 	if err != nil || relative == ".." || strings.HasPrefix(relative, ".."+string(os.PathSeparator)) {
-		return fmt.Errorf("service %q %s %q is outside the app directory", serviceName, kind, source)
+		return fmt.Errorf("service %q %s must stay within the app directory", serviceName, kind)
 	}
 	return nil
 }
