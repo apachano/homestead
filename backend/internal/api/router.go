@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io/fs"
 	"log/slog"
+	"mime"
 	"net"
 	"net/http"
 	"net/url"
@@ -258,7 +259,8 @@ func (router *Router) checkRequest(w http.ResponseWriter, r *http.Request) bool 
 		}
 	}
 	if r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions {
-		if !strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
+		mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+		if err != nil || mediaType != "application/json" {
 			writeServiceError(w, http.StatusUnsupportedMediaType, "Content-Type must be application/json")
 			return false
 		}

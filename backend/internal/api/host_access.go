@@ -105,19 +105,19 @@ func requestHostname(host string) string {
 		if addr, parseErr := netip.ParseAddr(name); parseErr == nil {
 			return addr.WithZone("").Unmap().String()
 		}
-		return name
+		return strings.ToLower(name)
 	}
 	if len(host) >= 2 && host[0] == '[' && host[len(host)-1] == ']' {
 		inner := host[1 : len(host)-1]
 		if addr, err := netip.ParseAddr(inner); err == nil && addr.Is6() {
 			return addr.WithZone("").Unmap().String()
 		}
-		return host
+		return strings.ToLower(host)
 	}
 	if addr, err := netip.ParseAddr(host); err == nil {
 		return addr.WithZone("").Unmap().String()
 	}
-	return host
+	return strings.ToLower(host)
 }
 
 // requestIP parses an IP from a remote address or bare IP string.

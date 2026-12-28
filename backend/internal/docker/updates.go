@@ -5,10 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -19,6 +22,8 @@ import (
 const (
 	// DefaultContainerUpdateCheckInterval is how often background registry digest checks run.
 	DefaultContainerUpdateCheckInterval = 24 * time.Hour
+	maxBearerTokenBodyBytes             = 64 << 10
+	maxRegistryRedirects                = 5
 
 	updateStatusUnknown     = "unknown"
 	updateStatusUpToDate    = "up_to_date"
@@ -39,6 +44,9 @@ var (
 	ErrUpdateNotAllowed = errors.New("container update is not allowed")
 	// ErrUpdateInProgress indicates an update is already running for that Compose project.
 	ErrUpdateInProgress = errors.New("update already in progress for this Compose project")
+
+	serviceNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`)
+	imageCoordPattern  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_./:-]{0,255}$`)
 )
 
 // imageRef is a parsed container image reference used for registry v2 HEAD manifest checks.
@@ -69,11 +77,66 @@ type registryClient struct {
 	httpClient *http.Client
 }
 
-// newRegistryClient returns a timeout-bounded registry client.
+// newRegistryClient returns a timeout-bounded, SSRF-protected registry client.
 func newRegistryClient() *registryClient {
-	return &registryClient{
-		httpClient: &http.Client{Timeout: 10 * time.Second},
+	dialer := &net.Dialer{Timeout: 5 * time.Second}
+	transport := &http.Transport{
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			host, port, err := net.SplitHostPort(addr)
+			if err != nil {
+				return nil, fmt.Errorf("invalid registry address: %w", err)
+			}
+			ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+			if err != nil {
+				return nil, err
+			}
+			for _, ipAddr := range ips {
+				if isDisallowedRegistryIP(ipAddr.IP) {
+					return nil, fmt.Errorf("registry host %q resolves to disallowed IP %s", host, ipAddr.IP)
+				}
+			}
+			if len(ips) == 0 {
+				return nil, fmt.Errorf("registry host %q resolved to no addresses", host)
+			}
+			return dialer.DialContext(ctx, network, net.JoinHostPort(ips[0].IP.String(), port))
+		},
+		TLSHandshakeTimeout: 5 * time.Second,
 	}
+	return &registryClient{
+		httpClient: &http.Client{
+			Timeout:   10 * time.Second,
+			Transport: transport,
+			CheckRedirect: func(req *http.Request, via []*http.Request) error {
+				if len(via) >= maxRegistryRedirects {
+					return errors.New("too many registry redirects")
+				}
+				if req.URL.Scheme != "https" {
+					return errors.New("registry redirect downgraded from HTTPS")
+				}
+				return nil
+			},
+		},
+	}
+}
+
+// isDisallowedRegistryIP rejects loopback, RFC1918/ULA, link-local, multicast, and unspecified IPs.
+func isDisallowedRegistryIP(ip net.IP) bool {
+	if ip == nil {
+		return true
+	}
+	return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() ||
+		ip.IsLinkLocalMulticast() || ip.IsMulticast() || ip.IsUnspecified()
+}
+
+// isValidImageCoord ensures registry/repository/reference values cannot inject URL paths, queries, or traversals.
+func isValidImageCoord(value string) bool {
+	if value == "" || !imageCoordPattern.MatchString(value) {
+		return false
+	}
+	if strings.Contains(value, "..") || strings.ContainsAny(value, "?#\\ \t\r\n") {
+		return false
+	}
+	return true
 }
 
 // parseImageRef parses Docker image strings into registry v2 coordinates.
@@ -127,8 +190,11 @@ func parseImageRef(raw string) imageRef {
 
 // FetchDigest performs a registry v2 HEAD manifest check, handling anonymous Bearer token auth.
 func (client *registryClient) FetchDigest(ctx context.Context, ref imageRef) (string, error) {
-	if ref.registry == "" || ref.repository == "" || ref.reference == "" {
+	if !isValidImageCoord(ref.registry) || !isValidImageCoord(ref.repository) || !isValidImageCoord(ref.reference) {
 		return "", fmt.Errorf("invalid image reference %q", ref.raw)
+	}
+	if strings.EqualFold(ref.registry, "localhost") {
+		return "", fmt.Errorf("disallowed registry host %q", ref.registry)
 	}
 	manifestURL := fmt.Sprintf("https://%s/v2/%s/manifests/%s", ref.registry, ref.repository, ref.reference)
 	resp, err := client.doHead(ctx, manifestURL, "")
@@ -207,7 +273,7 @@ func (client *registryClient) fetchBearerToken(ctx context.Context, challenge st
 		Token       string `json:"token"`
 		AccessToken string `json:"access_token"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxBearerTokenBodyBytes)).Decode(&payload); err != nil {
 		return "", err
 	}
 	if payload.Token != "" {
@@ -521,8 +587,11 @@ func (manager *Manager) UpdateContainer(ctx context.Context, id string) error {
 	if !canUpdate {
 		return fmt.Errorf("%w: %s", ErrUpdateNotAllowed, reason)
 	}
-	if serviceName == "" {
-		return fmt.Errorf("%w: container is missing com.docker.compose.service label", ErrUpdateNotAllowed)
+	if !projectNamePattern.MatchString(projectName) {
+		return fmt.Errorf("%w: container has invalid com.docker.compose.project label", ErrUpdateNotAllowed)
+	}
+	if !serviceNamePattern.MatchString(serviceName) {
+		return fmt.Errorf("%w: container has invalid or missing com.docker.compose.service label", ErrUpdateNotAllowed)
 	}
 	lock := manager.projectLock(projectName)
 	if !lock.TryLock() {

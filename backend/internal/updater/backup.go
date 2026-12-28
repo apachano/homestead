@@ -106,7 +106,7 @@ func addComposeFiles(tarWriter *tar.Writer, appsDir string) error {
 		return fmt.Errorf("read apps directory: %w", err)
 	}
 	for _, entry := range entries {
-		if !entry.IsDir() {
+		if !entry.IsDir() || entry.Type()&os.ModeSymlink != 0 {
 			continue
 		}
 		composePath := filepath.Join(appsDir, entry.Name(), "docker-compose.yml")
@@ -118,9 +118,9 @@ func addComposeFiles(tarWriter *tar.Writer, appsDir string) error {
 	return nil
 }
 
-// addFileIfExists copies a regular file into the tar archive when it exists.
+// addFileIfExists copies a regular non-symlink file into the tar archive when it exists.
 func addFileIfExists(tarWriter *tar.Writer, sourcePath string, archiveName string) error {
-	info, err := os.Stat(sourcePath)
+	info, err := os.Lstat(sourcePath)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}

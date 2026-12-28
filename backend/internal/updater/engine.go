@@ -277,6 +277,13 @@ func (engine *Engine) ApplyForChannel(ctx context.Context, targetVersion string,
 		return engine.failBeforeSwap(manifest.Version, fmt.Errorf("manifest has no artifact for %s", engine.cfg.Platform), emit)
 	}
 	oldVersion := readSymlinkVersion(filepath.Join(engine.cfg.BaseDir, "current"))
+	if manifest.MinSupportedVersion != "" && oldVersion != "" {
+		if cmp, cmpErr := CompareVersions(oldVersion, manifest.MinSupportedVersion); cmpErr == nil && cmp < 0 {
+			return engine.failBeforeSwap(manifest.Version,
+				fmt.Errorf("current version %s is older than minimum supported version %s for %s",
+					oldVersion, manifest.MinSupportedVersion, manifest.Version), emit)
+		}
+	}
 	preHealth, err := engine.checkPreconditions(ctx)
 	if err != nil {
 		return engine.failBeforeSwap(manifest.Version, err, emit)
@@ -329,6 +336,14 @@ func (engine *Engine) InstallLocal(ctx context.Context, sourcePath string, targe
 	}
 	if targetVersion == "" {
 		targetVersion = detected
+	}
+	if !isSafeVersionLabel(targetVersion) {
+		return engine.failBeforeSwap(targetVersion, fmt.Errorf("invalid target release version %q", targetVersion), emit)
+	}
+	releasesDir := filepath.Clean(filepath.Join(engine.cfg.BaseDir, "releases"))
+	destDir := filepath.Clean(filepath.Join(releasesDir, targetVersion))
+	if rel, relErr := filepath.Rel(releasesDir, destDir); relErr != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+		return engine.failBeforeSwap(targetVersion, fmt.Errorf("invalid target release path for %q", targetVersion), emit)
 	}
 	return engine.activateAndVerify(ctx, activateOptions{
 		oldVersion:         oldVersion,
@@ -984,15 +999,19 @@ type execSmokeTester struct {
 
 func (tester execSmokeTester) VerifyVersion(ctx context.Context, binaryPath string) (string, error) {
 	cmd := exec.CommandContext(ctx, binaryPath, "-version")
+	cmd.Env = []string{"PATH=/usr/bin:/bin", "HOME=/nonexistent"}
 	if os.Geteuid() == 0 {
-		if acct, err := user.Lookup(tester.serviceUser); err == nil {
-			uid, errA := strconv.Atoi(acct.Uid)
-			gid, errB := strconv.Atoi(acct.Gid)
-			if errA == nil && errB == nil {
-				cmd.SysProcAttr = &syscall.SysProcAttr{
-					Credential: &syscall.Credential{Uid: uint32(uid), Gid: uint32(gid)},
-				}
-			}
+		acct, err := user.Lookup(tester.serviceUser)
+		if err != nil {
+			return "", fmt.Errorf("look up unprivileged service user %q for smoke test: %w", tester.serviceUser, err)
+		}
+		uid, errA := strconv.ParseUint(acct.Uid, 10, 32)
+		gid, errB := strconv.ParseUint(acct.Gid, 10, 32)
+		if errA != nil || errB != nil {
+			return "", fmt.Errorf("invalid UID/GID for service user %q", tester.serviceUser)
+		}
+		cmd.SysProcAttr = &syscall.SysProcAttr{
+			Credential: &syscall.Credential{Uid: uint32(uid), Gid: uint32(gid)},
 		}
 	}
 	output, err := cmd.Output()
@@ -1007,4 +1026,16 @@ func (tester execSmokeTester) VerifyVersion(ctx context.Context, binaryPath stri
 		return "", errors.New("binary reported empty version")
 	}
 	return info.Version, nil
+}
+
+// isSafeVersionLabel rejects path separators, traversal segments, and empty labels.
+func isSafeVersionLabel(raw string) bool {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || trimmed == "." || trimmed == ".." {
+		return false
+	}
+	if strings.Contains(trimmed, "..") || strings.ContainsAny(trimmed, `/\ \t\r\n`) {
+		return false
+	}
+	return filepath.Base(trimmed) == trimmed
 }

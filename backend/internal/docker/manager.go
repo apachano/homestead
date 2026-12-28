@@ -557,6 +557,9 @@ func (manager *Manager) ReadContainerCompose(ctx context.Context, id string) (st
 	var builder strings.Builder
 	remaining := int64(maxComposeBytes)
 	for index, file := range files {
+		if manager.isInsideHomesteadDataDir(file) {
+			return "", "Compose file is inside Homestead's managed data directory.", nil
+		}
 		source, openErr := os.Open(file)
 		if openErr != nil {
 			return "", "No accessible Compose file found for this container.", nil
@@ -609,7 +612,7 @@ func (manager *Manager) ReadImportedCompose(projectName string) (string, error) 
 		return "", ErrContainerNotFound
 	}
 	imported, exists := manager.state.Snapshot().ImportedProjects[projectName]
-	if !exists {
+	if !exists || !isSafePathSegment(imported.AppName) {
 		return "", ErrContainerNotFound
 	}
 	composePath := filepath.Join(manager.cfg.DataDir, "imports", imported.AppName, "docker-compose.yml")
@@ -743,6 +746,9 @@ func (manager *Manager) DeleteImportedProject(ctx context.Context, projectName s
 
 // cleanupImportedProject removes the stored Compose copy before clearing the persisted import record.
 func (manager *Manager) cleanupImportedProject(projectName, appName string) error {
+	if !isSafePathSegment(appName) {
+		return fmt.Errorf("invalid imported app directory name %q", appName)
+	}
 	importDir := filepath.Join(manager.cfg.DataDir, "imports", appName)
 	if err := os.RemoveAll(importDir); err != nil {
 		return fmt.Errorf("remove imported project directory %s: %w", importDir, err)
@@ -751,6 +757,34 @@ func (manager *Manager) cleanupImportedProject(projectName, appName string) erro
 		return fmt.Errorf("delete imported project state %s: %w", projectName, err)
 	}
 	return nil
+}
+
+// isSafePathSegment ensures name is a single directory segment with no traversal.
+func isSafePathSegment(name string) bool {
+	return name != "" && name != "." && name != ".." &&
+		!strings.ContainsAny(name, `/\`) && filepath.Base(name) == name
+}
+
+// isInsideHomesteadDataDir reports whether file resides under Homestead's managed apps or imports trees.
+func (manager *Manager) isInsideHomesteadDataDir(file string) bool {
+	if manager.cfg.DataDir == "" {
+		return false
+	}
+	target, err := canonicalPath(file)
+	if err != nil {
+		return false
+	}
+	for _, sub := range []string{"apps", "imports"} {
+		root, rootErr := canonicalPath(filepath.Join(manager.cfg.DataDir, sub))
+		if rootErr != nil {
+			continue
+		}
+		rel, relErr := filepath.Rel(root, target)
+		if relErr == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+			return true
+		}
+	}
+	return false
 }
 
 // isManagedAppContainer verifies that a container's Compose metadata matches the persisted Homestead app workspace.
