@@ -1005,8 +1005,8 @@ func (tester execSmokeTester) VerifyVersion(ctx context.Context, binaryPath stri
 		if err != nil {
 			return "", fmt.Errorf("look up unprivileged service user %q for smoke test: %w", tester.serviceUser, err)
 		}
-		uid, errA := strconv.Atoi(acct.Uid)
-		gid, errB := strconv.Atoi(acct.Gid)
+		uid, errA := strconv.ParseUint(acct.Uid, 10, 32)
+		gid, errB := strconv.ParseUint(acct.Gid, 10, 32)
 		if errA != nil || errB != nil {
 			return "", fmt.Errorf("invalid UID/GID for service user %q", tester.serviceUser)
 		}

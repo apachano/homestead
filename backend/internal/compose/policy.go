@@ -383,64 +383,85 @@ func validateEnvFiles(serviceName string, value interface{}, appDir string) erro
 	}
 }
 
-// resolveWithExistingAncestor resolves symlinks on the deepest existing ancestor
-// so non-existent paths beneath symlinked directories cannot escape appDir.
-func resolveWithExistingAncestor(path string) (string, error) {
-	abs, err := filepath.Abs(path)
+// isWithinDir reports whether target is equal to or nested beneath baseDir lexically.
+func isWithinDir(baseDir, target string) bool {
+	relative, err := filepath.Rel(baseDir, target)
 	if err != nil {
-		return "", err
+		return false
 	}
-	clean := filepath.Clean(abs)
-	if linfo, err := os.Lstat(clean); err == nil {
-		if linfo.Mode()&os.ModeSymlink != 0 {
-			resolved, evalErr := filepath.EvalSymlinks(clean)
-			if evalErr != nil {
-				return "", fmt.Errorf("dangling symlink")
-			}
-			return resolved, nil
-		}
-		return filepath.EvalSymlinks(clean)
-	}
-	var tail []string
-	cur := clean
-	for {
-		parent := filepath.Dir(cur)
-		if parent == cur {
-			return clean, nil
-		}
-		tail = append([]string{filepath.Base(cur)}, tail...)
-		cur = parent
-		if _, err := os.Lstat(cur); err == nil {
-			resolvedBase, evalErr := filepath.EvalSymlinks(cur)
-			if evalErr != nil {
-				return "", fmt.Errorf("dangling symlink ancestor")
-			}
-			parts := append([]string{resolvedBase}, tail...)
-			return filepath.Clean(filepath.Join(parts...)), nil
-		}
-	}
+	return relative != ".." && !strings.HasPrefix(relative, ".."+string(os.PathSeparator))
 }
 
 // ensureWithinAppDir rejects absolute or relative paths (including symlinks) that escape appDir.
+// It validates lexical containment before touching the filesystem, then checks every existing
+// path segment beneath appDir so symlinked or dangling ancestors cannot escape.
 func ensureWithinAppDir(serviceName, kind, rawPath, appDir string) error {
-	source := rawPath
-	if !filepath.IsAbs(source) {
-		source = filepath.Join(appDir, source)
-	}
-	resolvedSource, err := resolveWithExistingAncestor(source)
-	if err != nil {
-		return fmt.Errorf("service %q %s cannot be resolved", serviceName, kind)
-	}
-	if resolvedSource == "/var/run/docker.sock" || resolvedSource == "/run/docker.sock" {
-		return fmt.Errorf("service %q cannot mount the Docker socket", serviceName)
-	}
-	resolvedAppDir, err := resolveWithExistingAncestor(appDir)
+	absAppDir, err := filepath.Abs(appDir)
 	if err != nil {
 		return fmt.Errorf("service %q app directory cannot be resolved", serviceName)
 	}
-	relative, err := filepath.Rel(resolvedAppDir, resolvedSource)
-	if err != nil || relative == ".." || strings.HasPrefix(relative, ".."+string(os.PathSeparator)) {
+	absAppDir = filepath.Clean(absAppDir)
+
+	source := rawPath
+	if !filepath.IsAbs(source) {
+		source = filepath.Join(absAppDir, source)
+	}
+	absSource, err := filepath.Abs(source)
+	if err != nil {
+		return fmt.Errorf("service %q %s cannot be resolved", serviceName, kind)
+	}
+	absSource = filepath.Clean(absSource)
+
+	if absSource == "/var/run/docker.sock" || absSource == "/run/docker.sock" {
+		return fmt.Errorf("service %q cannot mount the Docker socket", serviceName)
+	}
+	// Reject escapes lexically before calling os.Lstat or filepath.EvalSymlinks.
+	if !isWithinDir(absAppDir, absSource) {
 		return fmt.Errorf("service %q %s must stay within the app directory", serviceName, kind)
+	}
+
+	resolvedAppDir := absAppDir
+	if evaluated, evalErr := filepath.EvalSymlinks(absAppDir); evalErr == nil {
+		resolvedAppDir = filepath.Clean(evaluated)
+	}
+
+	rel, err := filepath.Rel(absAppDir, absSource)
+	if err != nil || rel == "." {
+		return nil
+	}
+	current := resolvedAppDir
+	for _, segment := range strings.Split(rel, string(os.PathSeparator)) {
+		if segment == "" || segment == "." {
+			continue
+		}
+		if segment == ".." {
+			return fmt.Errorf("service %q %s must stay within the app directory", serviceName, kind)
+		}
+		candidate := filepath.Join(current, segment)
+		info, lstatErr := os.Lstat(candidate)
+		if lstatErr != nil {
+			if os.IsNotExist(lstatErr) {
+				// Remaining segments do not exist yet, and current is already verified inside resolvedAppDir.
+				return nil
+			}
+			return fmt.Errorf("service %q %s cannot be resolved", serviceName, kind)
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			target, evalErr := filepath.EvalSymlinks(candidate)
+			if evalErr != nil {
+				return fmt.Errorf("service %q %s cannot be resolved", serviceName, kind)
+			}
+			target = filepath.Clean(target)
+			if target == "/var/run/docker.sock" || target == "/run/docker.sock" {
+				return fmt.Errorf("service %q cannot mount the Docker socket", serviceName)
+			}
+			if !isWithinDir(resolvedAppDir, target) {
+				return fmt.Errorf("service %q %s must stay within the app directory", serviceName, kind)
+			}
+			current = target
+			continue
+		}
+		current = candidate
 	}
 	return nil
 }
