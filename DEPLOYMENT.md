@@ -45,12 +45,12 @@ Optional overrides live in `/etc/homestead/update.conf`:
 HOMESTEAD_UPDATE_ENABLED=true
 HOMESTEAD_UPDATE_CHANNEL=stable # or beta
 # Optional override; defaults to /releases/latest/download/manager-release.json (stable)
-# or /releases/download/beta/manager-release-beta.json (beta).
+# or /releases/download/channel-beta/manager-release-beta.json (beta).
 # HOMESTEAD_UPDATE_MANIFEST_URL=https://github.com/apachano/homestead/releases/latest/download/manager-release.json
 HOMESTEAD_UPDATE_CHECK_INTERVAL=6h
 ```
 
-Versioning uses strict semver: current baseline is `0.0.0`, first release is `v0.1.0` (and prerelease tags such as `v0.1.0-beta.1` automatically publish to the `beta` channel).
+Versioning uses strict semver (latest stable release is `v0.2.0`; prerelease tags such as `v0.3.0-beta.1` automatically publish to the `beta` channel).
 
 Emergency CLI commands on the host:
 

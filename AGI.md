@@ -110,7 +110,7 @@ If it is not in context, re-read it before proceeding.
 ## Rule priority
 When rules conflict, prioritize:
 1. Correctness and preventing bugs
-3. Following STYLE_GUIDE.md
-2. Maintaining existing functionality
+2. Following STYLE_GUIDE.md
+3. Maintaining existing functionality
 4. Minimizing scope of changes
 5. Code cleanliness

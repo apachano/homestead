@@ -28,11 +28,18 @@ describe('AppComposePanel', () => {
     });
 
     render(() => (
-      <AppComposePanel kind="managed" identifier="nginx-demo" busy={() => false} onApplied={vi.fn()} />
+      <AppComposePanel
+        kind="managed"
+        identifier="nginx-demo"
+        busy={() => false}
+        onApplied={vi.fn()}
+      />
     ));
 
     expect(await screen.findByText('Managed by Marketplace — detach to customize')).toBeTruthy();
-    const editor = screen.getByRole('textbox', { name: 'docker-compose.yml' }) as HTMLTextAreaElement;
+    const editor = screen.getByRole('textbox', {
+      name: 'docker-compose.yml',
+    }) as HTMLTextAreaElement;
     expect(editor.readOnly).toBe(true);
     expect(screen.queryByRole('button', { name: 'Save & Apply' })).toBeNull();
   });
@@ -54,7 +61,9 @@ describe('AppComposePanel', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save & Apply' }));
 
     await waitFor(() => {
-      expect(screen.getByRole('alert').textContent).toContain('service "web" key "privileged" is denied');
+      expect(screen.getByRole('alert').textContent).toContain(
+        'service "web" key "privileged" is denied',
+      );
     });
   });
 
@@ -70,7 +79,9 @@ describe('AppComposePanel', () => {
       <AppComposePanel kind="imported" identifier="pantry" busy={() => false} onApplied={vi.fn()} />
     ));
 
-    expect(await screen.findByText('Imported project — edit the original file on disk')).toBeTruthy();
+    expect(
+      await screen.findByText('Imported project — edit the original file on disk'),
+    ).toBeTruthy();
     expect(api.getImportCompose).toHaveBeenCalledWith('pantry', expect.any(AbortSignal));
   });
 
@@ -93,21 +104,29 @@ describe('AppComposePanel', () => {
       <AppComposePanel kind="managed" identifier="custom" busy={busy} onApplied={vi.fn()} />
     ));
 
-    const editor = await screen.findByRole('textbox', { name: 'docker-compose.yml' }) as HTMLTextAreaElement;
+    const editor = (await screen.findByRole('textbox', {
+      name: 'docker-compose.yml',
+    })) as HTMLTextAreaElement;
     fireEvent.input(editor, { target: { value: 'services:\n  web:\n    image: nginx:1.27\n' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save & Apply' }));
 
     await waitFor(() => expect(api.updateAppCompose).toHaveBeenCalledTimes(1));
     expect(screen.getByRole('status').textContent).toContain('Applying changes');
-    expect((screen.getByRole('button', { name: 'Applying...' }) as HTMLButtonElement).disabled).toBe(true);
-    expect((screen.getByRole('textbox', { name: 'docker-compose.yml' }) as HTMLTextAreaElement).readOnly).toBe(true);
+    expect(
+      (screen.getByRole('button', { name: 'Applying...' }) as HTMLButtonElement).disabled,
+    ).toBe(true);
+    expect(
+      (screen.getByRole('textbox', { name: 'docker-compose.yml' }) as HTMLTextAreaElement).readOnly,
+    ).toBe(true);
 
     setBusy(true);
     setBusy(false);
 
     await waitFor(() => expect(api.getAppCompose).toHaveBeenCalledTimes(2));
     await waitFor(() => {
-      const currentEditor = screen.getByRole('textbox', { name: 'docker-compose.yml' }) as HTMLTextAreaElement;
+      const currentEditor = screen.getByRole('textbox', {
+        name: 'docker-compose.yml',
+      }) as HTMLTextAreaElement;
       expect(currentEditor.value).toBe('services:\n  web:\n    image: nginx:1.25\n');
     });
   });
@@ -121,12 +140,21 @@ describe('AppComposePanel', () => {
     });
 
     render(() => (
-      <AppComposePanel kind="container" identifier="a1b2c3d4e5f6" busy={() => false} onApplied={vi.fn()} />
+      <AppComposePanel
+        kind="container"
+        identifier="a1b2c3d4e5f6"
+        busy={() => false}
+        onApplied={vi.fn()}
+      />
     ));
 
-    expect(await screen.findByText('No accessible Compose file found for this container.')).toBeTruthy();
+    expect(
+      await screen.findByText('No accessible Compose file found for this container.'),
+    ).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Copy' })).toBeNull();
-    const editor = screen.getByRole('textbox', { name: 'docker-compose.yml' }) as HTMLTextAreaElement;
+    const editor = screen.getByRole('textbox', {
+      name: 'docker-compose.yml',
+    }) as HTMLTextAreaElement;
     expect(editor.readOnly).toBe(true);
     expect(editor.value).toBe('');
   });

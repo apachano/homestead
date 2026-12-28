@@ -54,7 +54,7 @@ Useful checks:
   `make uat-down` removes them.
 
 The UAT commands require the manager and Docker socket proxy to be running.
-They use `alpine:3.20` and only create resources named `uat-*` or
+They use `alpine:3.23` and only create resources named `uat-*` or
 `homestead-uat-*`. If you import the compatible UAT project, its saved
 Homestead import record is intentionally retained after `make uat-down`; each
 `make uat-up` uses a fresh Compose project name for repeatable import checks.

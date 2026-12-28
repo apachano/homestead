@@ -1,14 +1,28 @@
 import { isRecord } from '@/utils/typeGuards';
 
 /** Docker container states included in telemetry snapshots. */
-export const CONTAINER_STATUSES = ['created', 'running', 'paused', 'restarting', 'removing', 'exited', 'dead'] as const;
+export const CONTAINER_STATUSES = [
+  'created',
+  'running',
+  'paused',
+  'restarting',
+  'removing',
+  'exited',
+  'dead',
+] as const;
 /** Union of container states exposed by the telemetry API. */
 export type ContainerStatus = (typeof CONTAINER_STATUSES)[number];
 /** In-flight action shown for a discovered Docker container. */
-export type ContainerOperation = 'starting' | 'stopping' | 'restarting' | 'updating' | 'importing' | 'deleting';
+export type ContainerOperation =
+  'starting' | 'stopping' | 'restarting' | 'updating' | 'importing' | 'deleting';
 
 /** Registry image update statuses returned by the container update checker. */
-export const CONTAINER_UPDATE_STATUSES = ['unknown', 'up_to_date', 'available', 'unavailable'] as const;
+export const CONTAINER_UPDATE_STATUSES = [
+  'unknown',
+  'up_to_date',
+  'available',
+  'unavailable',
+] as const;
 /** Union of image update check statuses. */
 export type ContainerUpdateStatus = (typeof CONTAINER_UPDATE_STATUSES)[number];
 
@@ -66,7 +80,8 @@ export interface ContainerDetails {
  * @returns Whether every container telemetry field has a valid runtime type.
  */
 export function isContainerTelemetry(value: unknown): value is ContainerTelemetry {
-  return isRecord(value) &&
+  return (
+    isRecord(value) &&
     typeof value.id === 'string' &&
     typeof value.name === 'string' &&
     (value.image === undefined || typeof value.image === 'string') &&
@@ -76,11 +91,15 @@ export function isContainerTelemetry(value: unknown): value is ContainerTelemetr
     CONTAINER_STATUSES.some((status) => status === value.status) &&
     typeof value.can_import === 'boolean' &&
     (value.can_delete === undefined || typeof value.can_delete === 'boolean') &&
-    (value.delete_disabled_reason === undefined || typeof value.delete_disabled_reason === 'string') &&
+    (value.delete_disabled_reason === undefined ||
+      typeof value.delete_disabled_reason === 'string') &&
     (value.can_update === undefined || typeof value.can_update === 'boolean') &&
-    (value.update_disabled_reason === undefined || typeof value.update_disabled_reason === 'string') &&
-    (value.update_scope === undefined || CONTAINER_UPDATE_SCOPES.some((scope) => scope === value.update_scope)) &&
-    (value.update_status === undefined || CONTAINER_UPDATE_STATUSES.some((status) => status === value.update_status)) &&
+    (value.update_disabled_reason === undefined ||
+      typeof value.update_disabled_reason === 'string') &&
+    (value.update_scope === undefined ||
+      CONTAINER_UPDATE_SCOPES.some((scope) => scope === value.update_scope)) &&
+    (value.update_status === undefined ||
+      CONTAINER_UPDATE_STATUSES.some((status) => status === value.update_status)) &&
     (value.update_checked_at === undefined || typeof value.update_checked_at === 'string') &&
     (value.update_message === undefined || typeof value.update_message === 'string') &&
     (value.update_in_progress === undefined || typeof value.update_in_progress === 'boolean') &&
@@ -91,5 +110,6 @@ export function isContainerTelemetry(value: unknown): value is ContainerTelemetr
     typeof value.network_rx_bytes === 'number' &&
     Number.isFinite(value.network_rx_bytes) &&
     typeof value.network_tx_bytes === 'number' &&
-    Number.isFinite(value.network_tx_bytes);
+    Number.isFinite(value.network_tx_bytes)
+  );
 }

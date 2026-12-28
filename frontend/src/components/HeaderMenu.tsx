@@ -40,7 +40,11 @@ export function HeaderMenu(props: HeaderMenuProps): JSX.Element {
   };
 
   const handlePointerDown = (event: PointerEvent): void => {
-    if (containerElement && event.target instanceof Node && !containerElement.contains(event.target)) {
+    if (
+      containerElement &&
+      event.target instanceof Node &&
+      !containerElement.contains(event.target)
+    ) {
       closeMenu();
     }
   };
@@ -92,12 +96,7 @@ export function HeaderMenu(props: HeaderMenuProps): JSX.Element {
           >
             {updatesLabel()}
           </button>
-          <button
-            type="button"
-            role="menuitem"
-            class={styles.menuItem}
-            onClick={handleToggleTheme}
-          >
+          <button type="button" role="menuitem" class={styles.menuItem} onClick={handleToggleTheme}>
             {props.mode() === 'dark' ? 'Light' : 'Dark'} theme
           </button>
         </div>

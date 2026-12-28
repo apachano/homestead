@@ -10,7 +10,8 @@ const FOCUSABLE_SELECTOR =
  * @returns A ref callback for the dialog element.
  */
 export function useFocusTrap(onClose: () => void): (element: HTMLElement) => void {
-  const previouslyFocused = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  const previouslyFocused =
+    document.activeElement instanceof HTMLElement ? document.activeElement : null;
   let dialogElement: HTMLElement | undefined;
 
   /** Returns true when this dialog is the top-most open dialog in DOM order. */
@@ -29,7 +30,9 @@ export function useFocusTrap(onClose: () => void): (element: HTMLElement) => voi
     }
     if (event.key !== 'Tab' || !dialogElement) return;
 
-    const focusableElements = Array.from(dialogElement.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR));
+    const focusableElements = Array.from(
+      dialogElement.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR),
+    );
     const firstElement = focusableElements[0];
     const lastElement = focusableElements[focusableElements.length - 1];
     if (!firstElement || !lastElement) {
@@ -37,10 +40,16 @@ export function useFocusTrap(onClose: () => void): (element: HTMLElement) => voi
       dialogElement.focus();
       return;
     }
-    if (event.shiftKey && (document.activeElement === firstElement || !dialogElement.contains(document.activeElement))) {
+    if (
+      event.shiftKey &&
+      (document.activeElement === firstElement || !dialogElement.contains(document.activeElement))
+    ) {
       event.preventDefault();
       lastElement.focus();
-    } else if (!event.shiftKey && (document.activeElement === lastElement || !dialogElement.contains(document.activeElement))) {
+    } else if (
+      !event.shiftKey &&
+      (document.activeElement === lastElement || !dialogElement.contains(document.activeElement))
+    ) {
       event.preventDefault();
       firstElement.focus();
     }

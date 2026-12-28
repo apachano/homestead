@@ -116,9 +116,8 @@ jobs:
         working-directory: frontend
         run: npm run lint
 
-      - name: Format check (advisory until PR D formatting pass)
+      - name: Format check
         working-directory: frontend
-        continue-on-error: true
         run: npm run format:check
 
       - name: Test

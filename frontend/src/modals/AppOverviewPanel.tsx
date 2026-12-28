@@ -105,14 +105,16 @@ export function AppOverviewPanel(props: AppOverviewPanelProps): JSX.Element {
   };
 
   const sortedContainers = (): ContainerTelemetry[] =>
-    [...props.containers()].sort((left, right) =>
-      left.name.localeCompare(right.name) || left.id.localeCompare(right.id),
+    [...props.containers()].sort(
+      (left, right) => left.name.localeCompare(right.name) || left.id.localeCompare(right.id),
     );
 
   return (
     <div class={styles.overview}>
       <Show when={props.actionNotice?.()}>
-        <div class={sharedStyles.calloutInfo} role="status">{props.actionNotice?.()}</div>
+        <div class={sharedStyles.calloutInfo} role="status">
+          {props.actionNotice?.()}
+        </div>
       </Show>
       <Show when={props.app?.()?.update_error}>
         <div class={sharedStyles.calloutDanger} role="alert">
@@ -141,7 +143,10 @@ export function AppOverviewPanel(props: AppOverviewPanelProps): JSX.Element {
         {(app) => (
           <div class={styles.configuration}>
             <h3>Configuration</h3>
-            <p>Set the local address and the port already published to 127.0.0.1 by the app's Compose file.</p>
+            <p>
+              Set the local address and the port already published to 127.0.0.1 by the app's Compose
+              file.
+            </p>
             <p class={styles.currentAddress}>
               <span class={styles.currentAddressLabel}>Current address</span>
               <Show
@@ -187,8 +192,16 @@ export function AppOverviewPanel(props: AppOverviewPanelProps): JSX.Element {
                 {isSaving() ? 'Saving...' : 'Save configuration'}
               </button>
             </Show>
-            <Show when={error()}><p class={styles.errorMessage} role="alert">{error()}</p></Show>
-            <Show when={saved()}><p class={styles.successMessage} role="status">Configuration saved.</p></Show>
+            <Show when={error()}>
+              <p class={styles.errorMessage} role="alert">
+                {error()}
+              </p>
+            </Show>
+            <Show when={saved()}>
+              <p class={styles.successMessage} role="status">
+                Configuration saved.
+              </p>
+            </Show>
           </div>
         )}
       </Show>
@@ -202,11 +215,14 @@ export function AppOverviewPanel(props: AppOverviewPanelProps): JSX.Element {
           <div class={styles.containerList}>
             <For each={sortedContainers()}>
               {(container) => {
-                const operation = (): ContainerOperation | undefined => props.pendingContainers()[container.id];
+                const operation = (): ContainerOperation | undefined =>
+                  props.pendingContainers()[container.id];
                 const isUpdating = (): boolean =>
                   operation() === 'updating' || container.update_in_progress === true;
-                const isContainerBusy = (): boolean => operation() !== undefined || container.update_in_progress === true;
-                const isActive = (): boolean => container.status === 'running' || container.status === 'paused';
+                const isContainerBusy = (): boolean =>
+                  operation() !== undefined || container.update_in_progress === true;
+                const isActive = (): boolean =>
+                  container.status === 'running' || container.status === 'paused';
                 const canToggle = (): boolean =>
                   container.status !== 'restarting' && container.status !== 'removing';
                 const toggleLabel = (): string => {
@@ -231,7 +247,10 @@ export function AppOverviewPanel(props: AppOverviewPanelProps): JSX.Element {
                         <span class={statusPillClass()}>
                           {isUpdating() ? 'updating' : container.status}
                         </span>
-                        <UpdateStatusPill status={container.update_status} message={container.update_message} />
+                        <UpdateStatusPill
+                          status={container.update_status}
+                          message={container.update_message}
+                        />
                       </div>
                       <p class={styles.containerRowMetaLine}>
                         <Show when={container.image}>
@@ -263,10 +282,22 @@ export function AppOverviewPanel(props: AppOverviewPanelProps): JSX.Element {
                       <Show when={props.onUpdateContainer}>
                         <button
                           type="button"
-                          class={container.update_status === 'available' ? sharedStyles.primaryAction : sharedStyles.secondaryAction}
+                          class={
+                            container.update_status === 'available'
+                              ? sharedStyles.primaryAction
+                              : sharedStyles.secondaryAction
+                          }
                           aria-label={`${isUpdating() ? 'Updating' : 'Update'} ${container.name}`}
-                          title={container.can_update === false ? container.update_disabled_reason : undefined}
-                          disabled={isContainerBusy() || !props.dockerReachable() || container.can_update === false}
+                          title={
+                            container.can_update === false
+                              ? container.update_disabled_reason
+                              : undefined
+                          }
+                          disabled={
+                            isContainerBusy() ||
+                            !props.dockerReachable() ||
+                            container.can_update === false
+                          }
                           onClick={() => props.onUpdateContainer?.(container)}
                         >
                           {isUpdating() ? 'Updating...' : 'Update'}
@@ -294,17 +325,25 @@ export function AppOverviewPanel(props: AppOverviewPanelProps): JSX.Element {
 
       <div class={styles.lifecycle}>
         <h3>App actions</h3>
-        <Show when={props.app?.()?.source === 'marketplace' && props.app?.()?.marketplace_upgrade_available}>
+        <Show
+          when={
+            props.app?.()?.source === 'marketplace' && props.app?.()?.marketplace_upgrade_available
+          }
+        >
           <div class={sharedStyles.calloutInfo}>
             Marketplace upgrade available:{' '}
-            <b>v{props.app?.()?.marketplace_version} → v{props.app?.()?.marketplace_latest_version}</b>.
+            <b>
+              v{props.app?.()?.marketplace_version} → v{props.app?.()?.marketplace_latest_version}
+            </b>
+            .
           </div>
         </Show>
         <div class={styles.actions}>
           <Show when={props.app?.()}>
             {(app) => {
               const isStopped = (): boolean => app().status === 'stopped';
-              const canToggle = (): boolean => app().status === 'running' || app().status === 'stopped';
+              const canToggle = (): boolean =>
+                app().status === 'running' || app().status === 'stopped';
               const handleToggleApp = (): void => {
                 if (isStopped()) props.onStart?.();
                 else props.onStop?.();
@@ -322,12 +361,20 @@ export function AppOverviewPanel(props: AppOverviewPanelProps): JSX.Element {
                   <button
                     type="button"
                     class={sharedStyles.secondaryAction}
-                    disabled={props.busy() || !props.dockerReachable() || app().status !== 'running'}
+                    disabled={
+                      props.busy() || !props.dockerReachable() || app().status !== 'running'
+                    }
                     onClick={props.onRestart}
                   >
                     Restart
                   </button>
-                  <Show when={app().source === 'marketplace' && app().marketplace_upgrade_available && props.onUpgradeMarketplace}>
+                  <Show
+                    when={
+                      app().source === 'marketplace' &&
+                      app().marketplace_upgrade_available &&
+                      props.onUpgradeMarketplace
+                    }
+                  >
                     <button
                       type="button"
                       class={sharedStyles.primaryAction}
@@ -341,7 +388,11 @@ export function AppOverviewPanel(props: AppOverviewPanelProps): JSX.Element {
                     <button
                       type="button"
                       class={sharedStyles.secondaryAction}
-                      disabled={props.busy() || !props.dockerReachable() || props.isCheckingUpdates?.() === true}
+                      disabled={
+                        props.busy() ||
+                        !props.dockerReachable() ||
+                        props.isCheckingUpdates?.() === true
+                      }
                       onClick={props.onCheckUpdates}
                     >
                       {props.isCheckingUpdates?.() ? 'Checking...' : 'Check for updates'}
@@ -351,16 +402,22 @@ export function AppOverviewPanel(props: AppOverviewPanelProps): JSX.Element {
                     <button
                       type="button"
                       class={sharedStyles.secondaryAction}
-                      title={app().source === 'marketplace'
-                        ? 'Managed by Marketplace — use app upgrades or detach to customize'
-                        : undefined}
-                      disabled={props.busy() || !props.dockerReachable() || app().source === 'marketplace'}
+                      title={
+                        app().source === 'marketplace'
+                          ? 'Managed by Marketplace — use app upgrades or detach to customize'
+                          : undefined
+                      }
+                      disabled={
+                        props.busy() || !props.dockerReachable() || app().source === 'marketplace'
+                      }
                       onClick={props.onUpdate}
                     >
                       Update app
                     </button>
                   </Show>
-                  <Show when={app().source === 'marketplace' && props.onDetach && !isConfirmingDetach()}>
+                  <Show
+                    when={app().source === 'marketplace' && props.onDetach && !isConfirmingDetach()}
+                  >
                     <button
                       type="button"
                       class={sharedStyles.secondaryAction}
@@ -387,9 +444,9 @@ export function AppOverviewPanel(props: AppOverviewPanelProps): JSX.Element {
         <Show when={props.app?.()?.source === 'marketplace' && isConfirmingDetach()}>
           <div class={sharedStyles.calloutNotice} role="alert">
             <p class={styles.mutedMessage}>
-              Detaching converts <b>{props.app?.()?.app_name}</b> into a custom app. You will be able to
-              edit its Compose file and refresh container images directly, and future Marketplace catalog
-              upgrades will no longer overwrite it.
+              Detaching converts <b>{props.app?.()?.app_name}</b> into a custom app. You will be
+              able to edit its Compose file and refresh container images directly, and future
+              Marketplace catalog upgrades will no longer overwrite it.
             </p>
             <div class={styles.actions}>
               <button
@@ -412,7 +469,9 @@ export function AppOverviewPanel(props: AppOverviewPanelProps): JSX.Element {
           </div>
         </Show>
         <Show when={props.actionError?.()}>
-          <div class={sharedStyles.calloutDanger} role="alert">{props.actionError?.()}</div>
+          <div class={sharedStyles.calloutDanger} role="alert">
+            {props.actionError?.()}
+          </div>
         </Show>
       </div>
     </div>

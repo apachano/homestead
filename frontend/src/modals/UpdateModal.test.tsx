@@ -36,9 +36,13 @@ describe('UpdateModal', () => {
 
     expect(screen.getByText(/Safer updates/)).toBeTruthy();
     expect(screen.getByText(/Waiting for active app operations/)).toBeTruthy();
-    const applyButton = screen.getByRole('button', { name: 'Update to v0.2.0' }) as HTMLButtonElement;
+    const applyButton = screen.getByRole('button', {
+      name: 'Update to v0.2.0',
+    }) as HTMLButtonElement;
     expect(applyButton.disabled).toBe(true);
-    const rollbackButton = screen.getByRole('button', { name: 'Roll back to v0.0.9' }) as HTMLButtonElement;
+    const rollbackButton = screen.getByRole('button', {
+      name: 'Roll back to v0.0.9',
+    }) as HTMLButtonElement;
     expect(rollbackButton.disabled).toBe(true);
   });
 
@@ -52,8 +56,12 @@ describe('UpdateModal', () => {
       />
     ));
 
-    const applyButton = screen.getByRole('button', { name: 'Update to v0.2.0' }) as HTMLButtonElement;
-    const rollbackButton = screen.getByRole('button', { name: 'Roll back to v0.0.9' }) as HTMLButtonElement;
+    const applyButton = screen.getByRole('button', {
+      name: 'Update to v0.2.0',
+    }) as HTMLButtonElement;
+    const rollbackButton = screen.getByRole('button', {
+      name: 'Roll back to v0.0.9',
+    }) as HTMLButtonElement;
     expect(applyButton.disabled).toBe(false);
     expect(rollbackButton.disabled).toBe(false);
   });

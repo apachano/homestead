@@ -43,7 +43,9 @@ export function UpdateContainerModal(props: UpdateContainerModalProps): JSX.Elem
   };
 
   const eyebrowText = (): string =>
-    props.target.kind === 'marketplace-app' ? 'Confirm Marketplace upgrade' : 'Confirm image update';
+    props.target.kind === 'marketplace-app'
+      ? 'Confirm Marketplace upgrade'
+      : 'Confirm image update';
 
   const titleText = (): string => {
     if (props.target.kind === 'marketplace-app') {
@@ -61,7 +63,9 @@ export function UpdateContainerModal(props: UpdateContainerModalProps): JSX.Elem
       return props.target.kind === 'marketplace-app' ? 'Upgrading...' : 'Updating...';
     }
     if (props.target.kind === 'marketplace-app') {
-      return props.target.targetVersion ? `Upgrade to v${props.target.targetVersion}` : 'Upgrade app';
+      return props.target.targetVersion
+        ? `Upgrade to v${props.target.targetVersion}`
+        : 'Upgrade app';
     }
     return props.target.kind === 'app' ? 'Pull & update stack' : 'Pull & update container';
   };
@@ -97,9 +101,13 @@ export function UpdateContainerModal(props: UpdateContainerModalProps): JSX.Elem
             <Show when={props.target.currentVersion && props.target.targetVersion}>
               Version: <b>v{props.target.currentVersion}</b> → <b>v{props.target.targetVersion}</b>
             </Show>
-            <Show when={props.target.image}>Image: <b>{props.target.image}</b></Show>
+            <Show when={props.target.image}>
+              Image: <b>{props.target.image}</b>
+            </Show>
             <Show when={props.target.image && props.target.projectName}> • </Show>
-            <Show when={props.target.projectName}>Compose project: <b>{props.target.projectName}</b></Show>
+            <Show when={props.target.projectName}>
+              Compose project: <b>{props.target.projectName}</b>
+            </Show>
           </p>
         </Show>
 
@@ -114,7 +122,9 @@ export function UpdateContainerModal(props: UpdateContainerModalProps): JSX.Elem
                     : 'Scope: Single container only (docker compose pull <service> && up -d --no-deps <service>)'}
                 </strong>
                 <ul class={styles.riskList}>
-                  <li>Pulls the latest image matching the current tag and recreates the container(s).</li>
+                  <li>
+                    Pulls the latest image matching the current tag and recreates the container(s).
+                  </li>
                   <li>Named volumes and persistent data are preserved.</li>
                   <li>The container will briefly restart while applying the update.</li>
                 </ul>
@@ -123,8 +133,14 @@ export function UpdateContainerModal(props: UpdateContainerModalProps): JSX.Elem
           >
             <strong>Scope: Full Marketplace Compose upgrade</strong>
             <ul class={styles.riskList}>
-              <li>Backs up the current <code>docker-compose.yml</code> before applying the new catalog template.</li>
-              <li>Validates the template against Homestead security policy and restores the previous file automatically if deployment fails.</li>
+              <li>
+                Backs up the current <code>docker-compose.yml</code> before applying the new catalog
+                template.
+              </li>
+              <li>
+                Validates the template against Homestead security policy and restores the previous
+                file automatically if deployment fails.
+              </li>
               <li>Named volumes and persistent app data are preserved.</li>
             </ul>
           </Show>
@@ -135,14 +151,16 @@ export function UpdateContainerModal(props: UpdateContainerModalProps): JSX.Elem
             <strong>Single-container stack update warning</strong>
             <p class={styles.summary}>
               This container belongs to a multi-container Compose stack. Updating it alone with{' '}
-              <code>--no-deps</code> may introduce version mismatches with sibling services (for example,
-              database schemas or shared APIs). Consider updating the whole stack instead.
+              <code>--no-deps</code> may introduce version mismatches with sibling services (for
+              example, database schemas or shared APIs). Consider updating the whole stack instead.
             </p>
           </div>
         </Show>
 
         <Show when={props.error}>
-          <div class={sharedStyles.calloutDanger} role="alert">{props.error}</div>
+          <div class={sharedStyles.calloutDanger} role="alert">
+            {props.error}
+          </div>
         </Show>
 
         <div class={sharedStyles.modalActions}>

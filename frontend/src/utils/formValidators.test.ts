@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 
-import { validateAppName, validateDomain, validatePort, validateServerName } from './formValidators';
+import {
+  validateAppName,
+  validateDomain,
+  validatePort,
+  validateServerName,
+} from './formValidators';
 
 describe('form validators', () => {
   it('accepts valid names and domains', () => {

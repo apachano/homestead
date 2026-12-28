@@ -17,6 +17,3 @@ export const sharedStyles = {
   calloutInfo: styles.calloutInfo,
   fieldError: styles.fieldError,
 } as const;
-
-/** Union of all available shared style role names. */
-export type SharedStyleName = keyof typeof sharedStyles;
