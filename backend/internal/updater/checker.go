@@ -276,12 +276,6 @@ func (checker *Checker) SetChannel(channel string, manifestURL string) {
 	checker.cached = cachedCheck{}
 }
 
-// snapshotConfig reads mutable checker configuration under lock.
-func (checker *Checker) snapshotConfig() (string, string, string, string, []ed25519.PublicKey) {
-	channel, manifestURL, currentVersion, platform, keys, _ := checker.snapshotConfigWithGen()
-	return channel, manifestURL, currentVersion, platform, keys
-}
-
 // snapshotConfigWithGen reads mutable checker configuration and cache generation under lock.
 func (checker *Checker) snapshotConfigWithGen() (string, string, string, string, []ed25519.PublicKey, uint64) {
 	checker.mutex.RLock()
