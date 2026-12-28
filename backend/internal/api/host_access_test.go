@@ -158,7 +158,7 @@ func TestRouterCheckRequest(t *testing.T) {
 				}
 			}
 			router.lanAccess = newFakeLANAccess(t)
-			request := httptest.NewRequest(http.MethodGet, "http://"+test.host+"/api/system", nil)
+			request := httptest.NewRequest(http.MethodGet, "/api/system", nil)
 			request.Host = test.host
 			if test.origin != "" {
 				request.Header.Set("Origin", test.origin)

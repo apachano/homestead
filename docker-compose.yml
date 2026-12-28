@@ -1,25 +1,37 @@
 services:
   docker-socket-proxy:
-    image: tecnativa/docker-socket-proxy:v0.4.1
+    # Trust boundary: any local process/user able to reach 127.0.0.1:2375 can call
+    # the enabled Docker API endpoints below. Restrict host access accordingly.
+    image: tecnativa/docker-socket-proxy:v0.4.1@sha256:3400c429c5f9e1b21d62130fb93b16e2e772d4fb7695bd52fc2b743800b9fe9e
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
     ports:
       - "127.0.0.1:2375:2375"
     environment:
       AUTH: 0
+      BUILD: 0
+      COMMIT: 0
+      CONFIGS: 0
+      DISTRIBUTION: 0
+      EXEC: 0
+      NODES: 0
+      PLUGINS: 0
       SECRETS: 0
+      SERVICES: 0
+      SESSION: 0
       SWARM: 0
       SYSTEM: 0
-      NODES: 0
       TASKS: 0
-      EXEC: 0
-      BUILD: 0
       CONTAINERS: 1
       IMAGES: 1
-      NETWORKS: 1
-      VOLUMES: 1
-      POST: 1
       INFO: 1
+      NETWORKS: 1
       PING: 1
+      POST: 1
       VERSION: 1
+      VOLUMES: 1
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro

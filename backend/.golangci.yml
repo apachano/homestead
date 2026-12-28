@@ -1,0 +1,34 @@
+version: "2"
+
+# Configuration for golangci-lint v2 (pinned to v2.16.0 in CI).
+run:
+  timeout: 5m
+
+linters:
+  default: standard
+  enable:
+    - errcheck
+    - govet
+    - staticcheck
+    - ineffassign
+    - unused
+  settings:
+    errcheck:
+      exclude-functions:
+        - (io.Closer).Close
+        - (io.ReadCloser).Close
+        - (net.Conn).Close
+        - (net.Listener).Close
+        - (*os.File).Close
+        - (*compress/gzip.Reader).Close
+        - os.Remove
+  exclusions:
+    rules:
+      # Error strings intentionally start with proper nouns (Docker, Compose, Homestead).
+      - linters:
+          - staticcheck
+        text: "ST1005:"
+
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0
