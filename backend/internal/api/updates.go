@@ -185,7 +185,9 @@ func (router *Router) handleUpdateStatus(w http.ResponseWriter, r *http.Request)
 			}
 			response.PreviousVersion = snap.PreviousVersion
 			response.LastResult = snap.LastResult
-		} else if !errors.Is(err, updater.ErrUpdaterUnavailable) {
+		} else if errors.Is(err, updater.ErrUpdaterUnavailable) {
+			slog.Warn("updater socket unavailable", "socket", router.cfg.UpdaterSocket, "error", err)
+		} else {
 			slog.Warn("could not read updater status", "error", err)
 		}
 	}

@@ -164,7 +164,7 @@ func (client *SocketClient) StreamAction(ctx context.Context, req Request, onEve
 func (client *SocketClient) dial(ctx context.Context) (net.Conn, error) {
 	conn, err := client.dialer.DialContext(ctx, "unix", client.socketPath)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrUpdaterUnavailable, err)
+		return nil, fmt.Errorf("%w: %w", ErrUpdaterUnavailable, err)
 	}
 	return conn, nil
 }
