@@ -16,25 +16,54 @@ on:
           - beta
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
-  release:
+  build:
+    name: Build & Verify Release Artifacts
     runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    outputs:
+      channel: ${{ steps.build_release.outputs.channel }}
+      prerelease: ${{ steps.build_release.outputs.prerelease }}
+      manifest_name: ${{ steps.build_release.outputs.manifest_name }}
+      version: ${{ steps.build_release.outputs.version }}
+      raw_tag: ${{ steps.build_release.outputs.raw_tag }}
     steps:
+      - name: Validate release tag ref
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [ "$REF_TYPE" != "tag" ]; then
+            echo "Releases must be run from a version tag ref, got ref_type=${REF_TYPE} ref_name=${REF_NAME}" >&2
+            exit 1
+          fi
+          if [[ ! "$REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "Invalid release tag format: ${REF_NAME}" >&2
+            exit 1
+          fi
+
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
 
       - name: Setup Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: backend/go.mod
           cache-dependency-path: backend/go.sum
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '22'
           cache: npm
@@ -58,18 +87,22 @@ jobs:
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          if [[ ! "$RAW_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
-            echo "Invalid release tag format: ${RAW_TAG}" >&2
-            exit 1
-          fi
           VERSION="${RAW_TAG#v}"
+          IS_PRERELEASE_TAG="false"
+          if [[ "$VERSION" == *-* ]]; then
+            IS_PRERELEASE_TAG="true"
+          fi
           if [ -n "$INPUT_CHANNEL" ]; then
             if [ "$INPUT_CHANNEL" != "stable" ] && [ "$INPUT_CHANNEL" != "beta" ]; then
               echo "Invalid channel: ${INPUT_CHANNEL}" >&2
               exit 1
             fi
+            if [ "$IS_PRERELEASE_TAG" = "true" ] && [ "$INPUT_CHANNEL" = "stable" ]; then
+              echo "Refusing to publish prerelease tag ${RAW_TAG} on the stable channel" >&2
+              exit 1
+            fi
             CHANNEL="$INPUT_CHANNEL"
-          elif [[ "$VERSION" == *-* ]]; then
+          elif [ "$IS_PRERELEASE_TAG" = "true" ]; then
             CHANNEL="beta"
           else
             CHANNEL="stable"
@@ -85,6 +118,8 @@ jobs:
             echo "channel=${CHANNEL}"
             echo "prerelease=${IS_PRERELEASE}"
             echo "manifest_name=${MANIFEST_NAME}"
+            echo "version=${VERSION}"
+            echo "raw_tag=${RAW_TAG}"
           } >> "$GITHUB_OUTPUT"
 
           COMMIT="$(git rev-parse --short HEAD)"
@@ -101,6 +136,16 @@ jobs:
             tar -C "$STAGE" -czf "dist-release/homestead-manager-linux-${ARCH}.tar.gz" homestead-manager
             tar -C "$STAGE" -czf "dist-release/homestead-updater-linux-${ARCH}.tar.gz" homestead-updater
           done
+
+          (
+            cd dist-release
+            sha256sum \
+              homestead-manager-linux-amd64.tar.gz \
+              homestead-manager-linux-arm64.tar.gz \
+              homestead-updater-linux-amd64.tar.gz \
+              homestead-updater-linux-arm64.tar.gz \
+              > SHA256SUMS.txt
+          )
 
           SHA_AMD64="$(sha256sum dist-release/homestead-manager-linux-amd64.tar.gz | awk '{print $1}')"
           SIZE_AMD64="$(stat -c%s dist-release/homestead-manager-linux-amd64.tar.gz)"
@@ -151,10 +196,38 @@ jobs:
               handle.write("\n")
           PYEOF
 
+      - name: Upload built release artifacts
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-artifacts
+          if-no-files-found: error
+          retention-days: 7
+          path: |
+            dist-release/homestead-manager-linux-amd64.tar.gz
+            dist-release/homestead-manager-linux-arm64.tar.gz
+            dist-release/homestead-updater-linux-amd64.tar.gz
+            dist-release/homestead-updater-linux-arm64.tar.gz
+            dist-release/SHA256SUMS.txt
+            dist-release/${{ steps.build_release.outputs.manifest_name }}
+
+  sign:
+    name: Sign Release Manifest
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Download built release artifacts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896a90dbdf5c8093 # v4
+        with:
+          name: release-artifacts
+          path: dist-release
+
       - name: Sign release manifest
         env:
           SIGNING_KEY: ${{ secrets.HOMESTEAD_RELEASE_SIGNING_KEY }}
-          MANIFEST_NAME: ${{ steps.build_release.outputs.manifest_name }}
+          MANIFEST_NAME: ${{ needs.build.outputs.manifest_name }}
         run: |
           set -euo pipefail
           if [ -z "$SIGNING_KEY" ]; then
@@ -167,29 +240,115 @@ jobs:
           openssl pkeyutl -sign -inkey "$KEY_FILE" -rawin -in "dist-release/${MANIFEST_NAME}" | base64 -w0 > "dist-release/${MANIFEST_NAME}.sig"
           printf '\n' >> "dist-release/${MANIFEST_NAME}.sig"
 
-      - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v2
+      - name: Upload signed manifest
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          prerelease: ${{ steps.build_release.outputs.prerelease == 'true' }}
+          name: release-signature
+          if-no-files-found: error
+          retention-days: 7
+          path: dist-release/${{ needs.build.outputs.manifest_name }}.sig
+
+  publish:
+    name: Publish GitHub Release
+    needs: [build, sign]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Download built release artifacts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896a90dbdf5c8093 # v4
+        with:
+          name: release-artifacts
+          path: dist-release
+
+      - name: Download signed manifest
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896a90dbdf5c8093 # v4
+        with:
+          name: release-signature
+          path: dist-release
+
+      - name: Verify tarball checksums
+        run: |
+          set -euo pipefail
+          (cd dist-release && sha256sum -c SHA256SUMS.txt)
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
+        with:
+          tag_name: ${{ needs.build.outputs.raw_tag }}
+          prerelease: ${{ needs.build.outputs.prerelease == 'true' }}
           files: |
             dist-release/homestead-manager-linux-amd64.tar.gz
             dist-release/homestead-manager-linux-arm64.tar.gz
             dist-release/homestead-updater-linux-amd64.tar.gz
             dist-release/homestead-updater-linux-arm64.tar.gz
-            dist-release/${{ steps.build_release.outputs.manifest_name }}
-            dist-release/${{ steps.build_release.outputs.manifest_name }}.sig
+            dist-release/SHA256SUMS.txt
+            dist-release/${{ needs.build.outputs.manifest_name }}
+            dist-release/${{ needs.build.outputs.manifest_name }}.sig
           generate_release_notes: true
 
       - name: Update rolling beta channel manifests
-        if: steps.build_release.outputs.channel == 'beta'
+        if: needs.build.outputs.channel == 'beta'
         env:
           GH_TOKEN: ${{ github.token }}
+          NEW_VERSION: ${{ needs.build.outputs.version }}
         run: |
           set -euo pipefail
           # Dual-publish to channel-beta and legacy beta for one release cycle
           # so existing v0.1.0 installs transition smoothly.
           for TAG in channel-beta beta; do
             if gh release view "$TAG" >/dev/null 2>&1; then
+              EXISTING_VERSION="$(gh release download "$TAG" -p manager-release-beta.json -O - 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("version",""))' || true)"
+              if [ -n "$EXISTING_VERSION" ]; then
+                SHOULD_UPDATE="$(EXISTING="$EXISTING_VERSION" CANDIDATE="$NEW_VERSION" python3 - <<'PYEOF'
+          import os, re, sys
+
+          def parse(ver):
+              match = re.match(r'^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$', ver.strip())
+              if not match:
+                  return None
+              major, minor, patch = int(match.group(1)), int(match.group(2)), int(match.group(3))
+              pre = match.group(4) or ""
+              return (major, minor, patch, pre)
+
+          def cmp_pre(left, right):
+              if left == right:
+                  return 0
+              if not left:
+                  return 1
+              if not right:
+                  return -1
+              lp, rp = left.split("."), right.split(".")
+              for a, b in zip(lp, rp):
+                  if a == b:
+                      continue
+                  an, bn = a.isdigit(), b.isdigit()
+                  if an and bn:
+                      return -1 if int(a) < int(b) else 1
+                  if an:
+                      return -1
+                  if bn:
+                      return 1
+                  return -1 if a < b else 1
+              return -1 if len(lp) < len(rp) else 1
+
+          cur = parse(os.environ["EXISTING"])
+          cand = parse(os.environ["CANDIDATE"])
+          if cur is None or cand is None:
+              print("yes")
+              sys.exit(0)
+          if cand[:3] != cur[:3]:
+              print("yes" if cand[:3] > cur[:3] else "no")
+          else:
+              print("yes" if cmp_pre(cand[3], cur[3]) >= 0 else "no")
+          PYEOF
+                )"
+                if [ "$SHOULD_UPDATE" != "yes" ]; then
+                  echo "Skipping ${TAG}: existing version ${EXISTING_VERSION} is newer than ${NEW_VERSION}"
+                  continue
+                fi
+              fi
               gh release upload "$TAG" dist-release/manager-release-beta.json dist-release/manager-release-beta.json.sig --clobber
             else
               gh release create "$TAG" dist-release/manager-release-beta.json dist-release/manager-release-beta.json.sig \

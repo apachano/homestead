@@ -20,7 +20,7 @@
       "app_name": "uat-market-detach",
       "domain": "uat-market-detach",
       "port": 19084,
-      "compose": "services:\n  app:\n    image: alpine:3.20\n    command: [\"sleep\", \"2147483647\"]\n    restart: unless-stopped\n"
+      "compose": "services:\n  app:\n    image: alpine:3.23\n    command: [\"sleep\", \"2147483647\"]\n    restart: unless-stopped\n"
     },
     {
       "id": "uat-market-upgrade",
@@ -31,7 +31,7 @@
       "app_name": "uat-market-upgrade",
       "domain": "uat-market-upgrade",
       "port": 19085,
-      "compose": "services:\n  worker-a:\n    image: alpine:3.20\n    command: [\"sleep\", \"2147483647\"]\n    restart: unless-stopped\n  worker-b:\n    image: alpine:3.20\n    command: [\"sleep\", \"2147483647\"]\n    restart: unless-stopped\n"
+      "compose": "services:\n  worker-a:\n    image: alpine:3.23\n    command: [\"sleep\", \"2147483647\"]\n    restart: unless-stopped\n  worker-b:\n    image: alpine:3.23\n    command: [\"sleep\", \"2147483647\"]\n    restart: unless-stopped\n"
     },
     {
       "id": "uat-market-rollback",

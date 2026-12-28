@@ -174,7 +174,7 @@ up() {
   regular_compose="$(cat <<'YAML'
 services:
   app:
-    image: alpine:3.20
+    image: alpine:3.23
     command: ["sleep", "2147483647"]
     restart: unless-stopped
 YAML
@@ -183,11 +183,11 @@ YAML
   stack_compose="$(cat <<'YAML'
 services:
   worker-a:
-    image: alpine:3.20
+    image: alpine:3.23
     command: ["sleep", "2147483647"]
     restart: unless-stopped
   worker-b:
-    image: alpine:3.20
+    image: alpine:3.23
     command: ["sleep", "2147483647"]
     restart: unless-stopped
 YAML
@@ -213,18 +213,18 @@ YAML
   docker compose --project-name "${UPDATABLE_PROJECT_PREFIX}${suffix}" --file "$UPDATABLE_COMPOSE" up --detach --pull never
   # 7. Foreign digest-pinned Compose container (Update disabled because image is immutable)
   local pinned_digest
-  pinned_digest="$(docker image inspect alpine:3.20 --format '{{index .RepoDigests 0}}' 2>/dev/null || true)"
+  pinned_digest="$(docker image inspect alpine:3.23 --format '{{index .RepoDigests 0}}' 2>/dev/null || true)"
   if [[ -n "$pinned_digest" ]]; then
     HOMESTEAD_UAT_PINNED_IMAGE="$pinned_digest" \
       docker compose --project-name "${PINNED_PROJECT_PREFIX}${suffix}" --file "$PINNED_COMPOSE" up --detach
   else
-    echo "Skipping digest-pinned UAT container (alpine:3.20 has no RepoDigest locally)." >&2
+    echo "Skipping digest-pinned UAT container (alpine:3.23 has no RepoDigest locally)." >&2
   fi
   # 8. Foreign standalone non-Compose container (not importable, no Compose update, deletable with disclosure)
   if ! docker container inspect "$INCOMPATIBLE_CONTAINER" >/dev/null 2>&1; then
     docker run --detach --name "$INCOMPATIBLE_CONTAINER" \
       --label homestead.uat=true \
-      --restart unless-stopped alpine:3.20 sleep 2147483647
+      --restart unless-stopped alpine:3.23 sleep 2147483647
   fi
   status
 }
@@ -282,7 +282,7 @@ down() {
     elif [[ "$project" == "$UPDATABLE_PROJECT_PREFIX"* ]]; then
       docker compose --project-name "$project" --file "$UPDATABLE_COMPOSE" down --volumes --remove-orphans
     elif [[ "$project" == "$PINNED_PROJECT_PREFIX"* ]]; then
-      HOMESTEAD_UAT_PINNED_IMAGE="alpine:3.20" \
+      HOMESTEAD_UAT_PINNED_IMAGE="alpine:3.23" \
         docker compose --project-name "$project" --file "$PINNED_COMPOSE" down --volumes --remove-orphans
     fi
   done <<< "$projects"

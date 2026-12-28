@@ -23,6 +23,7 @@ help:
 
 dev:
 	@mkdir -p backend/internal/api/static
+	@test -f backend/internal/api/static/placeholder.txt || : > backend/internal/api/static/placeholder.txt
 	@$(MAKE) -j2 dev-backend dev-frontend
 
 dev-backend:
@@ -30,6 +31,7 @@ dev-backend:
 
 dev-uat:
 	@mkdir -p backend/internal/api/static
+	@test -f backend/internal/api/static/placeholder.txt || : > backend/internal/api/static/placeholder.txt
 	@$(MAKE) -j2 dev-uat-backend dev-frontend
 
 dev-uat-backend:
@@ -39,18 +41,25 @@ dev-frontend:
 	cd frontend && npm run dev
 
 build:
-	cd frontend && npm install && npm run build
+	cd frontend && npm ci && npm run build
 	rm -rf backend/internal/api/static/*
+	mkdir -p backend/internal/api/static
 	cp -R frontend/dist/. backend/internal/api/static/
-	cd backend && go mod tidy && go build -ldflags "$(LDFLAGS)" -o ../homestead-manager ./cmd/homestead-manager
-	cd backend && go build -ldflags "$(LDFLAGS)" -o ../homestead-updater ./cmd/homestead-updater
+	cd backend && CGO_ENABLED=0 go build -ldflags "$(LDFLAGS)" -o ../homestead-manager ./cmd/homestead-manager
+	cd backend && CGO_ENABLED=0 go build -ldflags "$(LDFLAGS)" -o ../homestead-updater ./cmd/homestead-updater
 
 test:
 	cd backend && go test -race ./...
 	cd frontend && npm test -- --run
 
 lint:
-	cd backend && gofmt -w $$(find . -name '*.go' -not -path './vendor/*') && go vet ./...
+	@unformatted="$$(gofmt -l backend)"; \
+	if [ -n "$$unformatted" ]; then \
+		echo "Unformatted Go files (run gofmt -w):" >&2; \
+		echo "$$unformatted" >&2; \
+		exit 1; \
+	fi
+	cd backend && go vet ./...
 	cd frontend && npm run lint
 
 type-check:
@@ -59,7 +68,7 @@ type-check:
 pre-commit: type-check lint test
 
 dev-logs:
-	docker compose -f dev/docker-compose.proxy.yml logs -f
+	docker compose logs -f docker-socket-proxy
 
 deploy:
 	docker compose up -d docker-socket-proxy
