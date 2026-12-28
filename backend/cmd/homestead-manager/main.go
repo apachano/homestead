@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -37,6 +38,7 @@ func main() {
 		slog.Error("configuration failed", "error", err)
 		os.Exit(1)
 	}
+	configureLogger(cfg.LogLevel)
 	if err := os.MkdirAll(cfg.DataDir, 0o700); err != nil {
 		slog.Error("could not create data directory", "error", err)
 		os.Exit(1)
@@ -65,11 +67,22 @@ func main() {
 	defer stop()
 
 	updaterClient := updater.NewSocketClient(cfg.UpdaterSocket)
+	snapshot := stateStore.Snapshot()
+	managerInterval := cfg.UpdateCheckInterval
+	if parsed, parseErr := system.ParseCheckInterval(snapshot.Settings.ManagerUpdateCheckInterval); parseErr == nil {
+		managerInterval = parsed
+	}
+	containerInterval := docker.DefaultContainerUpdateCheckInterval
+	if snapshot.Settings.ContainerUpdateCheckInterval == "off" {
+		containerInterval = 0
+	} else if parsed, parseErr := system.ParseCheckInterval(snapshot.Settings.ContainerUpdateCheckInterval); parseErr == nil {
+		containerInterval = parsed
+	}
 	var checker *updater.Checker
 	if cfg.UpdateEnabled {
 		activeChannel := cfg.UpdateChannel
 		manifestURL := cfg.UpdateManifestURL
-		if saved := stateStore.Snapshot().UpdateChannel; saved == "stable" || saved == "beta" {
+		if saved := snapshot.UpdateChannel; saved == "stable" || saved == "beta" {
 			activeChannel = saved
 			if config.IsDefaultManifestURL(manifestURL) {
 				manifestURL = config.DefaultManifestURLForChannel(saved)
@@ -79,12 +92,12 @@ func main() {
 			CurrentVersion: buildinfo.Version,
 			Channel:        activeChannel,
 			ManifestURL:    manifestURL,
-			Interval:       cfg.UpdateCheckInterval,
+			Interval:       managerInterval,
 		})
 		go checker.Run(ctx)
 	}
 	router.ConfigureUpdates(updaterClient, checker)
-	router.StartContainerUpdateScheduler(ctx, docker.DefaultContainerUpdateCheckInterval)
+	router.StartContainerUpdateScheduler(ctx, containerInterval)
 
 	router.Static(api.StaticFS())
 
@@ -137,4 +150,19 @@ func main() {
 	if exitCode != 0 {
 		os.Exit(exitCode)
 	}
+}
+
+// configureLogger installs a structured JSON slog handler respecting the configured log level.
+func configureLogger(levelText string) {
+	level := slog.LevelInfo
+	switch strings.ToLower(strings.TrimSpace(levelText)) {
+	case "debug":
+		level = slog.LevelDebug
+	case "warn", "warning":
+		level = slog.LevelWarn
+	case "error":
+		level = slog.LevelError
+	}
+	handler := slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: level})
+	slog.SetDefault(slog.New(handler))
 }

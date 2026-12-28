@@ -120,16 +120,21 @@ type ImportedApp struct {
 
 // Manager lists Docker containers and records imported Compose projects.
 type Manager struct {
-	cfg            config.Config
-	state          *system.StateStore
-	runner         commandRunner
-	registry       registryDigestFetcher
-	sourceCacheMu  sync.Mutex
-	sourceCache    map[string]composeSourceCacheEntry
-	updateMu       sync.RWMutex
-	updateCache    map[string]cachedUpdateResult
-	projectLocksMu sync.Mutex
-	projectLocks   *system.ProjectLocks
+	cfg               config.Config
+	state             *system.StateStore
+	runner            commandRunner
+	registry          registryDigestFetcher
+	sourceCacheMu     sync.Mutex
+	sourceCache       map[string]composeSourceCacheEntry
+	updateMu          sync.RWMutex
+	updateCache       map[string]cachedUpdateResult
+	projectLocksMu    sync.Mutex
+	projectLocks      *system.ProjectLocks
+	schedulerMu       sync.Mutex
+	schedulerInterval time.Duration
+	schedulerCh       chan struct{}
+	lastCheckAllAt    *time.Time
+	nextCheckAllAt    *time.Time
 }
 
 // commandRequest holds the execution options for one Docker CLI command.

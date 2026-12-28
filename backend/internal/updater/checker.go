@@ -78,10 +78,12 @@ type CheckerOptions struct {
 
 // Checker periodically fetches and caches verified update metadata.
 type Checker struct {
-	opts       CheckerOptions
-	mutex      sync.RWMutex
-	generation uint64
-	cached     cachedCheck
+	opts        CheckerOptions
+	mutex       sync.RWMutex
+	generation  uint64
+	intervalCh  chan struct{}
+	nextCheckAt *time.Time
+	cached      cachedCheck
 }
 
 type cachedCheck struct {
@@ -101,30 +103,122 @@ func NewChecker(opts CheckerOptions) *Checker {
 	if opts.Now == nil {
 		opts.Now = func() time.Time { return time.Now().UTC() }
 	}
-	return &Checker{opts: opts}
+	return &Checker{
+		opts:       opts,
+		intervalCh: make(chan struct{}, 1),
+	}
+}
+
+// SetInterval updates the background polling cadence immediately without restarting the loop.
+func (checker *Checker) SetInterval(interval time.Duration) {
+	checker.mutex.Lock()
+	checker.opts.Interval = interval
+	ch := checker.ensureIntervalChanLocked()
+	checker.mutex.Unlock()
+	select {
+	case ch <- struct{}{}:
+	default:
+	}
+}
+
+// NextCheckAt returns the next scheduled check timestamp, if active.
+func (checker *Checker) NextCheckAt() *time.Time {
+	checker.mutex.RLock()
+	defer checker.mutex.RUnlock()
+	if checker.nextCheckAt == nil {
+		return nil
+	}
+	copied := *checker.nextCheckAt
+	return &copied
+}
+
+// ensureIntervalChanLocked lazily initializes the reload signal channel. Callers must hold mutex.
+func (checker *Checker) ensureIntervalChanLocked() chan struct{} {
+	if checker.intervalCh == nil {
+		checker.intervalCh = make(chan struct{}, 1)
+	}
+	return checker.intervalCh
 }
 
 // Run polls immediately and then on the configured interval until ctx is canceled.
+// Interval changes delivered via SetInterval reset the active timer immediately.
 func (checker *Checker) Run(ctx context.Context) {
-	_, manifestURL, _, _, _ := checker.snapshotConfig()
-	if manifestURL == "" || checker.opts.Interval <= 0 {
+	checker.mutex.Lock()
+	manifestURL := checker.opts.ManifestURL
+	interval := checker.opts.Interval
+	intervalCh := checker.ensureIntervalChanLocked()
+	checker.mutex.Unlock()
+	if manifestURL == "" {
 		return
 	}
 	if _, err := checker.CheckNow(ctx); err != nil {
 		slog.Warn("initial update check failed", "error", err)
 	}
-	ticker := time.NewTicker(checker.opts.Interval)
-	defer ticker.Stop()
+
+	var timer *time.Timer
+	var timerCh <-chan time.Time
+	armTimer := func(dur time.Duration) {
+		if timer != nil {
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+		}
+		if dur <= 0 {
+			timerCh = nil
+			checker.setNextCheckAt(nil)
+			return
+		}
+		next := checker.opts.Now().Add(dur)
+		checker.setNextCheckAt(&next)
+		if timer == nil {
+			timer = time.NewTimer(dur)
+		} else {
+			timer.Reset(dur)
+		}
+		timerCh = timer.C
+	}
+	armTimer(interval)
+	defer func() {
+		if timer != nil {
+			timer.Stop()
+		}
+		checker.setNextCheckAt(nil)
+	}()
+
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
+		case <-intervalCh:
+			checker.mutex.RLock()
+			nextInterval := checker.opts.Interval
+			checker.mutex.RUnlock()
+			armTimer(nextInterval)
+		case <-timerCh:
 			if _, err := checker.CheckNow(ctx); err != nil {
 				slog.Warn("scheduled update check failed", "error", err)
 			}
+			checker.mutex.RLock()
+			nextInterval := checker.opts.Interval
+			checker.mutex.RUnlock()
+			armTimer(nextInterval)
 		}
 	}
+}
+
+// setNextCheckAt stores the next scheduled check timestamp safely under lock.
+func (checker *Checker) setNextCheckAt(next *time.Time) {
+	checker.mutex.Lock()
+	defer checker.mutex.Unlock()
+	if next == nil {
+		checker.nextCheckAt = nil
+		return
+	}
+	copied := *next
+	checker.nextCheckAt = &copied
 }
 
 // CheckNow fetches, verifies, and caches whether a newer compatible release exists.
