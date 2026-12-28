@@ -24,11 +24,7 @@ export function ThemeProvider(props: { children: JSX.Element }): JSX.Element {
     document.documentElement.dataset.theme = nextMode;
   };
   document.documentElement.dataset.theme = 'dark';
-  return (
-    <ThemeContext.Provider value={{ mode, setMode }}>
-      {props.children}
-    </ThemeContext.Provider>
-  );
+  return <ThemeContext.Provider value={{ mode, setMode }}>{props.children}</ThemeContext.Provider>;
 }
 
 /**

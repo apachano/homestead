@@ -46,7 +46,11 @@ export function UpdateBanner(props: UpdateBannerProps): JSX.Element {
               </p>
             </div>
             <div class={styles.actions}>
-              <button type="button" class={sharedStyles.secondaryAction} onClick={props.onOpenModal}>
+              <button
+                type="button"
+                class={sharedStyles.secondaryAction}
+                onClick={props.onOpenModal}
+              >
                 View details
               </button>
             </div>

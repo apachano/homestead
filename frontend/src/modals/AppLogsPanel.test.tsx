@@ -60,11 +60,19 @@ describe('AppLogsPanel', () => {
     });
     expect(await screen.findByText('worker-b logs')).toBeTruthy();
     expect(screen.getByText(/reached the 1 MiB limit/)).toBeTruthy();
-    expect(api.getContainerLogs).toHaveBeenCalledWith('bbb444555666', expect.any(AbortSignal), false);
+    expect(api.getContainerLogs).toHaveBeenCalledWith(
+      'bbb444555666',
+      expect.any(AbortSignal),
+      false,
+    );
 
     fireEvent.click(screen.getByRole('checkbox', { name: 'Show timestamps' }));
     await waitFor(() => {
-      expect(api.getContainerLogs).toHaveBeenCalledWith('bbb444555666', expect.any(AbortSignal), true);
+      expect(api.getContainerLogs).toHaveBeenCalledWith(
+        'bbb444555666',
+        expect.any(AbortSignal),
+        true,
+      );
     });
   });
 
@@ -75,7 +83,11 @@ describe('AppLogsPanel', () => {
 
     expect(await screen.findByText('imported worker logs')).toBeTruthy();
     expect(api.getAppLogs).not.toHaveBeenCalled();
-    expect(api.getContainerLogs).toHaveBeenCalledWith('aaa111222333', expect.any(AbortSignal), false);
+    expect(api.getContainerLogs).toHaveBeenCalledWith(
+      'aaa111222333',
+      expect.any(AbortSignal),
+      false,
+    );
     expect(screen.queryByRole('option', { name: 'All containers' })).toBeNull();
   });
 });

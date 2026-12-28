@@ -70,16 +70,26 @@ export function DeleteContainerModal(props: DeleteContainerModalProps): JSX.Elem
             <p class={sharedStyles.eyebrow}>Confirm deletion</p>
             <h2 id="delete-container-title">{titleText()}</h2>
           </div>
-          <button type="button" class={sharedStyles.modalCloseButton} aria-label="Close" disabled={props.isDeleting} onClick={handleClose}>
+          <button
+            type="button"
+            class={sharedStyles.modalCloseButton}
+            aria-label="Close"
+            disabled={props.isDeleting}
+            onClick={handleClose}
+          >
             ×
           </button>
         </header>
 
         <Show when={props.target.image || props.target.projectName}>
           <p class={styles.summary}>
-            <Show when={props.target.image}>Image: <b>{props.target.image}</b></Show>
+            <Show when={props.target.image}>
+              Image: <b>{props.target.image}</b>
+            </Show>
             <Show when={props.target.image && props.target.projectName}> • </Show>
-            <Show when={props.target.projectName}>Compose project: <b>{props.target.projectName}</b></Show>
+            <Show when={props.target.projectName}>
+              Compose project: <b>{props.target.projectName}</b>
+            </Show>
           </p>
         </Show>
 
@@ -99,12 +109,17 @@ export function DeleteContainerModal(props: DeleteContainerModalProps): JSX.Elem
             <strong>Imported app — external files and volumes are preserved.</strong>
             <ul class={styles.riskList}>
               <li>
-                Stops and removes {props.target.containerCount && props.target.containerCount > 1
+                Stops and removes{' '}
+                {props.target.containerCount && props.target.containerCount > 1
                   ? `all ${props.target.containerCount} containers in this stack`
-                  : 'the container for this app'}.
+                  : 'the container for this app'}
+                .
               </li>
               <li>Removes Homestead&apos;s import record and stored normalized Compose copy.</li>
-              <li>Does <b>not</b> delete your original external Compose file, host folders, or Docker volumes.</li>
+              <li>
+                Does <b>not</b> delete your original external Compose file, host folders, or Docker
+                volumes.
+              </li>
             </ul>
           </div>
         </Show>
@@ -115,15 +130,18 @@ export function DeleteContainerModal(props: DeleteContainerModalProps): JSX.Elem
             <ul class={styles.riskList}>
               <li>Only the container itself is removed (stops gracefully first if running).</li>
               <li>
-                <b>No cleanup is performed:</b> named/anonymous Docker volumes, bind-mounted host folders,
-                custom networks, pulled images, and external Compose files remain on disk.
+                <b>No cleanup is performed:</b> named/anonymous Docker volumes, bind-mounted host
+                folders, custom networks, pulled images, and external Compose files remain on disk.
               </li>
-              <li>Other containers or services on this host may depend on it (for example, shared databases).</li>
+              <li>
+                Other containers or services on this host may depend on it (for example, shared
+                databases).
+              </li>
               <Show when={props.target.projectName}>
                 <li>
-                  This container belongs to external Compose project <b>{props.target.projectName}</b>.
-                  Deleting it here leaves that Compose file out of sync; running <code>docker compose up</code> later
-                  may recreate it.
+                  This container belongs to external Compose project{' '}
+                  <b>{props.target.projectName}</b>. Deleting it here leaves that Compose file out
+                  of sync; running <code>docker compose up</code> later may recreate it.
                 </li>
               </Show>
             </ul>
@@ -131,14 +149,26 @@ export function DeleteContainerModal(props: DeleteContainerModalProps): JSX.Elem
         </Show>
 
         <Show when={props.error}>
-          <div class={sharedStyles.calloutDanger} role="alert">{props.error}</div>
+          <div class={sharedStyles.calloutDanger} role="alert">
+            {props.error}
+          </div>
         </Show>
 
         <div class={sharedStyles.modalActions}>
-          <button type="button" class={sharedStyles.secondaryAction} disabled={props.isDeleting} onClick={props.onClose}>
+          <button
+            type="button"
+            class={sharedStyles.secondaryAction}
+            disabled={props.isDeleting}
+            onClick={props.onClose}
+          >
             Cancel
           </button>
-          <button type="button" class={sharedStyles.dangerAction} disabled={props.isDeleting} onClick={props.onConfirm}>
+          <button
+            type="button"
+            class={sharedStyles.dangerAction}
+            disabled={props.isDeleting}
+            onClick={props.onConfirm}
+          >
             {confirmLabel()}
           </button>
         </div>

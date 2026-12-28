@@ -100,7 +100,8 @@ export function AppDetailsModal(props: AppDetailsModalProps): JSX.Element {
     const currentIndex = availableTabs.indexOf(activeTab());
     let nextIndex = currentIndex;
     if (event.key === 'ArrowRight') nextIndex = (currentIndex + 1) % availableTabs.length;
-    else if (event.key === 'ArrowLeft') nextIndex = (currentIndex - 1 + availableTabs.length) % availableTabs.length;
+    else if (event.key === 'ArrowLeft')
+      nextIndex = (currentIndex - 1 + availableTabs.length) % availableTabs.length;
     else if (event.key === 'Home') nextIndex = 0;
     else if (event.key === 'End') nextIndex = availableTabs.length - 1;
     else return;
@@ -132,7 +133,7 @@ export function AppDetailsModal(props: AppDetailsModalProps): JSX.Element {
             fallback={
               <Show
                 when={props.container?.()}
-                fallback={(() : JSX.Element => {
+                fallback={((): JSX.Element => {
                   const importedStatus = (): ImportedStackStatus =>
                     deriveImportedStatus(props.containers(), props.pendingContainers());
                   const pillClass = (): string | undefined => {
@@ -170,7 +171,14 @@ export function AppDetailsModal(props: AppDetailsModalProps): JSX.Element {
               </>
             )}
           </Show>
-          <button type="button" class={sharedStyles.modalCloseButton} aria-label="Close" onClick={props.onClose}>×</button>
+          <button
+            type="button"
+            class={sharedStyles.modalCloseButton}
+            aria-label="Close"
+            onClick={props.onClose}
+          >
+            ×
+          </button>
         </header>
         <div
           ref={tabListElement}
@@ -241,12 +249,18 @@ export function AppDetailsModal(props: AppDetailsModalProps): JSX.Element {
                     {...(props.onStop ? { onStop: props.onStop } : {})}
                     {...(props.onRestart ? { onRestart: props.onRestart } : {})}
                     {...(props.onUpdate ? { onUpdate: props.onUpdate } : {})}
-                    {...(props.onUpgradeMarketplace ? { onUpgradeMarketplace: props.onUpgradeMarketplace } : {})}
+                    {...(props.onUpgradeMarketplace
+                      ? { onUpgradeMarketplace: props.onUpgradeMarketplace }
+                      : {})}
                     {...(props.onDetach ? { onDetach: props.onDetach } : {})}
                     {...(props.onCheckUpdates ? { onCheckUpdates: props.onCheckUpdates } : {})}
-                    {...(props.isCheckingUpdates ? { isCheckingUpdates: props.isCheckingUpdates } : {})}
+                    {...(props.isCheckingUpdates
+                      ? { isCheckingUpdates: props.isCheckingUpdates }
+                      : {})}
                     onDelete={props.onDelete}
-                    {...(props.onSaveConfiguration ? { onSaveConfiguration: props.onSaveConfiguration } : {})}
+                    {...(props.onSaveConfiguration
+                      ? { onSaveConfiguration: props.onSaveConfiguration }
+                      : {})}
                     onStartContainer={props.onStartContainer}
                     onStopContainer={props.onStopContainer}
                     onRestartContainer={props.onRestartContainer}

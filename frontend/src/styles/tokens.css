@@ -29,7 +29,20 @@
   --color-border: #cbd5e1;
 }
 
-* { box-sizing: border-box; }
-html { scrollbar-gutter: stable; }
-body { margin: 0; background: var(--color-surface); color: var(--color-text); font-family: Inter, system-ui, sans-serif; }
-button, input, textarea { font: inherit; }
+* {
+  box-sizing: border-box;
+}
+html {
+  scrollbar-gutter: stable;
+}
+body {
+  margin: 0;
+  background: var(--color-surface);
+  color: var(--color-text);
+  font-family: Inter, system-ui, sans-serif;
+}
+button,
+input,
+textarea {
+  font: inherit;
+}

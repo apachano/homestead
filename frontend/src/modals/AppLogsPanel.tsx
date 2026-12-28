@@ -1,4 +1,12 @@
-import { createEffect, createSignal, For, onCleanup, Show, type Accessor, type JSX } from 'solid-js';
+import {
+  createEffect,
+  createSignal,
+  For,
+  onCleanup,
+  Show,
+  type Accessor,
+  type JSX,
+} from 'solid-js';
 
 import { getAppLogs, getContainerLogs } from '@/services/apiClient';
 import { sharedStyles } from '@/styles/sharedStyles';
@@ -31,8 +39,8 @@ export function AppLogsPanel(props: AppLogsPanelProps): JSX.Element {
   let outputElement: HTMLPreElement | undefined;
 
   const sortedContainers = (): ContainerTelemetry[] =>
-    [...(props.containers?.() ?? [])].sort((left, right) =>
-      left.name.localeCompare(right.name) || left.id.localeCompare(right.id),
+    [...(props.containers?.() ?? [])].sort(
+      (left, right) => left.name.localeCompare(right.name) || left.id.localeCompare(right.id),
     );
 
   const activeSourceID = (): string => {
@@ -79,7 +87,10 @@ export function AppLogsPanel(props: AppLogsPanelProps): JSX.Element {
         }
       });
     } catch (loadError) {
-      if (!request.signal.aborted && !(loadError instanceof Error && loadError.name === 'AbortError')) {
+      if (
+        !request.signal.aborted &&
+        !(loadError instanceof Error && loadError.name === 'AbortError')
+      ) {
         setError(loadError instanceof Error ? loadError.message : 'Could not load logs');
       }
     } finally {
@@ -135,14 +146,26 @@ export function AppLogsPanel(props: AppLogsPanelProps): JSX.Element {
         </button>
       </div>
       <Show when={error()}>
-        <div class={sharedStyles.calloutDanger} role="alert">{error()}</div>
+        <div class={sharedStyles.calloutDanger} role="alert">
+          {error()}
+        </div>
       </Show>
       <Show when={truncated()}>
         <p class={styles.mutedMessage}>Output reached the 1 MiB limit and was truncated.</p>
       </Show>
-      <Show when={!isLoading()} fallback={<p class={styles.mutedMessage} role="status">Loading logs...</p>}>
+      <Show
+        when={!isLoading()}
+        fallback={
+          <p class={styles.mutedMessage} role="status">
+            Loading logs...
+          </p>
+        }
+      >
         <pre ref={outputElement} class={styles.logOutput} aria-live="polite">
-          {logs() || (props.appName || activeSourceID() ? 'No logs available.' : 'No containers found for this app.')}
+          {logs() ||
+            (props.appName || activeSourceID()
+              ? 'No logs available.'
+              : 'No containers found for this app.')}
         </pre>
       </Show>
     </section>

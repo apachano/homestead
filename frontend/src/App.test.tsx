@@ -49,14 +49,16 @@ describe('application lifecycle controls', () => {
       docker_reachable: true,
     });
     api.getContainers.mockResolvedValue([]);
-    api.getApps.mockResolvedValue([{
-      app_name: 'media',
-      domain: 'media',
-      port: 8096,
-      status: 'running',
-      last_error: '',
-      operation_in_progress: false,
-    }]);
+    api.getApps.mockResolvedValue([
+      {
+        app_name: 'media',
+        domain: 'media',
+        port: 8096,
+        status: 'running',
+        last_error: '',
+        operation_in_progress: false,
+      },
+    ]);
     api.getMarketplace.mockResolvedValue([]);
     api.getImportedApps.mockResolvedValue([]);
     api.getAppLogs.mockResolvedValue({ logs: 'sample app logs', truncated: false });
@@ -125,22 +127,28 @@ describe('application lifecycle controls', () => {
 
     await waitFor(() => {
       expect(screen.getAllByText('stopping').length).toBeGreaterThan(0);
-      expect((screen.getByRole('button', { name: 'Delete' }) as HTMLButtonElement).disabled).toBe(true);
+      expect((screen.getByRole('button', { name: 'Delete' }) as HTMLButtonElement).disabled).toBe(
+        true,
+      );
     });
     expect(screen.queryByRole('button', { name: 'Start' })).toBeNull();
     expect((screen.getByRole('button', { name: 'Stop' }) as HTMLButtonElement).disabled).toBe(true);
-    expect((screen.getByRole('textbox', { name: 'Local address' }) as HTMLInputElement).disabled).toBe(true);
+    expect(
+      (screen.getByRole('textbox', { name: 'Local address' }) as HTMLInputElement).disabled,
+    ).toBe(true);
   });
 
   it('disables actions while the server still holds the app operation lock', async () => {
-    api.getApps.mockResolvedValue([{
-      app_name: 'media',
-      domain: 'media',
-      port: 8096,
-      status: 'running',
-      last_error: '',
-      operation_in_progress: true,
-    }]);
+    api.getApps.mockResolvedValue([
+      {
+        app_name: 'media',
+        domain: 'media',
+        port: 8096,
+        status: 'running',
+        last_error: '',
+        operation_in_progress: true,
+      },
+    ]);
 
     render(() => <App />);
     await screen.findByText('running');
@@ -148,8 +156,12 @@ describe('application lifecycle controls', () => {
     expect((screen.getByRole('article') as HTMLElement).getAttribute('aria-busy')).toBe('true');
     await fireEvent.click(screen.getByRole('button', { name: 'View media details' }));
     await screen.findByRole('dialog');
-    expect((screen.getByRole('button', { name: 'Delete' }) as HTMLButtonElement).disabled).toBe(true);
-    expect((screen.getByRole('textbox', { name: 'Local address' }) as HTMLInputElement).disabled).toBe(true);
+    expect((screen.getByRole('button', { name: 'Delete' }) as HTMLButtonElement).disabled).toBe(
+      true,
+    );
+    expect(
+      (screen.getByRole('textbox', { name: 'Local address' }) as HTMLInputElement).disabled,
+    ).toBe(true);
   });
 
   it('opens app configuration and saves the local route settings', async () => {
@@ -159,8 +171,12 @@ describe('application lifecycle controls', () => {
     await screen.findByRole('dialog');
 
     expect(screen.queryByRole('button', { name: 'Start' })).toBeNull();
-    expect((screen.getByRole('button', { name: 'Stop' }) as HTMLButtonElement).disabled).toBe(false);
-    expect((screen.getByRole('button', { name: 'Delete' }) as HTMLButtonElement).disabled).toBe(false);
+    expect((screen.getByRole('button', { name: 'Stop' }) as HTMLButtonElement).disabled).toBe(
+      false,
+    );
+    expect((screen.getByRole('button', { name: 'Delete' }) as HTMLButtonElement).disabled).toBe(
+      false,
+    );
     expect(screen.queryByRole('button', { name: 'Save configuration' })).toBeNull();
     await fireEvent.input(screen.getByRole('textbox', { name: 'Local address' }), {
       target: { value: 'media-library' },
@@ -169,14 +185,16 @@ describe('application lifecycle controls', () => {
       target: { value: '8787' },
     });
     expect(screen.getByRole('button', { name: 'Save configuration' })).toBeTruthy();
-    api.getApps.mockResolvedValue([{
-      app_name: 'media',
-      domain: 'media-library',
-      port: 8787,
-      status: 'running',
-      last_error: '',
-      operation_in_progress: false,
-    }]);
+    api.getApps.mockResolvedValue([
+      {
+        app_name: 'media',
+        domain: 'media-library',
+        port: 8787,
+        status: 'running',
+        last_error: '',
+        operation_in_progress: false,
+      },
+    ]);
     await fireEvent.click(screen.getByRole('button', { name: 'Save configuration' }));
 
     await waitFor(() => {
@@ -200,14 +218,16 @@ describe('application lifecycle controls', () => {
   });
 
   it('starts a stopped app from its details popup', async () => {
-    api.getApps.mockResolvedValue([{
-      app_name: 'media',
-      domain: 'media',
-      port: 8096,
-      status: 'stopped',
-      last_error: '',
-      operation_in_progress: false,
-    }]);
+    api.getApps.mockResolvedValue([
+      {
+        app_name: 'media',
+        domain: 'media',
+        port: 8096,
+        status: 'stopped',
+        last_error: '',
+        operation_in_progress: false,
+      },
+    ]);
     api.startApp.mockResolvedValue(undefined);
 
     render(() => <App />);
@@ -265,7 +285,9 @@ describe('application lifecycle controls', () => {
 
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(document.activeElement).toBe(appButton);
-    const keydownListener = addEventListener.mock.calls.find(([eventName]) => eventName === 'keydown')?.[1];
+    const keydownListener = addEventListener.mock.calls.find(
+      ([eventName]) => eventName === 'keydown',
+    )?.[1];
     expect(keydownListener).toBeDefined();
     expect(removeEventListener).toHaveBeenCalledWith('keydown', keydownListener);
   });
@@ -306,15 +328,17 @@ describe('application lifecycle controls', () => {
       installed = true;
     });
     api.getApps.mockImplementation(async () => (installed ? [installedApp] : []));
-    api.getMarketplace.mockResolvedValue([{
-      id: 'nginx-demo',
-      name: 'Nginx',
-      description: 'A lightweight web server.',
-      category: 'Web',
-      app_name: 'nginx-demo',
-      domain: 'nginx-demo',
-      port: 8082,
-    }]);
+    api.getMarketplace.mockResolvedValue([
+      {
+        id: 'nginx-demo',
+        name: 'Nginx',
+        description: 'A lightweight web server.',
+        category: 'Web',
+        app_name: 'nginx-demo',
+        domain: 'nginx-demo',
+        port: 8082,
+      },
+    ]);
 
     render(() => <App />);
     await fireEvent.click(await screen.findByRole('button', { name: 'Marketplace' }));
@@ -323,35 +347,43 @@ describe('application lifecycle controls', () => {
 
     await waitFor(() => {
       expect(api.installMarketplaceApp).toHaveBeenCalledWith('nginx-demo');
-      expect((screen.getByRole('button', { name: 'Installed' }) as HTMLButtonElement).disabled).toBe(true);
+      expect(
+        (screen.getByRole('button', { name: 'Installed' }) as HTMLButtonElement).disabled,
+      ).toBe(true);
     });
   });
 
   it('does not show container state in the marketplace', async () => {
-    api.getApps.mockResolvedValue([{
-      app_name: 'nginx-demo',
-      domain: 'nginx-demo',
-      port: 8082,
-      status: 'running',
-      last_error: '',
-      operation_in_progress: false,
-    }]);
-    api.getMarketplace.mockResolvedValue([{
-      id: 'nginx-demo',
-      name: 'Nginx',
-      description: 'A lightweight web server.',
-      category: 'Web',
-      app_name: 'nginx-demo',
-      domain: 'nginx-demo',
-      port: 8082,
-    }]);
+    api.getApps.mockResolvedValue([
+      {
+        app_name: 'nginx-demo',
+        domain: 'nginx-demo',
+        port: 8082,
+        status: 'running',
+        last_error: '',
+        operation_in_progress: false,
+      },
+    ]);
+    api.getMarketplace.mockResolvedValue([
+      {
+        id: 'nginx-demo',
+        name: 'Nginx',
+        description: 'A lightweight web server.',
+        category: 'Web',
+        app_name: 'nginx-demo',
+        domain: 'nginx-demo',
+        port: 8082,
+      },
+    ]);
 
     render(() => <App />);
     await fireEvent.click(await screen.findByRole('button', { name: 'Marketplace' }));
 
     expect(await screen.findByText('A lightweight web server.')).toBeTruthy();
     expect(screen.queryByText('running')).toBeNull();
-    expect((screen.getByRole('button', { name: 'Installed' }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole('button', { name: 'Installed' }) as HTMLButtonElement).disabled).toBe(
+      true,
+    );
 
     api.getApps.mockResolvedValue([]);
     await fireEvent.click(screen.getByRole('button', { name: 'Dashboard' }));
@@ -428,7 +460,11 @@ describe('application lifecycle controls', () => {
         network_tx_bytes: 0,
       },
     ]);
-    api.importContainer.mockResolvedValue({ status: 'imported', project_name: 'outside', app_name: '' });
+    api.importContainer.mockResolvedValue({
+      status: 'imported',
+      project_name: 'outside',
+      app_name: '',
+    });
 
     render(() => <App />);
     await screen.findByText('importable-web');
@@ -436,8 +472,12 @@ describe('application lifecycle controls', () => {
 
     await fireEvent.click(screen.getByRole('button', { name: 'View importable-web details' }));
     const importModal = await screen.findByRole('dialog', { name: 'importable-web' });
-    expect(within(importModal).getAllByRole('button', { name: 'Import importable-web' })).toHaveLength(1);
-    await fireEvent.click(within(importModal).getByRole('button', { name: 'Import importable-web' }));
+    expect(
+      within(importModal).getAllByRole('button', { name: 'Import importable-web' }),
+    ).toHaveLength(1);
+    await fireEvent.click(
+      within(importModal).getByRole('button', { name: 'Import importable-web' }),
+    );
 
     await waitFor(() => expect(api.importContainer).toHaveBeenCalledWith('a1b2c3d4e5f6'));
     await fireEvent.click(within(importModal).getByRole('button', { name: 'Close' }));
@@ -461,24 +501,28 @@ describe('application lifecycle controls', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'View plain-container details' }));
     const plainModal = await screen.findByRole('dialog', { name: 'plain-container' });
     await waitFor(() => {
-      expect(within(plainModal).queryByRole('button', { name: 'Import plain-container' })).toBeNull();
+      expect(
+        within(plainModal).queryByRole('button', { name: 'Import plain-container' }),
+      ).toBeNull();
     });
   });
 
   it('shows Importing on the import button and keeps lifecycle labels unchanged', async () => {
-    api.getContainers.mockResolvedValue([{
-      id: 'a1b2c3d4e5f6',
-      name: 'importable-web',
-      app_name: '',
-      project_name: 'outside',
-      origin: 'foreign',
-      status: 'running',
-      can_import: true,
-      cpu_percent: 0,
-      memory_bytes: 0,
-      network_rx_bytes: 0,
-      network_tx_bytes: 0,
-    }]);
+    api.getContainers.mockResolvedValue([
+      {
+        id: 'a1b2c3d4e5f6',
+        name: 'importable-web',
+        app_name: '',
+        project_name: 'outside',
+        origin: 'foreign',
+        status: 'running',
+        can_import: true,
+        cpu_percent: 0,
+        memory_bytes: 0,
+        network_rx_bytes: 0,
+        network_tx_bytes: 0,
+      },
+    ]);
     api.importContainer.mockReturnValue(new Promise<void>(() => {}));
 
     render(() => <App />);
@@ -487,7 +531,9 @@ describe('application lifecycle controls', () => {
     const modal = await screen.findByRole('dialog', { name: 'importable-web' });
     await fireEvent.click(within(modal).getByRole('button', { name: 'Import importable-web' }));
 
-    const importButton = await within(modal).findByRole('button', { name: 'Importing importable-web' });
+    const importButton = await within(modal).findByRole('button', {
+      name: 'Importing importable-web',
+    });
     const lifecycleButton = within(modal).getByRole('button', { name: 'Stop importable-web' });
     expect(importButton.textContent).toBe('Importing...');
     expect(lifecycleButton.textContent).toBe('Stop');
@@ -495,37 +541,47 @@ describe('application lifecycle controls', () => {
   });
 
   it('disables Stop for Homestead infrastructure containers', async () => {
-    api.getContainers.mockResolvedValue([{
-      id: 'a1b2c3d4e5f6',
-      name: 'homestead-docker-socket-proxy',
-      app_name: '',
-      project_name: 'homestead',
-      origin: 'homestead',
-      status: 'running',
-      can_import: false,
-      cpu_percent: 0,
-      memory_bytes: 0,
-      network_rx_bytes: 0,
-      network_tx_bytes: 0,
-    }]);
+    api.getContainers.mockResolvedValue([
+      {
+        id: 'a1b2c3d4e5f6',
+        name: 'homestead-docker-socket-proxy',
+        app_name: '',
+        project_name: 'homestead',
+        origin: 'homestead',
+        status: 'running',
+        can_import: false,
+        cpu_percent: 0,
+        memory_bytes: 0,
+        network_rx_bytes: 0,
+        network_tx_bytes: 0,
+      },
+    ]);
 
     render(() => <App />);
     await screen.findByText('homestead-docker-socket-proxy');
-    await fireEvent.click(screen.getByRole('button', { name: 'View homestead-docker-socket-proxy details' }));
+    await fireEvent.click(
+      screen.getByRole('button', { name: 'View homestead-docker-socket-proxy details' }),
+    );
     const modal = await screen.findByRole('dialog', { name: 'homestead-docker-socket-proxy' });
 
-    const stopButton = within(modal).getByRole('button', { name: 'Stop homestead-docker-socket-proxy' });
+    const stopButton = within(modal).getByRole('button', {
+      name: 'Stop homestead-docker-socket-proxy',
+    });
     expect((stopButton as HTMLButtonElement).disabled).toBe(true);
-    expect(stopButton.getAttribute('title')).toBe('Homestead infrastructure containers cannot be stopped');
+    expect(stopButton.getAttribute('title')).toBe(
+      'Homestead infrastructure containers cannot be stopped',
+    );
   });
 
   it('hides the container heading and inventory when there are no containers', async () => {
     render(() => <App />);
     await screen.findByText('No applications deployed yet.');
 
-    expect(screen.queryByRole('heading', {
-      name: 'Containers from Homestead and other Docker projects',
-    })).toBeNull();
+    expect(
+      screen.queryByRole('heading', {
+        name: 'Containers from Homestead and other Docker projects',
+      }),
+    ).toBeNull();
     expect(screen.queryByText('No Docker containers found.')).toBeNull();
   });
 
@@ -583,10 +639,12 @@ describe('application lifecycle controls', () => {
     const inventory = screen.getByRole('region', {
       name: 'Containers from Homestead and other Docker projects',
     });
-    const appNames = screen.getAllByRole('button', { name: /^View .* details$/ })
+    const appNames = screen
+      .getAllByRole('button', { name: /^View .* details$/ })
       .filter((button) => !inventory.contains(button))
       .map((button) => button.textContent);
-    const containerNames = within(inventory).getAllByRole('button', { name: /^View .* details$/ })
+    const containerNames = within(inventory)
+      .getAllByRole('button', { name: /^View .* details$/ })
       .map((button) => button.textContent);
 
     expect(appNames).toEqual(['alpha', 'zeta']);
@@ -594,13 +652,19 @@ describe('application lifecycle controls', () => {
   });
 
   it('clears a container API error after the inventory request recovers', async () => {
-    api.getContainers.mockRejectedValueOnce(
-      new Error('The running Homestead backend does not support container discovery (HTTP 404). Restart or update the backend.'),
-    ).mockResolvedValue([]);
+    api.getContainers
+      .mockRejectedValueOnce(
+        new Error(
+          'The running Homestead backend does not support container discovery (HTTP 404). Restart or update the backend.',
+        ),
+      )
+      .mockResolvedValue([]);
 
     render(() => <App />);
     const alert = await screen.findByRole('alert');
-    expect(alert.textContent).toContain('The running Homestead backend does not support container discovery (HTTP 404).');
+    expect(alert.textContent).toContain(
+      'The running Homestead backend does not support container discovery (HTTP 404).',
+    );
 
     await waitFor(() => expect(screen.queryByRole('alert')).toBeNull(), { timeout: 4000 });
   });
@@ -612,12 +676,16 @@ describe('application lifecycle controls', () => {
     const dialog = await screen.findByRole('dialog', { name: 'Deploy Compose Stack' });
     fireEvent.click(within(dialog).getByRole('button', { name: 'Deploy' }));
 
-    expect(within(dialog).getAllByText('Use a lowercase DNS label with 1-32 characters')).toHaveLength(2);
+    expect(
+      within(dialog).getAllByText('Use a lowercase DNS label with 1-32 characters'),
+    ).toHaveLength(2);
     expect(within(dialog).getByText('Compose YAML is required')).toBeTruthy();
     expect(api.deployApp).not.toHaveBeenCalled();
 
     fireEvent.input(within(dialog).getByPlaceholderText('nginx'), { target: { value: 'myapp' } });
-    expect(within(dialog).getAllByText('Use a lowercase DNS label with 1-32 characters')).toHaveLength(1);
+    expect(
+      within(dialog).getAllByText('Use a lowercase DNS label with 1-32 characters'),
+    ).toHaveLength(1);
   });
 
   it('lists app containers in Configuration tab, restarts app, and edits Compose', async () => {
@@ -647,14 +715,18 @@ describe('application lifecycle controls', () => {
     expect(within(dialog).getByText('jellyfin/jellyfin:latest')).toBeTruthy();
 
     fireEvent.click(within(dialog).getByRole('tab', { name: 'Compose' }));
-    const editor = await within(dialog).findByRole('textbox', { name: 'docker-compose.yml' }) as HTMLTextAreaElement;
+    const editor = (await within(dialog).findByRole('textbox', {
+      name: 'docker-compose.yml',
+    })) as HTMLTextAreaElement;
     expect(editor.readOnly).toBe(false);
     fireEvent.input(editor, { target: { value: 'services:\n  web:\n    image: nginx:latest\n' } });
     fireEvent.click(within(dialog).getByRole('button', { name: 'Save & Apply' }));
-    await waitFor(() => expect(api.updateAppCompose).toHaveBeenCalledWith(
-      'media',
-      'services:\n  web:\n    image: nginx:latest\n',
-    ));
+    await waitFor(() =>
+      expect(api.updateAppCompose).toHaveBeenCalledWith(
+        'media',
+        'services:\n  web:\n    image: nginx:latest\n',
+      ),
+    );
 
     fireEvent.click(within(dialog).getByRole('tab', { name: 'Configuration' }));
     fireEvent.click(within(dialog).getByRole('button', { name: 'Restart' }));
@@ -680,13 +752,17 @@ describe('application lifecycle controls', () => {
 
     render(() => <App />);
     await screen.findByText('homestead-docker-socket-proxy-1');
-    await fireEvent.click(screen.getByRole('button', { name: 'View homestead-docker-socket-proxy-1 details' }));
+    await fireEvent.click(
+      screen.getByRole('button', { name: 'View homestead-docker-socket-proxy-1 details' }),
+    );
     const modal = await screen.findByRole('dialog', { name: 'homestead-docker-socket-proxy-1' });
     const restartButton = within(modal).getByRole('button', {
       name: 'Restart homestead-docker-socket-proxy-1',
     }) as HTMLButtonElement;
     expect(restartButton.disabled).toBe(true);
-    expect(restartButton.getAttribute('title')).toBe('Homestead infrastructure containers cannot be restarted');
+    expect(restartButton.getAttribute('title')).toBe(
+      'Homestead infrastructure containers cannot be restarted',
+    );
   });
 
   it('layers delete confirmation above app details and closes only the top dialog on Escape', async () => {
@@ -700,7 +776,9 @@ describe('application lifecycle controls', () => {
     expect(dialogs[dialogs.length - 1]).toBe(confirmDialog);
 
     fireEvent.keyDown(window, { key: 'Escape' });
-    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Delete app media?' })).toBeNull());
+    await waitFor(() =>
+      expect(screen.queryByRole('dialog', { name: 'Delete app media?' })).toBeNull(),
+    );
     expect(screen.getByRole('dialog', { name: 'media' })).toBeTruthy();
   });
 
@@ -770,22 +848,40 @@ describe('application lifecycle controls', () => {
     expect(within(modal).getByRole('button', { name: 'Import foreign-db' })).toBeTruthy();
 
     fireEvent.click(within(modal).getByRole('tab', { name: 'Compose' }));
-    expect(await within(modal).findByText('External container — edit the original file on disk')).toBeTruthy();
-    const composeBox = within(modal).getByRole('textbox', { name: 'docker-compose.yml' }) as HTMLTextAreaElement;
+    expect(
+      await within(modal).findByText('External container — edit the original file on disk'),
+    ).toBeTruthy();
+    const composeBox = within(modal).getByRole('textbox', {
+      name: 'docker-compose.yml',
+    }) as HTMLTextAreaElement;
     expect(composeBox.readOnly).toBe(true);
 
     fireEvent.click(within(modal).getByRole('tab', { name: 'Logs' }));
     expect(await within(modal).findByText('single container logs')).toBeTruthy();
-    expect(api.getContainerLogs).toHaveBeenCalledWith('999999999999', expect.any(AbortSignal), false);
+    expect(api.getContainerLogs).toHaveBeenCalledWith(
+      '999999999999',
+      expect.any(AbortSignal),
+      false,
+    );
     fireEvent.click(within(modal).getByRole('button', { name: 'Close' }));
 
     fireEvent.click(screen.getByRole('button', { name: 'View media details' }));
     const detailsDialog = await screen.findByRole('dialog', { name: 'media' });
-    fireEvent.click(within(detailsDialog).getByRole('button', { name: 'Logs for homestead-media-web-1' }));
+    fireEvent.click(
+      within(detailsDialog).getByRole('button', { name: 'Logs for homestead-media-web-1' }),
+    );
 
-    const select = await within(detailsDialog).findByRole('combobox', { name: 'Log source' }) as HTMLSelectElement;
+    const select = (await within(detailsDialog).findByRole('combobox', {
+      name: 'Log source',
+    })) as HTMLSelectElement;
     expect(select.value).toBe('111111111111');
-    await waitFor(() => expect(api.getContainerLogs).toHaveBeenCalledWith('111111111111', expect.any(AbortSignal), false));
+    await waitFor(() =>
+      expect(api.getContainerLogs).toHaveBeenCalledWith(
+        '111111111111',
+        expect.any(AbortSignal),
+        false,
+      ),
+    );
   });
 
   it('checks for container updates and confirms single-container update with sibling warning', async () => {
@@ -845,7 +941,9 @@ describe('application lifecycle controls', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'View pantry-db details' }));
     const dbModal = await screen.findByRole('dialog', { name: 'pantry-db' });
-    const disabledBtn = within(dbModal).getByRole('button', { name: 'Update pantry-db' }) as HTMLButtonElement;
+    const disabledBtn = within(dbModal).getByRole('button', {
+      name: 'Update pantry-db',
+    }) as HTMLButtonElement;
     expect(disabledBtn.disabled).toBe(true);
     expect(disabledBtn.getAttribute('title')).toBe('Image is pinned by SHA-256 digest');
     fireEvent.click(within(dbModal).getByRole('button', { name: 'Close' }));
@@ -853,7 +951,9 @@ describe('application lifecycle controls', () => {
     fireEvent.click(screen.getByRole('button', { name: 'View pantry-web details' }));
     const webModal = await screen.findByRole('dialog', { name: 'pantry-web' });
     fireEvent.click(within(webModal).getByRole('button', { name: 'Update pantry-web' }));
-    const confirmModal = await screen.findByRole('dialog', { name: 'Update container pantry-web?' });
+    const confirmModal = await screen.findByRole('dialog', {
+      name: 'Update container pantry-web?',
+    });
     expect(within(confirmModal).getByText('Single-container stack update warning')).toBeTruthy();
     fireEvent.click(within(confirmModal).getByRole('button', { name: 'Pull & update container' }));
     await waitFor(() => expect(api.updateContainer).toHaveBeenCalledWith('111111111111'));
@@ -904,26 +1004,30 @@ describe('application lifecycle controls', () => {
   });
 
   it('shows Marketplace upgrade badge, confirms upgrade, and detaches inline', async () => {
-    api.getApps.mockResolvedValue([{
-      app_name: 'nginx-demo',
-      domain: 'nginx-demo',
-      port: 8082,
-      status: 'running',
-      last_error: '',
-      operation_in_progress: false,
-      source: 'marketplace',
-      marketplace_id: 'nginx-demo',
-      marketplace_version: '1.0.0',
-      marketplace_latest_version: '1.1.0',
-      marketplace_upgrade_available: true,
-    }]);
+    api.getApps.mockResolvedValue([
+      {
+        app_name: 'nginx-demo',
+        domain: 'nginx-demo',
+        port: 8082,
+        status: 'running',
+        last_error: '',
+        operation_in_progress: false,
+        source: 'marketplace',
+        marketplace_id: 'nginx-demo',
+        marketplace_version: '1.0.0',
+        marketplace_latest_version: '1.1.0',
+        marketplace_upgrade_available: true,
+      },
+    ]);
 
     render(() => <App />);
     expect(await screen.findByText('Upgrade available (v1.0.0 → v1.1.0)')).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: 'View nginx-demo details' }));
     const modal = await screen.findByRole('dialog', { name: 'nginx-demo' });
-    expect((within(modal).getByRole('button', { name: 'Update app' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(
+      (within(modal).getByRole('button', { name: 'Update app' }) as HTMLButtonElement).disabled,
+    ).toBe(true);
 
     // Inline detach confirmation (cancel, then confirm)
     fireEvent.click(within(modal).getByRole('button', { name: 'Detach / Customize' }));
@@ -937,27 +1041,32 @@ describe('application lifecycle controls', () => {
 
     // Marketplace upgrade confirmation modal
     fireEvent.click(within(modal).getByRole('button', { name: 'Upgrade to v1.1.0' }));
-    const upgradeDialog = await screen.findByRole('dialog', { name: 'Upgrade nginx-demo to v1.1.0?' });
+    const upgradeDialog = await screen.findByRole('dialog', {
+      name: 'Upgrade nginx-demo to v1.1.0?',
+    });
     expect(within(upgradeDialog).getByText('Scope: Full Marketplace Compose upgrade')).toBeTruthy();
     fireEvent.click(within(upgradeDialog).getByRole('button', { name: 'Upgrade to v1.1.0' }));
     await waitFor(() => expect(api.upgradeMarketplaceApp).toHaveBeenCalledWith('nginx-demo'));
   });
 
   it('shows Update failed badge on card without dumping raw error, and displays error inside modal', async () => {
-    api.getApps.mockResolvedValue([{
-      app_name: 'uat-market-rollback',
-      domain: 'uat-market-rollback',
-      port: 19086,
-      status: 'running',
-      last_error: '',
-      update_error: 'Could not pull image "alpine:does-not-exist-uat" because that tag was not found. Your previous version is still running.',
-      operation_in_progress: false,
-      source: 'marketplace',
-      marketplace_id: 'uat-market-rollback',
-      marketplace_version: '1.0.0',
-      marketplace_latest_version: '1.1.0',
-      marketplace_upgrade_available: true,
-    }]);
+    api.getApps.mockResolvedValue([
+      {
+        app_name: 'uat-market-rollback',
+        domain: 'uat-market-rollback',
+        port: 19086,
+        status: 'running',
+        last_error: '',
+        update_error:
+          'Could not pull image "alpine:does-not-exist-uat" because that tag was not found. Your previous version is still running.',
+        operation_in_progress: false,
+        source: 'marketplace',
+        marketplace_id: 'uat-market-rollback',
+        marketplace_version: '1.0.0',
+        marketplace_latest_version: '1.1.0',
+        marketplace_upgrade_available: true,
+      },
+    ]);
 
     render(() => <App />);
     const cardBadge = await screen.findByText('Update failed');
@@ -967,10 +1076,18 @@ describe('application lifecycle controls', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'View uat-market-rollback details' }));
     const modal = await screen.findByRole('dialog', { name: 'uat-market-rollback' });
-    expect(within(modal).getByRole('alert').textContent).toContain('Could not pull image "alpine:does-not-exist-uat"');
-    expect(within(modal).getByText('Update failed', { selector: 'span' }).className).toContain('statusPillFailed');
-    expect((within(modal).getByRole('button', { name: 'Stop' }) as HTMLButtonElement).disabled).toBe(false);
-    expect((within(modal).getByRole('button', { name: 'Restart' }) as HTMLButtonElement).disabled).toBe(false);
+    expect(within(modal).getByRole('alert').textContent).toContain(
+      'Could not pull image "alpine:does-not-exist-uat"',
+    );
+    expect(within(modal).getByText('Update failed', { selector: 'span' }).className).toContain(
+      'statusPillFailed',
+    );
+    expect(
+      (within(modal).getByRole('button', { name: 'Stop' }) as HTMLButtonElement).disabled,
+    ).toBe(false);
+    expect(
+      (within(modal).getByRole('button', { name: 'Restart' }) as HTMLButtonElement).disabled,
+    ).toBe(false);
   });
 
   it('transitions modal on import, derives imported status, hides managed containers by default, and shows short IDs', async () => {
@@ -1005,11 +1122,23 @@ describe('application lifecycle controls', () => {
     api.getApps.mockResolvedValue([]);
     api.getContainers
       .mockResolvedValueOnce([importedContainer, standaloneContainer])
-      .mockResolvedValue([{ ...importedContainer, origin: 'homestead' as const, app_name: 'pantry', can_import: false }, standaloneContainer]);
+      .mockResolvedValue([
+        {
+          ...importedContainer,
+          origin: 'homestead' as const,
+          app_name: 'pantry',
+          can_import: false,
+        },
+        standaloneContainer,
+      ]);
     api.getImportedApps
       .mockResolvedValueOnce([])
       .mockResolvedValue([{ project_name: 'pantry', app_name: '', container_count: 1 }]);
-    api.importContainer.mockResolvedValue({ status: 'imported', project_name: 'pantry', app_name: '' });
+    api.importContainer.mockResolvedValue({
+      status: 'imported',
+      project_name: 'pantry',
+      app_name: '',
+    });
 
     render(() => <App />);
     fireEvent.click(await screen.findByRole('button', { name: 'View pantry-web details' }));
@@ -1017,7 +1146,9 @@ describe('application lifecycle controls', () => {
     fireEvent.click(within(containerModal).getByRole('button', { name: 'Import pantry-web' }));
 
     const importedModal = await screen.findByRole('dialog', { name: 'pantry' });
-    expect(within(importedModal).getByRole('status').textContent).toContain('Imported into Homestead');
+    expect(within(importedModal).getByRole('status').textContent).toContain(
+      'Imported into Homestead',
+    );
     expect(within(importedModal).getAllByText('running')).toHaveLength(2);
     expect(within(importedModal).getByText('ID: 111122223333')).toBeTruthy();
     fireEvent.click(within(importedModal).getByRole('button', { name: 'Close' }));
@@ -1027,7 +1158,9 @@ describe('application lifecycle controls', () => {
       name: 'Containers from Homestead and other Docker projects',
     });
     expect(within(inventory).queryByRole('button', { name: 'View pantry-web details' })).toBeNull();
-    expect(within(inventory).getByRole('button', { name: 'View loose-alpine details' })).toBeTruthy();
+    expect(
+      within(inventory).getByRole('button', { name: 'View loose-alpine details' }),
+    ).toBeTruthy();
 
     fireEvent.click(within(inventory).getByRole('checkbox', { name: 'Show managed (1)' }));
     expect(within(inventory).getByRole('button', { name: 'View pantry-web details' })).toBeTruthy();

@@ -1,9 +1,21 @@
-import { createEffect, createSignal, For, onCleanup, Show, type Accessor, type JSX } from 'solid-js';
+import {
+  createEffect,
+  createSignal,
+  For,
+  onCleanup,
+  Show,
+  type Accessor,
+  type JSX,
+} from 'solid-js';
 
 import { UpdateStatusPill } from '@/components/UpdateStatusPill';
 import { getContainerDetails } from '@/services/apiClient';
 import { sharedStyles } from '@/styles/sharedStyles';
-import type { ContainerDetails, ContainerOperation, ContainerTelemetry } from '@/types/containerTypes';
+import type {
+  ContainerDetails,
+  ContainerOperation,
+  ContainerTelemetry,
+} from '@/types/containerTypes';
 import styles from './AppDetailsModal.module.css';
 
 /** Inputs and callbacks for displaying an unmanaged container's metadata and controls. */
@@ -68,8 +80,10 @@ export function ContainerDetailsPanel(props: ContainerDetailsPanelProps): JSX.El
   const operation = (): ContainerOperation | undefined => props.pending()[props.container().id];
   const isUpdating = (): boolean =>
     operation() === 'updating' || props.container().update_in_progress === true;
-  const isBusy = (): boolean => operation() !== undefined || props.container().update_in_progress === true;
-  const isActive = (): boolean => props.container().status === 'running' || props.container().status === 'paused';
+  const isBusy = (): boolean =>
+    operation() !== undefined || props.container().update_in_progress === true;
+  const isActive = (): boolean =>
+    props.container().status === 'running' || props.container().status === 'paused';
   const isProtected = (): boolean =>
     props.container().origin === 'homestead' &&
     !props.container().app_name &&
@@ -78,14 +92,16 @@ export function ContainerDetailsPanel(props: ContainerDetailsPanelProps): JSX.El
   const canToggle = (): boolean =>
     props.container().status !== 'restarting' && props.container().status !== 'removing';
   const canImport = (): boolean =>
-    details()?.can_import ?? (props.container().origin === 'foreign' && props.container().can_import);
+    details()?.can_import ??
+    (props.container().origin === 'foreign' && props.container().can_import);
   const canDelete = (): boolean => {
     if (details() !== undefined) return details()?.can_delete === true;
     if (props.container().can_delete !== undefined) return props.container().can_delete === true;
     return !isProtected() && props.container().status !== 'removing';
   };
   const deleteDisabledReason = (): string | undefined =>
-    details()?.delete_disabled_reason || props.container().delete_disabled_reason ||
+    details()?.delete_disabled_reason ||
+    props.container().delete_disabled_reason ||
     (isProtected() ? 'Homestead infrastructure containers cannot be deleted' : undefined);
 
   const toggleLabel = (): string => {
@@ -104,7 +120,9 @@ export function ContainerDetailsPanel(props: ContainerDetailsPanelProps): JSX.El
       <div class={styles.configuration}>
         <h3>Details</h3>
         <Show when={loadError()}>
-          <div class={sharedStyles.calloutDanger} role="alert">{loadError()}</div>
+          <div class={sharedStyles.calloutDanger} role="alert">
+            {loadError()}
+          </div>
         </Show>
         <dl class={styles.detailGrid}>
           <dt class={styles.detailLabel}>Container ID</dt>
@@ -116,11 +134,15 @@ export function ContainerDetailsPanel(props: ContainerDetailsPanelProps): JSX.El
           </dd>
 
           <dt class={styles.detailLabel}>Image</dt>
-          <dd class={styles.detailValue}>{details()?.image || props.container().image || 'Unknown'}</dd>
+          <dd class={styles.detailValue}>
+            {details()?.image || props.container().image || 'Unknown'}
+          </dd>
 
           <Show when={details()?.project_name || props.container().project_name}>
             <dt class={styles.detailLabel}>Compose project</dt>
-            <dd class={styles.detailValue}>{details()?.project_name || props.container().project_name}</dd>
+            <dd class={styles.detailValue}>
+              {details()?.project_name || props.container().project_name}
+            </dd>
           </Show>
 
           <Show when={details()?.service_name}>
@@ -135,18 +157,10 @@ export function ContainerDetailsPanel(props: ContainerDetailsPanelProps): JSX.El
 
           <dt class={styles.detailLabel}>Compose file(s)</dt>
           <dd class={styles.detailValue}>
-            <Show
-              when={!isLoading() || details() !== undefined}
-              fallback="Loading..."
-            >
-              <Show
-                when={(details()?.compose_files.length ?? 0) > 0}
-                fallback="None detected"
-              >
+            <Show when={!isLoading() || details() !== undefined} fallback="Loading...">
+              <Show when={(details()?.compose_files.length ?? 0) > 0} fallback="None detected">
                 <ul class={styles.detailList}>
-                  <For each={details()?.compose_files ?? []}>
-                    {(file) => <li>{file}</li>}
-                  </For>
+                  <For each={details()?.compose_files ?? []}>{(file) => <li>{file}</li>}</For>
                 </ul>
               </Show>
             </Show>
@@ -156,9 +170,7 @@ export function ContainerDetailsPanel(props: ContainerDetailsPanelProps): JSX.El
             <dt class={styles.detailLabel}>Published ports</dt>
             <dd class={styles.detailValue}>
               <ul class={styles.detailList}>
-                <For each={details()?.ports ?? []}>
-                  {(port) => <li>{port}</li>}
-                </For>
+                <For each={details()?.ports ?? []}>{(port) => <li>{port}</li>}</For>
               </ul>
             </dd>
           </Show>
@@ -168,7 +180,9 @@ export function ContainerDetailsPanel(props: ContainerDetailsPanelProps): JSX.El
             <dd class={styles.detailValue}>{details()?.restart_policy}</dd>
           </Show>
 
-          <Show when={props.container().update_status && props.container().update_status !== 'unknown'}>
+          <Show
+            when={props.container().update_status && props.container().update_status !== 'unknown'}
+          >
             <dt class={styles.detailLabel}>Image update</dt>
             <dd class={styles.detailValue}>
               <UpdateStatusPill
@@ -187,7 +201,11 @@ export function ContainerDetailsPanel(props: ContainerDetailsPanelProps): JSX.El
             type="button"
             class={sharedStyles.secondaryAction}
             aria-label={`${isActive() ? 'Stop' : 'Start'} ${props.container().name}`}
-            title={stopIsProtected() ? 'Homestead infrastructure containers cannot be stopped' : undefined}
+            title={
+              stopIsProtected()
+                ? 'Homestead infrastructure containers cannot be stopped'
+                : undefined
+            }
             disabled={isBusy() || !props.dockerReachable() || !canToggle() || stopIsProtected()}
             onClick={handleToggle}
           >
@@ -197,7 +215,9 @@ export function ContainerDetailsPanel(props: ContainerDetailsPanelProps): JSX.El
             type="button"
             class={sharedStyles.secondaryAction}
             aria-label={`${operation() === 'restarting' ? 'Restarting' : 'Restart'} ${props.container().name}`}
-            title={isProtected() ? 'Homestead infrastructure containers cannot be restarted' : undefined}
+            title={
+              isProtected() ? 'Homestead infrastructure containers cannot be restarted' : undefined
+            }
             disabled={isBusy() || !props.dockerReachable() || !isActive() || isProtected()}
             onClick={() => props.onRestart(props.container().id)}
           >
@@ -206,10 +226,20 @@ export function ContainerDetailsPanel(props: ContainerDetailsPanelProps): JSX.El
           <Show when={props.onUpdate}>
             <button
               type="button"
-              class={props.container().update_status === 'available' ? sharedStyles.primaryAction : sharedStyles.secondaryAction}
+              class={
+                props.container().update_status === 'available'
+                  ? sharedStyles.primaryAction
+                  : sharedStyles.secondaryAction
+              }
               aria-label={`${isUpdating() ? 'Updating' : 'Update'} ${props.container().name}`}
-              title={props.container().can_update === false ? props.container().update_disabled_reason : undefined}
-              disabled={isBusy() || !props.dockerReachable() || props.container().can_update === false}
+              title={
+                props.container().can_update === false
+                  ? props.container().update_disabled_reason
+                  : undefined
+              }
+              disabled={
+                isBusy() || !props.dockerReachable() || props.container().can_update === false
+              }
               onClick={() => props.onUpdate?.(props.container())}
             >
               {isUpdating() ? 'Updating...' : 'Update'}
@@ -238,7 +268,9 @@ export function ContainerDetailsPanel(props: ContainerDetailsPanelProps): JSX.El
           </button>
         </div>
         <Show when={props.actionError?.()}>
-          <div class={sharedStyles.calloutDanger} role="alert">{props.actionError?.()}</div>
+          <div class={sharedStyles.calloutDanger} role="alert">
+            {props.actionError?.()}
+          </div>
         </Show>
       </div>
     </div>

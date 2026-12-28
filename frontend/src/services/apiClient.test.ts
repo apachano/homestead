@@ -22,10 +22,12 @@ describe('mutating API requests', () => {
     });
 
     it('fetches log output with an optional cancellation signal', async () => {
-      const fetchMock = vi.fn().mockResolvedValue(new Response(
-        JSON.stringify({ logs: 'latest logs', truncated: false }),
-        { status: 200, headers: { 'Content-Type': 'application/json' } },
-      ));
+      const fetchMock = vi.fn().mockResolvedValue(
+        new Response(JSON.stringify({ logs: 'latest logs', truncated: false }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      );
       vi.stubGlobal('fetch', fetchMock);
       const controller = new AbortController();
 
@@ -38,19 +40,26 @@ describe('mutating API requests', () => {
   });
 
   it('fetches containers from the all-origin inventory endpoint', async () => {
-    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify([{
-      id: 'a1b2c3d4e5f6',
-      name: 'outside-web',
-      app_name: '',
-      project_name: '',
-      origin: 'foreign',
-      status: 'running',
-      can_import: false,
-      cpu_percent: 0,
-      memory_bytes: 0,
-      network_rx_bytes: 0,
-      network_tx_bytes: 0,
-    }]), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify([
+          {
+            id: 'a1b2c3d4e5f6',
+            name: 'outside-web',
+            app_name: '',
+            project_name: '',
+            origin: 'foreign',
+            status: 'running',
+            can_import: false,
+            cpu_percent: 0,
+            memory_bytes: 0,
+            network_rx_bytes: 0,
+            network_tx_bytes: 0,
+          },
+        ]),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      ),
+    );
     vi.stubGlobal('fetch', fetchMock);
 
     await expect(getContainers()).resolves.toMatchObject([
@@ -60,7 +69,10 @@ describe('mutating API requests', () => {
   });
 
   it('explains when the running backend does not provide container discovery', async () => {
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('404 page not found', { status: 404 })));
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(new Response('404 page not found', { status: 404 })),
+    );
 
     await expect(getContainers()).rejects.toThrow(
       'The running Homestead backend does not support container discovery (HTTP 404). Restart or update the backend.',
@@ -68,28 +80,45 @@ describe('mutating API requests', () => {
   });
 
   it('rejects malformed container telemetry payloads', async () => {
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify([{
-      id: 'a1b2c3d4e5f6',
-      name: 'outside-web',
-      app_name: '',
-      project_name: '',
-      origin: 'unexpected',
-      status: 'running',
-      can_import: false,
-      cpu_percent: 0,
-      memory_bytes: 0,
-      network_rx_bytes: 0,
-      network_tx_bytes: 0,
-    }]), { status: 200 })));
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(
+        new Response(
+          JSON.stringify([
+            {
+              id: 'a1b2c3d4e5f6',
+              name: 'outside-web',
+              app_name: '',
+              project_name: '',
+              origin: 'unexpected',
+              status: 'running',
+              can_import: false,
+              cpu_percent: 0,
+              memory_bytes: 0,
+              network_rx_bytes: 0,
+              network_tx_bytes: 0,
+            },
+          ]),
+          { status: 200 },
+        ),
+      ),
+    );
 
-    await expect(getContainers()).rejects.toThrow('Container API returned invalid container telemetry');
+    await expect(getContainers()).rejects.toThrow(
+      'Container API returned invalid container telemetry',
+    );
   });
 
   it('handles non-JSON mutation errors without throwing a SyntaxError', async () => {
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('404 page not found', {
-      status: 404,
-      statusText: 'Not Found',
-    })));
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(
+        new Response('404 page not found', {
+          status: 404,
+          statusText: 'Not Found',
+        }),
+      ),
+    );
 
     await expect(stopContainer('a1b2c3d4e5f6')).rejects.toMatchObject({
       name: 'Error',
@@ -102,7 +131,10 @@ describe('mutating API requests', () => {
     const fetchMock = vi.fn((input: RequestInfo | URL) => {
       if (String(input).endsWith('/import')) {
         return Promise.resolve(
-          new Response(JSON.stringify({ status: 'imported', project_name: 'pantry', app_name: '' }), { status: 201 }),
+          new Response(
+            JSON.stringify({ status: 'imported', project_name: 'pantry', app_name: '' }),
+            { status: 201 },
+          ),
         );
       }
       return Promise.resolve(new Response(null, { status: 202 }));
@@ -124,7 +156,10 @@ describe('mutating API requests', () => {
     expect(fetchMock).toHaveBeenNthCalledWith(
       2,
       '/api/apps/media',
-      expect.objectContaining({ method: 'DELETE', headers: { 'Content-Type': 'application/json' } }),
+      expect.objectContaining({
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+      }),
     );
     expect(fetchMock).toHaveBeenNthCalledWith(
       3,

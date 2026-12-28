@@ -60,7 +60,11 @@ export function UpdateModal(props: UpdateModalProps): JSX.Element {
     if (event.target === event.currentTarget) handleClose();
   };
 
-  const pollUntilVersion = (targetVersion: string, previousFinishedAt: string, attempt = 0): void => {
+  const pollUntilVersion = (
+    targetVersion: string,
+    previousFinishedAt: string,
+    attempt = 0,
+  ): void => {
     if (isDisposed) return;
     if (attempt >= RECONNECT_MAX_ATTEMPTS) {
       setIsWorking(false);
@@ -84,13 +88,22 @@ export function UpdateModal(props: UpdateModalProps): JSX.Element {
           }
           const result = latest.last_result;
           const isNewResult = result !== undefined && result.finished_at !== previousFinishedAt;
-          if (isNewResult && result.state === 'rolled_back' && result.target_version === targetVersion) {
+          if (
+            isNewResult &&
+            result.state === 'rolled_back' &&
+            result.target_version === targetVersion
+          ) {
             setIsWorking(false);
             setLocalMessage('');
             setErrorMessage(`Update failed and rolled back to v${latest.current_version}.`);
             return;
           }
-          if (isNewResult && result.state === 'failed' && result.target_version === targetVersion && !latest.in_progress) {
+          if (
+            isNewResult &&
+            result.state === 'failed' &&
+            result.target_version === targetVersion &&
+            !latest.in_progress
+          ) {
             setIsWorking(false);
             setLocalMessage('');
             setErrorMessage(result.reason ?? `Update to v${targetVersion} failed.`);
@@ -106,7 +119,9 @@ export function UpdateModal(props: UpdateModalProps): JSX.Element {
     }, RECONNECT_POLL_MS);
   };
 
-  const handleChannelChange = async (event: Event & { currentTarget: HTMLSelectElement }): Promise<void> => {
+  const handleChannelChange = async (
+    event: Event & { currentTarget: HTMLSelectElement },
+  ): Promise<void> => {
     const selected = event.currentTarget.value;
     if (!isUpdateChannel(selected)) return;
     if (selected === props.status()?.update_channel) return;
@@ -116,7 +131,9 @@ export function UpdateModal(props: UpdateModalProps): JSX.Element {
       props.onStatusChange(await setUpdateChannel(selected));
       setLocalMessage(`Switched to ${selected} channel.`);
     } catch (channelError) {
-      setErrorMessage(channelError instanceof Error ? channelError.message : 'Could not switch update channel');
+      setErrorMessage(
+        channelError instanceof Error ? channelError.message : 'Could not switch update channel',
+      );
     } finally {
       setIsChangingChannel(false);
     }
@@ -128,7 +145,9 @@ export function UpdateModal(props: UpdateModalProps): JSX.Element {
     try {
       props.onStatusChange(await checkForUpdates());
     } catch (checkError) {
-      setErrorMessage(checkError instanceof Error ? checkError.message : 'Could not check for updates');
+      setErrorMessage(
+        checkError instanceof Error ? checkError.message : 'Could not check for updates',
+      );
     } finally {
       setIsChecking(false);
     }
@@ -163,15 +182,27 @@ export function UpdateModal(props: UpdateModalProps): JSX.Element {
       pollUntilVersion(previousVersion, previousFinishedAt);
     } catch (rollbackError) {
       setIsWorking(false);
-      setErrorMessage(rollbackError instanceof Error ? rollbackError.message : 'Could not start rollback');
+      setErrorMessage(
+        rollbackError instanceof Error ? rollbackError.message : 'Could not start rollback',
+      );
     }
   };
 
   const hasActiveOps = (): boolean => (props.status()?.active_operations.length ?? 0) > 0;
   const canApply = (): boolean =>
-    Boolean(props.status()?.available_update && props.status()?.updater_available && !hasActiveOps() && !isWorking());
+    Boolean(
+      props.status()?.available_update &&
+      props.status()?.updater_available &&
+      !hasActiveOps() &&
+      !isWorking(),
+    );
   const canRollback = (): boolean =>
-    Boolean(props.status()?.previous_version && props.status()?.updater_available && !hasActiveOps() && !isWorking());
+    Boolean(
+      props.status()?.previous_version &&
+      props.status()?.updater_available &&
+      !hasActiveOps() &&
+      !isWorking(),
+    );
   const progressText = (): string => {
     if (isWorking()) {
       const event = streamEvent();
@@ -195,7 +226,13 @@ export function UpdateModal(props: UpdateModalProps): JSX.Element {
             <p class={sharedStyles.eyebrow}>Homestead Manager Updates</p>
             <h2 id="update-modal-title">v{props.status()?.current_version || 'dev'}</h2>
           </div>
-          <button type="button" class={sharedStyles.modalCloseButton} aria-label="Close" disabled={isWorking()} onClick={handleClose}>
+          <button
+            type="button"
+            class={sharedStyles.modalCloseButton}
+            aria-label="Close"
+            disabled={isWorking()}
+            onClick={handleClose}
+          >
             ×
           </button>
         </header>
@@ -207,7 +244,12 @@ export function UpdateModal(props: UpdateModalProps): JSX.Element {
             aria-label="Update channel"
             class={styles.channelSelect}
             value={props.status()?.update_channel ?? 'stable'}
-            disabled={isWorking() || isChecking() || isChangingChannel() || props.status()?.updates_enabled === false}
+            disabled={
+              isWorking() ||
+              isChecking() ||
+              isChangingChannel() ||
+              props.status()?.updates_enabled === false
+            }
             onChange={(event) => void handleChannelChange(event)}
           >
             <For each={UPDATE_CHANNELS}>
@@ -215,7 +257,11 @@ export function UpdateModal(props: UpdateModalProps): JSX.Element {
             </For>
           </select>
           <Show when={props.status()?.previous_version}>
-            {(prev) => <span>• Previous release: <b>v{prev()}</b></span>}
+            {(prev) => (
+              <span>
+                • Previous release: <b>v{prev()}</b>
+              </span>
+            )}
           </Show>
         </div>
 
@@ -236,28 +282,45 @@ export function UpdateModal(props: UpdateModalProps): JSX.Element {
         </Show>
         <Show when={hasActiveOps()}>
           <div class={sharedStyles.calloutNotice}>
-            Waiting for active app operations ({props.status()?.active_operations.join(', ')}) to finish before updating.
+            Waiting for active app operations ({props.status()?.active_operations.join(', ')}) to
+            finish before updating.
           </div>
         </Show>
         <Show when={props.status()?.check_error}>
           <div class={sharedStyles.calloutNotice}>{props.status()?.check_error}</div>
         </Show>
         <Show when={progressText()}>
-          <div class={sharedStyles.calloutInfo} role="status">{progressText()}</div>
+          <div class={sharedStyles.calloutInfo} role="status">
+            {progressText()}
+          </div>
         </Show>
         <Show when={errorMessage()}>
-          <div class={sharedStyles.calloutDanger} role="alert">{errorMessage()}</div>
+          <div class={sharedStyles.calloutDanger} role="alert">
+            {errorMessage()}
+          </div>
         </Show>
 
         <Show when={isConfirmingRollback() && props.status()?.previous_version}>
           {(prev) => (
             <div class={sharedStyles.calloutNotice} role="alert">
-              <p>Roll back to <b>v{prev()}</b>? Running containers will not restart.</p>
+              <p>
+                Roll back to <b>v{prev()}</b>? Running containers will not restart.
+              </p>
               <div class={sharedStyles.modalActions}>
-                <button type="button" class={sharedStyles.secondaryAction} disabled={isWorking()} onClick={() => setIsConfirmingRollback(false)}>
+                <button
+                  type="button"
+                  class={sharedStyles.secondaryAction}
+                  disabled={isWorking()}
+                  onClick={() => setIsConfirmingRollback(false)}
+                >
                   Cancel
                 </button>
-                <button type="button" class={sharedStyles.primaryAction} disabled={isWorking()} onClick={() => void handleRollback()}>
+                <button
+                  type="button"
+                  class={sharedStyles.primaryAction}
+                  disabled={isWorking()}
+                  onClick={() => void handleRollback()}
+                >
                   Confirm rollback
                 </button>
               </div>
@@ -266,17 +329,34 @@ export function UpdateModal(props: UpdateModalProps): JSX.Element {
         </Show>
 
         <div class={sharedStyles.modalActions}>
-          <button type="button" class={sharedStyles.secondaryAction} disabled={isChecking() || isWorking()} onClick={() => void handleCheck()}>
+          <button
+            type="button"
+            class={sharedStyles.secondaryAction}
+            disabled={isChecking() || isWorking()}
+            onClick={() => void handleCheck()}
+          >
             {isChecking() ? 'Checking...' : 'Check now'}
           </button>
           <Show when={props.status()?.previous_version && !isConfirmingRollback()}>
-            <button type="button" class={sharedStyles.secondaryAction} disabled={!canRollback()} onClick={() => setIsConfirmingRollback(true)}>
+            <button
+              type="button"
+              class={sharedStyles.secondaryAction}
+              disabled={!canRollback()}
+              onClick={() => setIsConfirmingRollback(true)}
+            >
               Roll back to v{props.status()?.previous_version}
             </button>
           </Show>
           <Show when={props.status()?.available_update}>
-            <button type="button" class={sharedStyles.primaryAction} disabled={!canApply()} onClick={() => void handleApply()}>
-              {isWorking() ? 'Updating...' : `Update to v${props.status()?.available_update?.version}`}
+            <button
+              type="button"
+              class={sharedStyles.primaryAction}
+              disabled={!canApply()}
+              onClick={() => void handleApply()}
+            >
+              {isWorking()
+                ? 'Updating...'
+                : `Update to v${props.status()?.available_update?.version}`}
             </button>
           </Show>
         </div>

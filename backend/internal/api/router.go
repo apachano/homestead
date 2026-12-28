@@ -498,18 +498,13 @@ func (router *Router) handleGetImportCompose(w http.ResponseWriter, r *http.Requ
 
 // handleDeleteImport removes an imported project's containers and Homestead record.
 func (router *Router) handleDeleteImport(w http.ResponseWriter, r *http.Request) {
-	if err := router.imports.DeleteImportedProject(r.Context(), r.PathValue("project")); err != nil {
-		switch {
-		case errors.Is(err, docker.ErrContainerNotFound):
+	project := r.PathValue("project")
+	if err := router.imports.DeleteImportedProject(r.Context(), project); err != nil {
+		if errors.Is(err, docker.ErrContainerNotFound) {
 			writeServiceError(w, http.StatusNotFound, "imported project not found")
-		case errors.Is(err, docker.ErrConflict):
-			writeServiceError(w, http.StatusConflict, "operation already in progress")
-		case errors.Is(err, docker.ErrDockerUnavailable):
-			writeServiceError(w, http.StatusServiceUnavailable, "Docker container operation is unavailable")
-		default:
-			slog.Error("could not delete imported Compose project", "project", r.PathValue("project"), "error", err)
-			writeInternalError(w, err)
+			return
 		}
+		writeDockerError(w, err, "could not delete imported Compose project", "project", project)
 		return
 	}
 	writeJSON(w, http.StatusAccepted, map[string]string{"status": "deleted"})
@@ -518,25 +513,10 @@ func (router *Router) handleDeleteImport(w http.ResponseWriter, r *http.Request)
 // handleDeleteContainer removes a single unmanaged or single-container imported container,
 // or delegates a single-container Homestead app deletion to compose.Manager.
 func (router *Router) handleDeleteContainer(w http.ResponseWriter, r *http.Request) {
-	result, err := router.containerDeleter.Delete(r.Context(), r.PathValue("id"))
+	id := r.PathValue("id")
+	result, err := router.containerDeleter.Delete(r.Context(), id)
 	if err != nil {
-		switch {
-		case errors.Is(err, docker.ErrInvalidContainerID):
-			writeServiceError(w, http.StatusBadRequest, "invalid container ID")
-		case errors.Is(err, docker.ErrContainerNotFound):
-			writeServiceError(w, http.StatusNotFound, "container not found")
-		case errors.Is(err, docker.ErrProtectedContainer):
-			writeServiceError(w, http.StatusConflict, "Homestead infrastructure containers cannot be deleted")
-		case errors.Is(err, docker.ErrPartOfStack):
-			writeServiceError(w, http.StatusConflict, "container belongs to a multi-container stack; delete the whole app instead")
-		case errors.Is(err, docker.ErrConflict):
-			writeServiceError(w, http.StatusConflict, "operation already in progress")
-		case errors.Is(err, docker.ErrDockerUnavailable):
-			writeServiceError(w, http.StatusServiceUnavailable, "Docker container operation is unavailable")
-		default:
-			slog.Error("Docker container delete failed", "container_id", r.PathValue("id"), "error", err)
-			writeInternalError(w, err)
-		}
+		writeDockerError(w, err, "Docker container delete failed", "container_id", id)
 		return
 	}
 	if result.DelegatedAppName != "" {
@@ -592,19 +572,7 @@ func (router *Router) containerLifecycle(
 ) {
 	id := r.PathValue("id")
 	if err := operation(r.Context(), id); err != nil {
-		switch {
-		case errors.Is(err, docker.ErrInvalidContainerID):
-			writeServiceError(w, http.StatusBadRequest, "invalid container ID")
-		case errors.Is(err, docker.ErrContainerNotFound):
-			writeServiceError(w, http.StatusNotFound, "container not found")
-		case errors.Is(err, docker.ErrProtectedContainer):
-			writeServiceError(w, http.StatusConflict, "Homestead infrastructure containers cannot be stopped or restarted")
-		case errors.Is(err, docker.ErrDockerUnavailable):
-			writeServiceError(w, http.StatusServiceUnavailable, "Docker container operation is unavailable")
-		default:
-			slog.Error("Docker container operation failed", "container_id", id, "error", err)
-			writeInternalError(w, err)
-		}
+		writeDockerError(w, err, "Docker container operation failed", "container_id", id)
 		return
 	}
 	writeJSON(w, http.StatusAccepted, map[string]string{"status": "accepted"})
@@ -612,27 +580,10 @@ func (router *Router) containerLifecycle(
 
 // handleImportContainer stores an existing, valid Compose project in Homestead.
 func (router *Router) handleImportContainer(w http.ResponseWriter, r *http.Request) {
-	project, projectName, err := router.imports.Import(r.Context(), r.PathValue("id"))
+	id := r.PathValue("id")
+	project, projectName, err := router.imports.Import(r.Context(), id)
 	if err != nil {
-		switch {
-		case errors.Is(err, docker.ErrInvalidContainerID):
-			writeServiceError(w, http.StatusBadRequest, "invalid container ID")
-		case errors.Is(err, docker.ErrNotImportable):
-			writeServiceError(w, http.StatusUnprocessableEntity, "container has no accessible Compose file")
-		case errors.Is(err, docker.ErrAlreadyManaged):
-			writeServiceError(w, http.StatusConflict, "Compose project is already managed")
-		case errors.Is(err, docker.ErrConflict):
-			writeServiceError(w, http.StatusConflict, "operation already in progress")
-		case errors.Is(err, docker.ErrContainerNotFound):
-			writeServiceError(w, http.StatusNotFound, "container not found")
-		case errors.Is(err, docker.ErrInvalidCompose):
-			writeServiceError(w, http.StatusUnprocessableEntity, "Compose project is not valid")
-		case errors.Is(err, docker.ErrDockerUnavailable):
-			writeServiceError(w, http.StatusServiceUnavailable, "Docker container import is unavailable")
-		default:
-			slog.Error("could not import Docker Compose project", "container_id", r.PathValue("id"), "error", err)
-			writeInternalError(w, err)
-		}
+		writeDockerError(w, err, "could not import Docker Compose project", "container_id", id)
 		return
 	}
 	writeJSON(w, http.StatusCreated, map[string]string{
@@ -648,19 +599,10 @@ type appLogsResponse struct {
 
 // handleContainerDetails returns non-secret inspection details for one container.
 func (router *Router) handleContainerDetails(w http.ResponseWriter, r *http.Request) {
-	details, err := router.containerDetails.Details(r.Context(), r.PathValue("id"))
+	id := r.PathValue("id")
+	details, err := router.containerDetails.Details(r.Context(), id)
 	if err != nil {
-		switch {
-		case errors.Is(err, docker.ErrInvalidContainerID):
-			writeServiceError(w, http.StatusBadRequest, "invalid container ID")
-		case errors.Is(err, docker.ErrContainerNotFound):
-			writeServiceError(w, http.StatusNotFound, "container not found")
-		case errors.Is(err, docker.ErrDockerUnavailable):
-			writeServiceError(w, http.StatusServiceUnavailable, "Docker container inspection is unavailable")
-		default:
-			slog.Error("could not inspect Docker container details", "container_id", r.PathValue("id"), "error", err)
-			writeInternalError(w, err)
-		}
+		writeDockerError(w, err, "could not inspect Docker container details", "container_id", id)
 		return
 	}
 	writeJSON(w, http.StatusOK, details)
@@ -668,21 +610,10 @@ func (router *Router) handleContainerDetails(w http.ResponseWriter, r *http.Requ
 
 // handleGetContainerCompose returns the read-only Compose source for an unmanaged container, or blank if unavailable.
 func (router *Router) handleGetContainerCompose(w http.ResponseWriter, r *http.Request) {
-	document, reason, err := router.containerDetails.ReadContainerCompose(r.Context(), r.PathValue("id"))
+	id := r.PathValue("id")
+	document, reason, err := router.containerDetails.ReadContainerCompose(r.Context(), id)
 	if err != nil {
-		switch {
-		case errors.Is(err, docker.ErrInvalidContainerID):
-			writeServiceError(w, http.StatusBadRequest, "invalid container ID")
-		case errors.Is(err, docker.ErrContainerNotFound):
-			writeServiceError(w, http.StatusNotFound, "container not found")
-		case errors.Is(err, docker.ErrInvalidCompose):
-			writeServiceError(w, http.StatusUnprocessableEntity, "Compose source exceeds size limit")
-		case errors.Is(err, docker.ErrDockerUnavailable):
-			writeServiceError(w, http.StatusServiceUnavailable, "Docker container inspection is unavailable")
-		default:
-			slog.Error("could not read Docker container Compose", "container_id", r.PathValue("id"), "error", err)
-			writeInternalError(w, err)
-		}
+		writeDockerError(w, err, "could not read Docker container Compose", "container_id", id)
 		return
 	}
 	writeJSON(w, http.StatusOK, compose.ComposeFile{
@@ -695,20 +626,11 @@ func (router *Router) handleGetContainerCompose(w http.ResponseWriter, r *http.R
 
 // handleContainerLogs returns a bounded tail of combined logs for any container by Docker ID.
 func (router *Router) handleContainerLogs(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
 	timestamps := r.URL.Query().Get("timestamps") == "true"
-	logs, truncated, err := router.containerLogs.Logs(r.Context(), r.PathValue("id"), timestamps)
+	logs, truncated, err := router.containerLogs.Logs(r.Context(), id, timestamps)
 	if err != nil {
-		switch {
-		case errors.Is(err, docker.ErrInvalidContainerID):
-			writeServiceError(w, http.StatusBadRequest, "invalid container ID")
-		case errors.Is(err, docker.ErrContainerNotFound):
-			writeServiceError(w, http.StatusNotFound, "container not found")
-		case errors.Is(err, docker.ErrDockerUnavailable):
-			writeServiceError(w, http.StatusServiceUnavailable, "Docker container logs are unavailable")
-		default:
-			slog.Error("could not read Docker container logs", "container_id", r.PathValue("id"), "error", err)
-			writeInternalError(w, err)
-		}
+		writeDockerError(w, err, "could not read Docker container logs", "container_id", id)
 		return
 	}
 	writeJSON(w, http.StatusOK, appLogsResponse{Logs: logs, Truncated: truncated})
@@ -767,20 +689,8 @@ func (router *Router) handleDeploy(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		return
 	}
-	if err := request.Validate(); err != nil {
-		writeServiceError(w, http.StatusUnprocessableEntity, err.Error())
-		return
-	}
-	if err := compose.ValidatePolicy(request.AppName, request.Compose, router.cfg.DataDir, request.Port); err != nil {
-		writeServiceError(w, http.StatusUnprocessableEntity, err.Error())
-		return
-	}
 	if err := router.manager.Deploy(request); err != nil {
-		if errors.Is(err, compose.ErrConflict) {
-			writeServiceError(w, http.StatusConflict, "operation already in progress")
-			return
-		}
-		writeInternalError(w, err)
+		writeManagerError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusAccepted, map[string]string{"status": "deploying"})
@@ -1036,6 +946,34 @@ func writeManagerError(w http.ResponseWriter, err error) {
 	writeServiceError(w, http.StatusUnprocessableEntity, err.Error())
 }
 
+// writeDockerError maps known docker.Manager sentinel errors to HTTP responses.
+func writeDockerError(w http.ResponseWriter, err error, logMessage string, logArgs ...any) {
+	switch {
+	case errors.Is(err, docker.ErrInvalidContainerID):
+		writeServiceError(w, http.StatusBadRequest, "invalid container ID")
+	case errors.Is(err, docker.ErrContainerNotFound):
+		writeServiceError(w, http.StatusNotFound, "container not found")
+	case errors.Is(err, docker.ErrProtectedContainer):
+		writeServiceError(w, http.StatusConflict, "Homestead infrastructure containers are protected")
+	case errors.Is(err, docker.ErrPartOfStack):
+		writeServiceError(w, http.StatusConflict, "container belongs to a multi-container stack; delete the whole app instead")
+	case errors.Is(err, docker.ErrAlreadyManaged):
+		writeServiceError(w, http.StatusConflict, "Compose project is already managed")
+	case errors.Is(err, docker.ErrConflict):
+		writeServiceError(w, http.StatusConflict, "operation already in progress")
+	case errors.Is(err, docker.ErrNotImportable):
+		writeServiceError(w, http.StatusUnprocessableEntity, "container has no accessible Compose file")
+	case errors.Is(err, docker.ErrInvalidCompose):
+		writeServiceError(w, http.StatusUnprocessableEntity, "Compose project is not valid")
+	case errors.Is(err, docker.ErrDockerUnavailable):
+		writeServiceError(w, http.StatusServiceUnavailable, "Docker container operation is unavailable")
+	default:
+		args := append(logArgs, "error", err)
+		slog.Error(logMessage, args...)
+		writeInternalError(w, err)
+	}
+}
+
 const dockerProbeTimeout = 3 * time.Second
 
 // dockerReachable checks whether the Docker CLI can query the configured endpoint within a bounded timeout.
@@ -1045,16 +983,6 @@ func dockerReachable(dockerHost string) bool {
 	command := exec.CommandContext(ctx, "docker", "info")
 	command.Env = config.DockerEnv(dockerHost)
 	return command.Run() == nil
-}
-
-// SSEBroker fans out telemetry snapshots to subscribers.
-type SSEBroker struct {
-	clients map[chan []byte]struct{}
-}
-
-// NewSSEBroker creates an SSE broker.
-func NewSSEBroker() *SSEBroker {
-	return &SSEBroker{clients: make(map[chan []byte]struct{})}
 }
 
 // handleTelemetry streams periodic full container snapshots over SSE.

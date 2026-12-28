@@ -1,6 +1,19 @@
-import { createEffect, createSignal, onCleanup, onMount, Show, type Accessor, type JSX } from 'solid-js';
+import {
+  createEffect,
+  createSignal,
+  onCleanup,
+  onMount,
+  Show,
+  type Accessor,
+  type JSX,
+} from 'solid-js';
 
-import { getAppCompose, getContainerCompose, getImportCompose, updateAppCompose } from '@/services/apiClient';
+import {
+  getAppCompose,
+  getContainerCompose,
+  getImportCompose,
+  updateAppCompose,
+} from '@/services/apiClient';
 import { sharedStyles } from '@/styles/sharedStyles';
 import type { AppComposeFile } from '@/types/appTypes';
 import styles from './AppDetailsModal.module.css';
@@ -48,16 +61,20 @@ export function AppComposePanel(props: AppComposePanelProps): JSX.Element {
     setIsLoading(true);
     setError('');
     try {
-      const result = props.kind === 'managed'
-        ? await getAppCompose(props.identifier, request.signal)
-        : props.kind === 'imported'
-          ? await getImportCompose(props.identifier, request.signal)
-          : await getContainerCompose(props.identifier, request.signal);
+      const result =
+        props.kind === 'managed'
+          ? await getAppCompose(props.identifier, request.signal)
+          : props.kind === 'imported'
+            ? await getImportCompose(props.identifier, request.signal)
+            : await getContainerCompose(props.identifier, request.signal);
       if (request.signal.aborted) return;
       setLoaded(result);
       setDraft(result.compose);
     } catch (loadError) {
-      if (!request.signal.aborted && !(loadError instanceof Error && loadError.name === 'AbortError')) {
+      if (
+        !request.signal.aborted &&
+        !(loadError instanceof Error && loadError.name === 'AbortError')
+      ) {
         setError(loadError instanceof Error ? loadError.message : 'Could not load Compose file');
       }
     } finally {
@@ -152,7 +169,11 @@ export function AppComposePanel(props: AppComposePanelProps): JSX.Element {
         </p>
         <div class={styles.actions}>
           <Show when={loaded() && draft().length > 0}>
-            <button type="button" class={sharedStyles.secondaryAction} onClick={() => void handleCopy()}>
+            <button
+              type="button"
+              class={sharedStyles.secondaryAction}
+              onClick={() => void handleCopy()}
+            >
               Copy
             </button>
           </Show>
@@ -181,12 +202,23 @@ export function AppComposePanel(props: AppComposePanelProps): JSX.Element {
         {(reason) => <div class={sharedStyles.calloutNotice}>{reason()}</div>}
       </Show>
       <Show when={error()}>
-        <div class={sharedStyles.calloutDanger} role="alert">{error()}</div>
+        <div class={sharedStyles.calloutDanger} role="alert">
+          {error()}
+        </div>
       </Show>
       <Show when={notice()}>
-        <div class={sharedStyles.calloutInfo} role="status">{notice()}</div>
+        <div class={sharedStyles.calloutInfo} role="status">
+          {notice()}
+        </div>
       </Show>
-      <Show when={!isLoading() || loaded() !== undefined} fallback={<p class={styles.mutedMessage} role="status">Loading Compose file...</p>}>
+      <Show
+        when={!isLoading() || loaded() !== undefined}
+        fallback={
+          <p class={styles.mutedMessage} role="status">
+            Loading Compose file...
+          </p>
+        }
+      >
         <textarea
           class={styles.composeEditor}
           aria-label="docker-compose.yml"

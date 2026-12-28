@@ -25,13 +25,22 @@ describe('isUpdateProgressEvent', () => {
   it('rejects invalid payloads for each required or optional field', () => {
     expect(isUpdateProgressEvent(null)).toBe(false);
     expect(
-      isUpdateProgressEvent({ stage: 'unknown', message: 'msg', timestamp: '2026-12-23T21:00:00Z' }),
+      isUpdateProgressEvent({
+        stage: 'unknown',
+        message: 'msg',
+        timestamp: '2026-12-23T21:00:00Z',
+      }),
     ).toBe(false);
     expect(
       isUpdateProgressEvent({ stage: 'checking', message: 123, timestamp: '2026-12-23T21:00:00Z' }),
     ).toBe(false);
     expect(
-      isUpdateProgressEvent({ stage: 'checking', message: 'msg', version: 2, timestamp: '2026-12-23T21:00:00Z' }),
+      isUpdateProgressEvent({
+        stage: 'checking',
+        message: 'msg',
+        version: 2,
+        timestamp: '2026-12-23T21:00:00Z',
+      }),
     ).toBe(false);
     expect(isUpdateProgressEvent({ stage: 'checking', message: 'msg' })).toBe(false);
   });

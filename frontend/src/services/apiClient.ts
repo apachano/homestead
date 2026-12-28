@@ -1,17 +1,25 @@
-import type { AppComposeFile, AppLogs, AppStack, ImportedApp, MarketplaceApp, SystemState } from '@/types/appTypes';
-import { isContainerTelemetry, type ContainerDetails, type ContainerTelemetry } from '@/types/containerTypes';
+import type {
+  AppComposeFile,
+  AppLogs,
+  AppStack,
+  ImportedApp,
+  MarketplaceApp,
+  SystemState,
+} from '@/types/appTypes';
+import {
+  isContainerTelemetry,
+  type ContainerDetails,
+  type ContainerTelemetry,
+} from '@/types/containerTypes';
 import type { UpdateChannel, UpdateStatus } from '@/types/updateTypes';
 import { isRecord } from '@/utils/typeGuards';
 
-/** Structured error details returned by the API. */
-export interface ApiError {
-  readonly code: string;
-  readonly message: string;
-}
-
 /** Error raised when a mutating API request receives an error response. */
 export class HomesteadApiError extends Error {
-  constructor(public readonly code: string, message: string) {
+  constructor(
+    public readonly code: string,
+    message: string,
+  ) {
     super(message);
   }
 }
@@ -43,9 +51,10 @@ async function sendJSON(method: string, path: string, body?: unknown): Promise<R
     }
     const details = isRecord(payload) && isRecord(payload.error) ? payload.error : undefined;
     const code = typeof details?.code === 'string' ? details.code : 'HTTP_ERROR';
-    const message = typeof details?.message === 'string'
-      ? details.message
-      : response.statusText || `HTTP ${response.status}`;
+    const message =
+      typeof details?.message === 'string'
+        ? details.message
+        : response.statusText || `HTTP ${response.status}`;
     throw new HomesteadApiError(code, message);
   }
   return response;
@@ -73,7 +82,7 @@ async function mutate(method: string, path: string, body?: unknown): Promise<voi
  */
 async function requestJSON<T>(method: string, path: string, body?: unknown): Promise<T> {
   const response = await sendJSON(method, path, body);
-  return await response.json() as T;
+  return (await response.json()) as T;
 }
 
 /**
@@ -84,7 +93,7 @@ async function requestJSON<T>(method: string, path: string, body?: unknown): Pro
 export async function getSystem(): Promise<SystemState> {
   const response = await fetch('/api/system');
   if (!response.ok) throw new Error('Could not load system state');
-  return await response.json() as SystemState;
+  return (await response.json()) as SystemState;
 }
 
 /**
@@ -104,7 +113,7 @@ export async function renameServer(serverName: string): Promise<void> {
 export async function getApps(): Promise<AppStack[]> {
   const response = await fetch('/api/apps');
   if (!response.ok) throw new Error('Could not load applications');
-  return await response.json() as AppStack[];
+  return (await response.json()) as AppStack[];
 }
 
 /**
@@ -115,10 +124,14 @@ export async function getApps(): Promise<AppStack[]> {
 export async function getContainers(): Promise<ContainerTelemetry[]> {
   const response = await fetch('/api/containers');
   if (response.status === 404) {
-    throw new Error('The running Homestead backend does not support container discovery (HTTP 404). Restart or update the backend.');
+    throw new Error(
+      'The running Homestead backend does not support container discovery (HTTP 404). Restart or update the backend.',
+    );
   }
   if (response.status === 503) {
-    throw new Error('Docker container listing is unavailable. Check that the Docker socket proxy is running and allows container listing.');
+    throw new Error(
+      'Docker container listing is unavailable. Check that the Docker socket proxy is running and allows container listing.',
+    );
   }
   if (!response.ok) throw new Error(`Could not load Docker containers (HTTP ${response.status})`);
   let payload: unknown;
@@ -152,7 +165,7 @@ export async function getAppLogs(
   const query = timestamps ? '?timestamps=true' : '';
   const response = await fetch(`/api/apps/${encodeURIComponent(appName)}/logs${query}`, request);
   if (!response.ok) throw new Error('Could not load application logs');
-  return await response.json() as AppLogs;
+  return (await response.json()) as AppLogs;
 }
 
 /**
@@ -171,9 +184,12 @@ export async function getContainerLogs(
   const request: RequestInit = {};
   if (signal) request.signal = signal;
   const query = timestamps ? '?timestamps=true' : '';
-  const response = await fetch(`/api/containers/${encodeURIComponent(containerID)}/logs${query}`, request);
+  const response = await fetch(
+    `/api/containers/${encodeURIComponent(containerID)}/logs${query}`,
+    request,
+  );
   if (!response.ok) throw new Error('Could not load container logs');
-  return await response.json() as AppLogs;
+  return (await response.json()) as AppLogs;
 }
 
 /**
@@ -189,9 +205,12 @@ export async function getContainerDetails(
 ): Promise<ContainerDetails> {
   const request: RequestInit = {};
   if (signal) request.signal = signal;
-  const response = await fetch(`/api/containers/${encodeURIComponent(containerID)}/details`, request);
+  const response = await fetch(
+    `/api/containers/${encodeURIComponent(containerID)}/details`,
+    request,
+  );
   if (!response.ok) throw new Error('Could not load container details');
-  return await response.json() as ContainerDetails;
+  return (await response.json()) as ContainerDetails;
 }
 
 /**
@@ -207,9 +226,12 @@ export async function getContainerCompose(
 ): Promise<AppComposeFile> {
   const request: RequestInit = {};
   if (signal) request.signal = signal;
-  const response = await fetch(`/api/containers/${encodeURIComponent(containerID)}/compose`, request);
+  const response = await fetch(
+    `/api/containers/${encodeURIComponent(containerID)}/compose`,
+    request,
+  );
   if (!response.ok) throw new Error('Could not load container Compose file');
-  return await response.json() as AppComposeFile;
+  return (await response.json()) as AppComposeFile;
 }
 
 /**
@@ -219,12 +241,15 @@ export async function getContainerCompose(
  * @returns The stored Compose file and editability details.
  * @throws If the API request fails.
  */
-export async function getAppCompose(appName: string, signal?: AbortSignal): Promise<AppComposeFile> {
+export async function getAppCompose(
+  appName: string,
+  signal?: AbortSignal,
+): Promise<AppComposeFile> {
   const request: RequestInit = {};
   if (signal) request.signal = signal;
   const response = await fetch(`/api/apps/${encodeURIComponent(appName)}/compose`, request);
   if (!response.ok) throw new Error('Could not load application Compose file');
-  return await response.json() as AppComposeFile;
+  return (await response.json()) as AppComposeFile;
 }
 
 /**
@@ -245,12 +270,15 @@ export async function updateAppCompose(appName: string, compose: string): Promis
  * @returns The read-only imported Compose document.
  * @throws If the API request fails.
  */
-export async function getImportCompose(projectName: string, signal?: AbortSignal): Promise<AppComposeFile> {
+export async function getImportCompose(
+  projectName: string,
+  signal?: AbortSignal,
+): Promise<AppComposeFile> {
   const request: RequestInit = {};
   if (signal) request.signal = signal;
   const response = await fetch(`/api/imports/${encodeURIComponent(projectName)}/compose`, request);
   if (!response.ok) throw new Error('Could not load imported Compose file');
-  return await response.json() as AppComposeFile;
+  return (await response.json()) as AppComposeFile;
 }
 
 /**
@@ -261,7 +289,7 @@ export async function getImportCompose(projectName: string, signal?: AbortSignal
 export async function getMarketplace(): Promise<MarketplaceApp[]> {
   const response = await fetch('/api/marketplace');
   if (!response.ok) throw new Error('Could not load marketplace');
-  return await response.json() as MarketplaceApp[];
+  return (await response.json()) as MarketplaceApp[];
 }
 
 /**
@@ -281,7 +309,12 @@ export async function installMarketplaceApp(id: string): Promise<void> {
  * @param compose - Compose YAML document.
  * @returns A promise that resolves when deployment is accepted.
  */
-export async function deployApp(appName: string, domain: string, port: number, compose: string): Promise<void> {
+export async function deployApp(
+  appName: string,
+  domain: string,
+  port: number,
+  compose: string,
+): Promise<void> {
   await mutate('POST', '/api/apps', { app_name: appName, domain, port, compose });
 }
 
@@ -433,7 +466,7 @@ export async function deleteContainer(containerID: string): Promise<void> {
 export async function getImportedApps(): Promise<ImportedApp[]> {
   const response = await fetch('/api/imports');
   if (!response.ok) throw new Error('Could not load imported apps');
-  return await response.json() as ImportedApp[];
+  return (await response.json()) as ImportedApp[];
 }
 
 /**
@@ -474,7 +507,7 @@ export async function updateDomain(appName: string, domain: string, port: number
 export async function getUpdateStatus(): Promise<UpdateStatus> {
   const response = await fetch('/api/updates/status');
   if (!response.ok) throw new Error('Could not load update status');
-  return await response.json() as UpdateStatus;
+  return (await response.json()) as UpdateStatus;
 }
 
 /**

@@ -12,7 +12,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -54,7 +53,6 @@ type DeployRequest struct {
 	Port    int    `json:"port"`
 }
 
-// Validate validates deployment request fields.
 // Validate checks that deployment request fields are safe to persist and execute.
 func (request DeployRequest) Validate() error {
 	if !system.IsValidDNSLabel(request.AppName) {
@@ -78,7 +76,6 @@ type Manager struct {
 	state            *system.StateStore
 	projectLocks     *system.ProjectLocks
 	onProjectUpdated func(projectName string)
-	locks            map[string]*sync.Mutex
 	lockMux          sync.Mutex
 	routeMux         sync.Mutex
 	wg               sync.WaitGroup
@@ -122,7 +119,6 @@ func NewManager(cfg config.Config, state *system.StateStore) *Manager {
 		cfg:          cfg,
 		state:        state,
 		projectLocks: system.NewProjectLocks(),
-		locks:        make(map[string]*sync.Mutex),
 	}
 }
 
@@ -865,17 +861,12 @@ func (manager *Manager) app(name string) (system.AppRecord, bool) {
 func (manager *Manager) lock(name string) *sync.Mutex {
 	manager.lockMux.Lock()
 	registry := manager.projectLocks
-	if registry != nil {
-		manager.lockMux.Unlock()
-		return registry.Lock("homestead-" + name)
+	if registry == nil {
+		registry = system.NewProjectLocks()
+		manager.projectLocks = registry
 	}
-	defer manager.lockMux.Unlock()
-	if lock, exists := manager.locks[name]; exists {
-		return lock
-	}
-	lock := &sync.Mutex{}
-	manager.locks[name] = lock
-	return lock
+	manager.lockMux.Unlock()
+	return registry.Lock("homestead-" + name)
 }
 
 // IsBusy reports whether a lifecycle operation currently holds an app's lock.
@@ -892,22 +883,12 @@ func (manager *Manager) IsBusy(name string) bool {
 func (manager *Manager) ActiveOperations() []string {
 	manager.lockMux.Lock()
 	registry := manager.projectLocks
+	if registry == nil {
+		registry = system.NewProjectLocks()
+		manager.projectLocks = registry
+	}
 	manager.lockMux.Unlock()
-	if registry != nil {
-		return registry.ActiveWithPrefix("homestead-")
-	}
-	manager.lockMux.Lock()
-	defer manager.lockMux.Unlock()
-	active := make([]string, 0)
-	for name, lock := range manager.locks {
-		if !lock.TryLock() {
-			active = append(active, name)
-			continue
-		}
-		lock.Unlock()
-	}
-	sort.Strings(active)
-	return active
+	return registry.ActiveWithPrefix("homestead-")
 }
 
 // run executes Docker Compose with only the environment required to reach Docker.
