@@ -16,6 +16,7 @@ interface AppOverviewPanelProps {
   readonly dockerReachable: Accessor<boolean>;
   readonly busy: Accessor<boolean>;
   readonly actionError?: Accessor<string> | undefined;
+  readonly actionNotice?: Accessor<string> | undefined;
   readonly onStart?: () => void;
   readonly onStop?: () => void;
   readonly onRestart?: () => void;
@@ -96,6 +97,9 @@ export function AppOverviewPanel(props: AppOverviewPanelProps): JSX.Element {
 
   return (
     <div class={styles.overview}>
+      <Show when={props.actionNotice?.()}>
+        <div class={sharedStyles.calloutInfo} role="status">{props.actionNotice?.()}</div>
+      </Show>
       <Show when={props.app?.()?.update_error}>
         <div class={sharedStyles.calloutDanger} role="alert">
           <strong>Update failed</strong>
@@ -210,9 +214,13 @@ export function AppOverviewPanel(props: AppOverviewPanelProps): JSX.Element {
                         </span>
                         <UpdateStatusPill status={container.update_status} message={container.update_message} />
                       </div>
-                      <Show when={container.image}>
-                        <p class={styles.containerRowImage}>{container.image}</p>
-                      </Show>
+                      <p class={styles.containerRowMetaLine}>
+                        <Show when={container.image}>
+                          <span class={styles.containerRowImage}>{container.image}</span>
+                          <span aria-hidden="true">·</span>
+                        </Show>
+                        <span class={styles.containerRowId}>ID: {container.id.slice(0, 12)}</span>
+                      </p>
                     </div>
                     <div class={styles.actions}>
                       <button
@@ -275,78 +283,78 @@ export function AppOverviewPanel(props: AppOverviewPanelProps): JSX.Element {
         </Show>
         <div class={styles.actions}>
           <Show when={props.app?.()}>
-            {(app) => (
-              <>
-                <button
-                  type="button"
-                  class={sharedStyles.secondaryAction}
-                  disabled={props.busy() || app().status !== 'stopped'}
-                  onClick={props.onStart}
-                >
-                  Start
-                </button>
-                <button
-                  type="button"
-                  class={sharedStyles.secondaryAction}
-                  disabled={props.busy() || app().status !== 'running'}
-                  onClick={props.onStop}
-                >
-                  Stop
-                </button>
-                <button
-                  type="button"
-                  class={sharedStyles.secondaryAction}
-                  disabled={props.busy() || app().status !== 'running'}
-                  onClick={props.onRestart}
-                >
-                  Restart
-                </button>
-                <Show when={app().source === 'marketplace' && app().marketplace_upgrade_available && props.onUpgradeMarketplace}>
-                  <button
-                    type="button"
-                    class={sharedStyles.primaryAction}
-                    disabled={props.busy() || !props.dockerReachable()}
-                    onClick={props.onUpgradeMarketplace}
-                  >
-                    Upgrade to v{app().marketplace_latest_version}
-                  </button>
-                </Show>
-                <Show when={props.onCheckUpdates}>
+            {(app) => {
+              const isStopped = (): boolean => app().status === 'stopped';
+              const canToggle = (): boolean => app().status === 'running' || app().status === 'stopped';
+              const handleToggleApp = (): void => {
+                if (isStopped()) props.onStart?.();
+                else props.onStop?.();
+              };
+              return (
+                <>
                   <button
                     type="button"
                     class={sharedStyles.secondaryAction}
-                    disabled={props.busy() || !props.dockerReachable() || props.isCheckingUpdates?.() === true}
-                    onClick={props.onCheckUpdates}
+                    disabled={props.busy() || !canToggle()}
+                    onClick={handleToggleApp}
                   >
-                    {props.isCheckingUpdates?.() ? 'Checking...' : 'Check for updates'}
+                    {isStopped() ? 'Start' : 'Stop'}
                   </button>
-                </Show>
-                <Show when={props.onUpdate}>
                   <button
                     type="button"
                     class={sharedStyles.secondaryAction}
-                    title={app().source === 'marketplace'
-                      ? 'Managed by Marketplace — use app upgrades or detach to customize'
-                      : undefined}
-                    disabled={props.busy() || !props.dockerReachable() || app().source === 'marketplace'}
-                    onClick={props.onUpdate}
+                    disabled={props.busy() || app().status !== 'running'}
+                    onClick={props.onRestart}
                   >
-                    Update app
+                    Restart
                   </button>
-                </Show>
-                <Show when={app().source === 'marketplace' && props.onDetach && !isConfirmingDetach()}>
-                  <button
-                    type="button"
-                    class={sharedStyles.secondaryAction}
-                    title="Convert to a custom app so you can edit Compose and refresh images"
-                    disabled={props.busy()}
-                    onClick={() => setIsConfirmingDetach(true)}
-                  >
-                    Detach / Customize
-                  </button>
-                </Show>
-              </>
-            )}
+                  <Show when={app().source === 'marketplace' && app().marketplace_upgrade_available && props.onUpgradeMarketplace}>
+                    <button
+                      type="button"
+                      class={sharedStyles.primaryAction}
+                      disabled={props.busy() || !props.dockerReachable()}
+                      onClick={props.onUpgradeMarketplace}
+                    >
+                      Upgrade to v{app().marketplace_latest_version}
+                    </button>
+                  </Show>
+                  <Show when={props.onCheckUpdates}>
+                    <button
+                      type="button"
+                      class={sharedStyles.secondaryAction}
+                      disabled={props.busy() || !props.dockerReachable() || props.isCheckingUpdates?.() === true}
+                      onClick={props.onCheckUpdates}
+                    >
+                      {props.isCheckingUpdates?.() ? 'Checking...' : 'Check for updates'}
+                    </button>
+                  </Show>
+                  <Show when={props.onUpdate}>
+                    <button
+                      type="button"
+                      class={sharedStyles.secondaryAction}
+                      title={app().source === 'marketplace'
+                        ? 'Managed by Marketplace — use app upgrades or detach to customize'
+                        : undefined}
+                      disabled={props.busy() || !props.dockerReachable() || app().source === 'marketplace'}
+                      onClick={props.onUpdate}
+                    >
+                      Update app
+                    </button>
+                  </Show>
+                  <Show when={app().source === 'marketplace' && props.onDetach && !isConfirmingDetach()}>
+                    <button
+                      type="button"
+                      class={sharedStyles.secondaryAction}
+                      title="Convert to a custom app so you can edit Compose and refresh images"
+                      disabled={props.busy()}
+                      onClick={() => setIsConfirmingDetach(true)}
+                    >
+                      Detach / Customize
+                    </button>
+                  </Show>
+                </>
+              );
+            }}
           </Show>
           <button
             type="button"

@@ -11,6 +11,27 @@
   margin-bottom: var(--space-md);
 }
 
+.headerControls {
+  display: flex;
+  align-items: center;
+  gap: var(--space-md);
+  flex-wrap: wrap;
+}
+
+.toggleLabel {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-xs);
+  color: var(--color-muted);
+  font-size: 0.9rem;
+  cursor: pointer;
+}
+
+.emptyFiltered {
+  margin: 0;
+  color: var(--color-muted);
+}
+
 .header h2 {
   margin: 0;
 }

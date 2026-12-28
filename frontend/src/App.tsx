@@ -43,6 +43,7 @@ import { sharedStyles } from '@/styles/sharedStyles';
 import type { AppStack, AppStatus, ImportedApp, MarketplaceApp, SystemState } from '@/types/appTypes';
 import type { ContainerOperation, ContainerTelemetry } from '@/types/containerTypes';
 import type { UpdateStatus } from '@/types/updateTypes';
+import { deriveImportedStatus, type ImportedStackStatus } from '@/utils/containerStatus';
 import { validateAppName, validateDomain, validatePort, validateServerName } from '@/utils/formValidators';
 import styles from './App.module.css';
 
@@ -95,6 +96,7 @@ function HomesteadApp(): JSX.Element {
   const [isUpdatingTarget, setIsUpdatingTarget] = createSignal(false);
   const [isCheckingContainerUpdates, setIsCheckingContainerUpdates] = createSignal(false);
   const [appActionError, setAppActionError] = createSignal('');
+  const [appActionNotice, setAppActionNotice] = createSignal('');
   const [marketplace, setMarketplace] = createSignal<MarketplaceApp[]>([]);
   const [marketplaceLoaded, setMarketplaceLoaded] = createSignal(false);
   const [page, setPage] = createSignal<'dashboard' | 'marketplace'>('dashboard');
@@ -125,6 +127,13 @@ function HomesteadApp(): JSX.Element {
   /** Returns discovered containers belonging to a Compose project name. */
   const containersForProject = (projectName: string): ContainerTelemetry[] =>
     containers().filter((container) => container.project_name === projectName);
+  /** Compose project names already represented by cards in the top apps grid. */
+  const managedProjectNames = (): ReadonlySet<string> => {
+    const names = new Set<string>();
+    for (const app of apps()) names.add(`homestead-${app.app_name}`);
+    for (const imported of importedApps()) names.add(imported.project_name);
+    return names;
+  };
   /** Reports transitional state used to disable app actions and settings. */
   const isAppBusy = (app: AppStack): boolean =>
     pendingOperations()[app.app_name] !== undefined ||
@@ -309,13 +318,23 @@ function HomesteadApp(): JSX.Element {
   ): Promise<void> => {
     setPendingContainerOperations((current) => ({ ...current, [containerID]: operation }));
     try {
+      let importedProjectName = '';
       if (operation === 'starting') await startContainer(containerID);
       else if (operation === 'stopping') await stopContainer(containerID);
       else if (operation === 'restarting') await restartContainer(containerID);
-      else await importContainer(containerID);
+      else {
+        const result = await importContainer(containerID);
+        importedProjectName = result.project_name;
+      }
       setError('');
       setAppActionError('');
       await refresh();
+      if (importedProjectName && selectedContainerID() === containerID) {
+        openImportedDetails(
+          importedProjectName,
+          'Imported into Homestead. Compose is read-only — edit the original file on disk.',
+        );
+      }
     } catch (operationError) {
       const message = operationError instanceof Error ? operationError.message : 'Container operation failed';
       if (selectedAppName() || selectedImportProject() || selectedContainerID()) setAppActionError(message);
@@ -356,6 +375,7 @@ function HomesteadApp(): JSX.Element {
   /** Opens details for a selected application card. */
   const openAppDetails = (appName: string): void => {
     setAppActionError('');
+    setAppActionNotice('');
     setSelectedImportProject('');
     setSelectedContainerID('');
     setDetailsInitialTab('primary');
@@ -363,8 +383,9 @@ function HomesteadApp(): JSX.Element {
   };
 
   /** Opens details for an imported Compose project card. */
-  const openImportedDetails = (projectName: string): void => {
+  const openImportedDetails = (projectName: string, notice = ''): void => {
     setAppActionError('');
+    setAppActionNotice(notice);
     setSelectedAppName('');
     setSelectedContainerID('');
     setDetailsInitialTab('primary');
@@ -374,6 +395,7 @@ function HomesteadApp(): JSX.Element {
   /** Opens the unified modal for an individual container on the requested tab. */
   const openContainerDetails = (container: ContainerTelemetry, tab: DetailsTab = 'primary'): void => {
     setAppActionError('');
+    setAppActionNotice('');
     setSelectedAppName('');
     setSelectedImportProject('');
     setDetailsInitialTab(tab);
@@ -735,30 +757,42 @@ function HomesteadApp(): JSX.Element {
           }}
         </For>
         <For each={[...importedApps()].sort((left, right) => left.project_name.localeCompare(right.project_name))}>
-          {(imported) => (
-            <article
-              class={`${styles.card} ${styles.clickableCard}`}
-              onClick={() => openImportedDetails(imported.project_name)}
-            >
-              <div class={styles.cardHeader}>
-                <button
-                  type="button"
-                  class={styles.appTitleButton}
-                  aria-label={`View ${imported.project_name} details`}
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    openImportedDetails(imported.project_name);
-                  }}
-                >
-                  {imported.project_name}
-                </button>
-                <span class={styles.status}>Imported</span>
-              </div>
-              <p>
-                <b>Containers:</b> {imported.container_count}
-              </p>
-            </article>
-          )}
+          {(imported) => {
+            const importedStatus = (): ImportedStackStatus =>
+              deriveImportedStatus(containersForProject(imported.project_name), pendingContainerOperations());
+            const badgeClass = (): string | undefined => {
+              if (importedStatus() === 'updating') return styles.statusUpdating;
+              if (importedStatus() === 'running') return styles.statusRunning;
+              return styles.status;
+            };
+            return (
+              <article
+                class={`${styles.card} ${styles.clickableCard}`}
+                onClick={() => openImportedDetails(imported.project_name)}
+              >
+                <div class={styles.cardHeader}>
+                  <button
+                    type="button"
+                    class={styles.appTitleButton}
+                    aria-label={`View ${imported.project_name} details`}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      openImportedDetails(imported.project_name);
+                    }}
+                  >
+                    {imported.project_name}
+                  </button>
+                  <span class={badgeClass()}>{importedStatus()}</span>
+                </div>
+                <p>
+                  <b>Containers:</b> {imported.container_count}
+                </p>
+                <p>
+                  <b>Source:</b> Imported
+                </p>
+              </article>
+            );
+          }}
         </For>
         <button
           type="button"
@@ -773,6 +807,7 @@ function HomesteadApp(): JSX.Element {
 
       <ContainerInventory
         containers={containers}
+        managedProjectNames={managedProjectNames}
         pending={pendingContainerOperations}
         dockerReachable={() => system().docker_reachable}
         isCheckingUpdates={isCheckingContainerUpdates}
@@ -836,8 +871,10 @@ function HomesteadApp(): JSX.Element {
             dockerReachable={() => system().docker_reachable}
             busy={() => false}
             actionError={appActionError}
+            actionNotice={appActionNotice}
             onClose={() => {
               setAppActionError('');
+              setAppActionNotice('');
               setSelectedImportProject('');
             }}
             onDelete={() => {

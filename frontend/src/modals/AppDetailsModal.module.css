@@ -314,11 +314,23 @@
   flex-wrap: wrap;
 }
 
-.containerRowImage {
+.containerRowMetaLine {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: var(--space-xs);
   margin: 0;
   color: var(--color-muted);
   font-size: 0.85rem;
+}
+
+.containerRowImage {
   overflow-wrap: anywhere;
+}
+
+.containerRowId {
+  font-family: monospace;
+  font-size: 0.78rem;
 }
 
 .statusPill,

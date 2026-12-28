@@ -127,7 +127,7 @@ describe('application lifecycle controls', () => {
       expect(screen.getAllByText('stopping').length).toBeGreaterThan(0);
       expect((screen.getByRole('button', { name: 'Delete' }) as HTMLButtonElement).disabled).toBe(true);
     });
-    expect((screen.getByRole('button', { name: 'Start' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.queryByRole('button', { name: 'Start' })).toBeNull();
     expect((screen.getByRole('button', { name: 'Stop' }) as HTMLButtonElement).disabled).toBe(true);
     expect((screen.getByRole('textbox', { name: 'Local address' }) as HTMLInputElement).disabled).toBe(true);
   });
@@ -158,7 +158,7 @@ describe('application lifecycle controls', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'View media details' }));
     await screen.findByRole('dialog');
 
-    expect((screen.getByRole('button', { name: 'Start' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.queryByRole('button', { name: 'Start' })).toBeNull();
     expect((screen.getByRole('button', { name: 'Stop' }) as HTMLButtonElement).disabled).toBe(false);
     expect((screen.getByRole('button', { name: 'Delete' }) as HTMLButtonElement).disabled).toBe(false);
     expect(screen.queryByRole('button', { name: 'Save configuration' })).toBeNull();
@@ -427,7 +427,7 @@ describe('application lifecycle controls', () => {
         network_tx_bytes: 0,
       },
     ]);
-    api.importContainer.mockResolvedValue(undefined);
+    api.importContainer.mockResolvedValue({ status: 'imported', project_name: 'outside', app_name: '' });
 
     render(() => <App />);
     await screen.findByText('importable-web');
@@ -970,5 +970,65 @@ describe('application lifecycle controls', () => {
     expect(within(modal).getByText('Update failed', { selector: 'span' }).className).toContain('statusPillFailed');
     expect((within(modal).getByRole('button', { name: 'Stop' }) as HTMLButtonElement).disabled).toBe(false);
     expect((within(modal).getByRole('button', { name: 'Restart' }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it('transitions modal on import, derives imported status, hides managed containers by default, and shows short IDs', async () => {
+    const importedContainer = {
+      id: '1111222233334444',
+      name: 'pantry-web',
+      image: 'nginx:alpine',
+      app_name: '',
+      project_name: 'pantry',
+      origin: 'foreign' as const,
+      status: 'running' as const,
+      can_import: true,
+      cpu_percent: 0,
+      memory_bytes: 0,
+      network_rx_bytes: 0,
+      network_tx_bytes: 0,
+    };
+    const standaloneContainer = {
+      id: '9999888877776666',
+      name: 'loose-alpine',
+      image: 'alpine:3.20',
+      app_name: '',
+      project_name: '',
+      origin: 'foreign' as const,
+      status: 'running' as const,
+      can_import: false,
+      cpu_percent: 0,
+      memory_bytes: 0,
+      network_rx_bytes: 0,
+      network_tx_bytes: 0,
+    };
+    api.getApps.mockResolvedValue([]);
+    api.getContainers
+      .mockResolvedValueOnce([importedContainer, standaloneContainer])
+      .mockResolvedValue([{ ...importedContainer, origin: 'homestead' as const, app_name: 'pantry', can_import: false }, standaloneContainer]);
+    api.getImportedApps
+      .mockResolvedValueOnce([])
+      .mockResolvedValue([{ project_name: 'pantry', app_name: '', container_count: 1 }]);
+    api.importContainer.mockResolvedValue({ status: 'imported', project_name: 'pantry', app_name: '' });
+
+    render(() => <App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'View pantry-web details' }));
+    const containerModal = await screen.findByRole('dialog', { name: 'pantry-web' });
+    fireEvent.click(within(containerModal).getByRole('button', { name: 'Import pantry-web' }));
+
+    const importedModal = await screen.findByRole('dialog', { name: 'pantry' });
+    expect(within(importedModal).getByRole('status').textContent).toContain('Imported into Homestead');
+    expect(within(importedModal).getAllByText('running')).toHaveLength(2);
+    expect(within(importedModal).getByText('ID: 111122223333')).toBeTruthy();
+    fireEvent.click(within(importedModal).getByRole('button', { name: 'Close' }));
+
+    expect(screen.getByText('Imported')).toBeTruthy();
+    const inventory = screen.getByRole('region', {
+      name: 'Containers from Homestead and other Docker projects',
+    });
+    expect(within(inventory).queryByRole('button', { name: 'View pantry-web details' })).toBeNull();
+    expect(within(inventory).getByRole('button', { name: 'View loose-alpine details' })).toBeTruthy();
+
+    fireEvent.click(within(inventory).getByRole('checkbox', { name: 'Show managed (1)' }));
+    expect(within(inventory).getByRole('button', { name: 'View pantry-web details' })).toBeTruthy();
   });
 });

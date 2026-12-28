@@ -5,6 +5,7 @@ import { useFocusTrap } from '@/hooks/useFocusTrap';
 import { sharedStyles } from '@/styles/sharedStyles';
 import type { AppStack, AppStatus, ImportedApp } from '@/types/appTypes';
 import type { ContainerOperation, ContainerTelemetry } from '@/types/containerTypes';
+import { deriveImportedStatus, type ImportedStackStatus } from '@/utils/containerStatus';
 import { AppComposePanel } from './AppComposePanel';
 import styles from './AppDetailsModal.module.css';
 import { AppLogsPanel } from './AppLogsPanel';
@@ -26,6 +27,7 @@ interface AppDetailsModalProps {
   readonly busy: Accessor<boolean>;
   readonly status?: Accessor<AppStatus>;
   readonly actionError?: Accessor<string>;
+  readonly actionNotice?: Accessor<string>;
   readonly onClose: () => void;
   readonly onStart?: () => void;
   readonly onStop?: () => void;
@@ -130,7 +132,16 @@ export function AppDetailsModal(props: AppDetailsModalProps): JSX.Element {
             fallback={
               <Show
                 when={props.container?.()}
-                fallback={<span class={styles.statusPill}>Imported</span>}
+                fallback={(() : JSX.Element => {
+                  const importedStatus = (): ImportedStackStatus =>
+                    deriveImportedStatus(props.containers(), props.pendingContainers());
+                  const pillClass = (): string | undefined => {
+                    if (importedStatus() === 'updating') return styles.statusPillUpdating;
+                    if (importedStatus() === 'running') return styles.statusPillRunning;
+                    return styles.statusPill;
+                  };
+                  return <span class={pillClass()}>{importedStatus()}</span>;
+                })()}
               >
                 {(container) => {
                   const isUpdating = (): boolean =>
@@ -225,6 +236,7 @@ export function AppDetailsModal(props: AppDetailsModalProps): JSX.Element {
                     dockerReachable={props.dockerReachable}
                     busy={props.busy}
                     actionError={props.actionError}
+                    actionNotice={props.actionNotice}
                     {...(props.onStart ? { onStart: props.onStart } : {})}
                     {...(props.onStop ? { onStop: props.onStop } : {})}
                     {...(props.onRestart ? { onRestart: props.onRestart } : {})}
