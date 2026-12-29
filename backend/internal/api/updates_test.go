@@ -188,13 +188,17 @@ func TestHandleUpdateApplyValidationAndBusyConflict(t *testing.T) {
 	}
 
 	// Simulate an active app lifecycle lock via a fake docker command held open until cleanup.
+	if err := os.MkdirAll(filepath.Join(router.cfg.DataDir, "apps", "media"), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	if err := router.state.PutApp("media", system.AppRecord{Domain: "media", Port: 8096, Status: "stopped"}); err != nil {
 		t.Fatal(err)
 	}
 	binDir := t.TempDir()
+	startedPath := filepath.Join(binDir, "started")
 	releasePath := filepath.Join(binDir, "release")
 	fakeDocker := filepath.Join(binDir, "docker")
-	script := "#!/bin/sh\nwhile [ ! -f \"" + releasePath + "\" ]; do sleep 0.01; done\n"
+	script := "#!/bin/sh\n: > \"" + startedPath + "\"\nwhile [ ! -f \"" + releasePath + "\" ]; do sleep 0.01; done\n"
 	if err := writeExecutable(fakeDocker, script); err != nil {
 		t.Fatal(err)
 	}
@@ -209,6 +213,16 @@ func TestHandleUpdateApplyValidationAndBusyConflict(t *testing.T) {
 			time.Sleep(10 * time.Millisecond)
 		}
 	})
+	startDeadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(startDeadline) {
+		if _, err := os.Stat(startedPath); err == nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if _, err := os.Stat(startedPath); err != nil {
+		t.Fatal("fake docker command did not start in time")
+	}
 
 	conflictReq := httptest.NewRequest(http.MethodPost, "/api/updates/apply", bytes.NewBufferString(`{"version":"0.2.0"}`))
 	conflictReq.Host = "127.0.0.1:8080"

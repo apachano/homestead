@@ -121,6 +121,9 @@ function HomesteadApp(): JSX.Element {
   const [marketplace, setMarketplace] = createSignal<MarketplaceApp[]>([]);
   const [marketplaceLoaded, setMarketplaceLoaded] = createSignal(false);
   const [page, setPage] = createSignal<AppPage>(initialRoute.page);
+  const [highlightedMarketplaceID, setHighlightedMarketplaceID] = createSignal(
+    initialRoute.marketplaceID ?? '',
+  );
   const [settingsCategory, setSettingsCategory] = createSignal<SettingsCategoryId>(
     initialRoute.settingsCategory ?? 'server-name',
   );
@@ -201,6 +204,7 @@ function HomesteadApp(): JSX.Element {
 
   const applyRoute = (route: ParsedRoute): void => {
     setPage(route.page);
+    setHighlightedMarketplaceID(route.marketplaceID ?? '');
     if (route.settingsCategory) setSettingsCategory(route.settingsCategory);
     setSelectedAppName(route.appName ?? '');
     setSelectedImportProject('');
@@ -484,6 +488,7 @@ function HomesteadApp(): JSX.Element {
   /** Refreshes app state whenever the user switches dashboard pages. */
   const navigate = (destination: AppPage): void => {
     setPage(destination);
+    setHighlightedMarketplaceID('');
     setSelectedAppName('');
     setSelectedImportProject('');
     setSelectedContainerID('');
@@ -494,6 +499,12 @@ function HomesteadApp(): JSX.Element {
       syncUrl({ page: destination });
     }
     void refresh();
+  };
+
+  /** Clears a deep-linked marketplace highlight and returns to the catalog URL. */
+  const clearMarketplaceHighlight = (): void => {
+    setHighlightedMarketplaceID('');
+    syncUrl({ page: 'marketplace' }, true);
   };
 
   /** Switches the active Settings category and keeps the URL in sync. */
@@ -879,6 +890,8 @@ function HomesteadApp(): JSX.Element {
               apps={() => apps}
               dockerReachable={() => system().docker_reachable}
               pending={pendingMarketplaceInstalls}
+              highlightedID={highlightedMarketplaceID}
+              onClearHighlight={clearMarketplaceHighlight}
               onInstall={(id) => void handleMarketplaceInstall(id)}
             />
           </Show>

@@ -118,7 +118,7 @@
 .settingRow {
   display: flex;
   justify-content: space-between;
-  align-items: center;
+  align-items: flex-start;
   gap: var(--space-lg);
 }
 
@@ -134,6 +134,7 @@
   display: grid;
   gap: var(--space-xs);
   min-width: 0;
+  flex: 1;
 }
 
 .settingCopy label,
@@ -142,31 +143,17 @@
   font-size: 0.95rem;
 }
 
-.settingBlock {
-  display: grid;
-  gap: var(--space-sm);
-}
-
-.fieldGrid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
-  gap: var(--space-md);
-}
-
-.field {
+.settingControl {
   display: grid;
   gap: var(--space-xs);
-  font-size: 0.95rem;
+  min-width: 180px;
+  max-width: 260px;
+  flex-shrink: 0;
 }
 
-.field label,
-.fieldLabel {
-  font-weight: 600;
-  font-size: 0.9rem;
-}
-
-.field input,
-.field select {
+.settingControl input,
+.settingControl select {
+  width: 100%;
   border: 1px solid var(--color-border);
   border-radius: var(--space-sm);
   background: var(--color-surface);
@@ -174,10 +161,20 @@
   padding: var(--space-sm) var(--space-md);
 }
 
-.field input:focus-visible,
-.field select:focus-visible {
+.settingControl input:focus-visible,
+.settingControl select:focus-visible {
   outline: 2px solid var(--color-primary);
   outline-offset: 1px;
+}
+
+.settingBlock {
+  display: grid;
+  gap: var(--space-sm);
+}
+
+.fieldLabel {
+  font-weight: 600;
+  font-size: 0.9rem;
 }
 
 .fieldHint {
@@ -201,19 +198,6 @@
 .domainSuffix {
   color: var(--color-muted);
   font-size: 0.92rem;
-}
-
-.urlPreviewCard {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  align-items: center;
-  gap: var(--space-sm);
-  padding: var(--space-sm) var(--space-md);
-  border: 1px solid var(--color-border);
-  border-radius: var(--space-sm);
-  background: var(--color-surface);
-  font-size: 0.88rem;
 }
 
 .themeFieldset {
@@ -545,7 +529,13 @@
 
   .settingRow {
     flex-direction: column;
-    align-items: flex-start;
+    align-items: stretch;
     gap: var(--space-sm);
+  }
+
+  .settingControl {
+    min-width: 0;
+    max-width: none;
+    width: 100%;
   }
 }

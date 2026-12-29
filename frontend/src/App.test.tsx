@@ -21,6 +21,7 @@ const api = vi.hoisted(() => ({
   getMarketplace: vi.fn(),
   getSettings: vi.fn(),
   getSystem: vi.fn(),
+  getUpdateStatus: vi.fn(),
   importContainer: vi.fn(),
   installMarketplaceApp: vi.fn(),
   restartApp: vi.fn(),
@@ -50,6 +51,7 @@ describe('application lifecycle controls', () => {
       hostnames: ['home.local'],
       docker_reachable: true,
     });
+    api.getUpdateStatus.mockResolvedValue(undefined);
     api.getSettings.mockResolvedValue({
       server_name: 'home',
       is_configured: true,
@@ -1234,5 +1236,132 @@ describe('application lifecycle controls', () => {
     expect(within(dialog).getByRole('tab', { name: 'Compose' }).getAttribute('aria-selected')).toBe(
       'true',
     );
+  });
+
+  it('highlights deep-linked marketplace apps and shows a dismissible notice when missing', async () => {
+    api.getMarketplace.mockResolvedValue([
+      {
+        id: 'nginx-demo',
+        name: 'Nginx',
+        description: 'A lightweight web server.',
+        category: 'Web',
+        app_name: 'nginx-demo',
+        domain: 'nginx-demo',
+        port: 8082,
+      },
+    ]);
+
+    window.history.replaceState(null, '', '/marketplace/nginx-demo');
+    render(() => <App />);
+    const selectedBadge = await screen.findByText('Selected');
+    const card = selectedBadge.closest('article');
+    expect(card?.getAttribute('data-highlighted')).toBe('true');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Marketplace' }));
+    expect(window.location.pathname).toBe('/marketplace');
+    expect(screen.queryByText('Selected')).toBeNull();
+    cleanup();
+
+    window.history.replaceState(null, '', '/marketplace/missing-app');
+    render(() => <App />);
+    const notice = await screen.findByRole('status');
+    expect(notice.textContent).toContain('missing-app');
+    expect(notice.textContent).toContain('was not found');
+
+    fireEvent.click(within(notice).getByRole('button', { name: 'Dismiss' }));
+    expect(window.location.pathname).toBe('/marketplace');
+    expect(screen.queryByText(/was not found/)).toBeNull();
+  });
+
+  it('navigates to Settings from HeaderMenu and hides update banner when disabled while keeping rollback alerts', async () => {
+    const statusWithUpdate = {
+      current_version: '0.2.0',
+      update_channel: 'stable',
+      updater_available: true,
+      available_update: {
+        version: '0.3.0',
+        release_notes: 'Settings release',
+      },
+      active_operations: [],
+    };
+    api.getUpdateStatus.mockResolvedValue(statusWithUpdate);
+    api.updateSettings.mockResolvedValue({
+      server_name: 'home',
+      is_configured: true,
+      update_channel: 'stable',
+      settings: {
+        manager_update_check_interval: '6h',
+        container_update_check_interval: '24h',
+        show_update_banners: false,
+        default_theme: 'dark',
+      },
+      runtime: {
+        version: '0.2.0',
+        commit: 'abc1234',
+        build_time: '2026-12-28T00:00:00Z',
+        hostnames: ['home.local'],
+        api_addr: '127.0.0.1:8080',
+        proxy_addr: '0.0.0.0:80',
+        admin_interfaces: [],
+        admin_subnets: [],
+        log_level: 'info',
+        updates_enabled: true,
+        updater_available: true,
+        docker_reachable: true,
+      },
+    });
+
+    render(() => <App />);
+    expect(await screen.findByText(/Homestead Manager v0\.3\.0 is available/)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Menu (update available)' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Settings' }));
+    expect(window.location.pathname).toBe('/settings/server-name');
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Updates' }));
+    fireEvent.click(screen.getByRole('switch', { name: 'Show update notification banners' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+
+    await waitFor(() => {
+      expect(api.updateSettings).toHaveBeenCalledWith({ show_update_banners: false });
+      expect(screen.queryByText(/Homestead Manager v0\.3\.0 is available/)).toBeNull();
+    });
+    cleanup();
+
+    api.getSettings.mockResolvedValue({
+      server_name: 'home',
+      is_configured: true,
+      update_channel: 'stable',
+      settings: {
+        manager_update_check_interval: '6h',
+        container_update_check_interval: '24h',
+        show_update_banners: false,
+        default_theme: 'dark',
+      },
+      runtime: {
+        version: '0.2.0',
+        commit: 'abc1234',
+        build_time: '2026-12-28T00:00:00Z',
+        hostnames: ['home.local'],
+        api_addr: '127.0.0.1:8080',
+        proxy_addr: '0.0.0.0:80',
+        admin_interfaces: [],
+        admin_subnets: [],
+        log_level: 'info',
+        updates_enabled: true,
+        updater_available: true,
+        docker_reachable: true,
+      },
+    });
+    api.getUpdateStatus.mockResolvedValue({
+      ...statusWithUpdate,
+      last_result: {
+        state: 'rolled_back',
+        target_version: '0.3.0',
+        message: 'Health check failed',
+      },
+    });
+    render(() => <App />);
+    expect(await screen.findByText(/rolled back/i)).toBeTruthy();
   });
 });
