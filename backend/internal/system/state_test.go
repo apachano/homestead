@@ -412,3 +412,30 @@ func TestStateStoreCoreProxyDriftAndRollback(t *testing.T) {
 		t.Fatal("expected core_proxy.enabled to revert on failed save")
 	}
 }
+
+func TestStateStoreOnChangeFiresAfterMutations(t *testing.T) {
+	store, err := NewStateStore(filepath.Join(t.TempDir(), "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var calls int
+	var lastServer string
+	var lastAppCount int
+	store.SetOnChange(func(snap State) {
+		calls++
+		lastServer = snap.ServerName
+		lastAppCount = len(snap.Apps)
+	})
+	if err := store.RenameServer("cosmos"); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.PutApp("media", AppRecord{Domain: "media", Port: 8096, Status: "running"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.DeleteApp("media"); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 3 || lastServer != "cosmos" || lastAppCount != 0 {
+		t.Fatalf("unexpected onChange history: calls=%d server=%q apps=%d", calls, lastServer, lastAppCount)
+	}
+}

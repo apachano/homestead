@@ -61,6 +61,8 @@ type Config struct {
 	LogLevel            string
 	AdminInterfaces     []string
 	AdminSubnets        []netip.Prefix
+	MDNSEnabled         bool
+	MDNSInterface       string
 	UpdateEnabled       bool
 	UpdateChannel       string
 	UpdateManifestURL   string
@@ -80,10 +82,16 @@ func Load() (Config, error) {
 		APIAddr:           envOrDefault("HOMESTEAD_API_ADDR", "127.0.0.1:8080"),
 		ProxyAddr:         envOrDefault("HOMESTEAD_PROXY_ADDR", ":80"),
 		LogLevel:          envOrDefault("HOMESTEAD_LOG_LEVEL", "info"),
+		MDNSInterface:     strings.TrimSpace(os.Getenv("HOMESTEAD_MDNS_INTERFACE")),
 		UpdateChannel:     envOrDefault("HOMESTEAD_UPDATE_CHANNEL", "stable"),
 		UpdateManifestURL: os.Getenv("HOMESTEAD_UPDATE_MANIFEST_URL"),
 		UpdaterSocket:     envOrDefault("HOMESTEAD_UPDATER_SOCKET", DefaultUpdaterSocket),
 	}
+	mdnsEnabled, err := parseBoolDefault(os.Getenv("HOMESTEAD_MDNS_ENABLED"), true)
+	if err != nil {
+		return Config{}, fmt.Errorf("invalid HOMESTEAD_MDNS_ENABLED: %w", err)
+	}
+	cfg.MDNSEnabled = mdnsEnabled
 	if err := loadUpdateConfig(&cfg); err != nil {
 		return Config{}, err
 	}

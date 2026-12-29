@@ -240,9 +240,28 @@ type State struct {
 
 // StateStore provides synchronized, atomic state persistence.
 type StateStore struct {
-	path  string
-	mutex sync.RWMutex
-	state State
+	path     string
+	mutex    sync.RWMutex
+	state    State
+	onChange func(State)
+}
+
+// SetOnChange registers a callback invoked with a consistent state snapshot
+// after every successful state mutation (outside the store lock).
+func (store *StateStore) SetOnChange(fn func(State)) {
+	store.mutex.Lock()
+	store.onChange = fn
+	store.mutex.Unlock()
+}
+
+// notifyChange invokes the registered change listener without holding store.mutex.
+func (store *StateStore) notifyChange() {
+	store.mutex.RLock()
+	callback := store.onChange
+	store.mutex.RUnlock()
+	if callback != nil {
+		callback(store.Snapshot())
+	}
 }
 
 // NewStateStore loads state or creates the default state.
@@ -333,7 +352,6 @@ func (store *StateStore) UpdateSettings(patch SettingsPatch) (State, error) {
 		return State{}, err
 	}
 	store.mutex.Lock()
-	defer store.mutex.Unlock()
 	prevName := store.state.ServerName
 	prevConfigured := store.state.IsConfigured
 	prevChannel := store.state.UpdateChannel
@@ -371,15 +389,19 @@ func (store *StateStore) UpdateSettings(patch SettingsPatch) (State, error) {
 		store.state.UpdateChannel = prevChannel
 		store.state.Settings = prevSettings
 		store.state.SchemaVersion = prevSchema
+		store.mutex.Unlock()
 		return State{}, err
 	}
-	return State{
+	updated := State{
 		SchemaVersion: store.state.SchemaVersion,
 		ServerName:    store.state.ServerName,
 		IsConfigured:  store.state.IsConfigured,
 		UpdateChannel: store.state.UpdateChannel,
 		Settings:      store.state.Settings,
-	}, nil
+	}
+	store.mutex.Unlock()
+	store.notifyChange()
+	return updated, nil
 }
 
 // UpdateCoreProxy atomically updates core proxy ownership state, reverting on save failure.
@@ -426,7 +448,6 @@ func (store *StateStore) SetUpdateChannel(channel string) error {
 // PutApp persists an application record.
 func (store *StateStore) PutApp(name string, app AppRecord) error {
 	store.mutex.Lock()
-	defer store.mutex.Unlock()
 	previous, existed := store.state.Apps[name]
 	store.state.Apps[name] = app
 	if err := store.saveLocked(store.state); err != nil {
@@ -435,24 +456,30 @@ func (store *StateStore) PutApp(name string, app AppRecord) error {
 		} else {
 			delete(store.state.Apps, name)
 		}
+		store.mutex.Unlock()
 		return err
 	}
+	store.mutex.Unlock()
+	store.notifyChange()
 	return nil
 }
 
 // DeleteApp removes an application record.
 func (store *StateStore) DeleteApp(name string) error {
 	store.mutex.Lock()
-	defer store.mutex.Unlock()
 	previous, exists := store.state.Apps[name]
 	if !exists {
+		store.mutex.Unlock()
 		return ErrNotFound
 	}
 	delete(store.state.Apps, name)
 	if err := store.saveLocked(store.state); err != nil {
 		store.state.Apps[name] = previous
+		store.mutex.Unlock()
 		return err
 	}
+	store.mutex.Unlock()
+	store.notifyChange()
 	return nil
 }
 
