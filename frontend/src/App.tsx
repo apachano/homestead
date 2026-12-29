@@ -55,6 +55,13 @@ import type { SettingsResponse } from '@/types/settingsTypes';
 import type { UpdateStatus } from '@/types/updateTypes';
 import { deriveImportedStatus, type ImportedStackStatus } from '@/utils/containerStatus';
 import { getErrorMessage } from '@/utils/errors';
+import {
+  buildRoutePath,
+  parseRoute,
+  type AppPage,
+  type ParsedRoute,
+  type SettingsCategoryId,
+} from '@/utils/routes';
 import styles from './App.module.css';
 
 const DISMISSED_UPDATE_KEY = 'homestead.dismissedUpdateVersion';
@@ -91,11 +98,12 @@ export function App(): JSX.Element {
 
 /** Owns dashboard state and coordinates system and application actions. */
 function HomesteadApp(): JSX.Element {
+  const initialRoute = parseRoute(window.location.pathname);
   const { mode, setMode, applyServerDefault } = useTheme();
   const [system, setSystem] = createSignal<SystemState>({
     server_name: 'homestead',
     is_configured: true,
-    hostnames: ['homestead.local', 'settings.homestead.local'],
+    hostnames: ['homestead.local'],
     docker_reachable: true,
   });
   const [apps, setApps] = createStore<AppStack[]>([]);
@@ -112,12 +120,19 @@ function HomesteadApp(): JSX.Element {
   const [appActionNotice, setAppActionNotice] = createSignal('');
   const [marketplace, setMarketplace] = createSignal<MarketplaceApp[]>([]);
   const [marketplaceLoaded, setMarketplaceLoaded] = createSignal(false);
-  const [page, setPage] = createSignal<'dashboard' | 'marketplace' | 'settings'>('dashboard');
+  const [page, setPage] = createSignal<AppPage>(initialRoute.page);
+  const [settingsCategory, setSettingsCategory] = createSignal<SettingsCategoryId>(
+    initialRoute.settingsCategory ?? 'server-name',
+  );
   const [showUpdateBanners, setShowUpdateBanners] = createSignal(true);
-  const [selectedAppName, setSelectedAppName] = createSignal('');
+  const [selectedAppName, setSelectedAppName] = createSignal(initialRoute.appName ?? '');
   const [selectedImportProject, setSelectedImportProject] = createSignal('');
-  const [selectedContainerID, setSelectedContainerID] = createSignal('');
-  const [detailsInitialTab, setDetailsInitialTab] = createSignal<DetailsTab>('primary');
+  const [selectedContainerID, setSelectedContainerID] = createSignal(
+    initialRoute.containerID ?? '',
+  );
+  const [detailsInitialTab, setDetailsInitialTab] = createSignal<DetailsTab>(
+    initialRoute.detailsTab ?? 'primary',
+  );
   const [pendingMarketplaceInstalls, setPendingMarketplaceInstalls] = createSignal<
     Record<string, boolean>
   >({});
@@ -128,7 +143,7 @@ function HomesteadApp(): JSX.Element {
     Record<string, ContainerOperation>
   >({});
   const [deployOpen, setDeployOpen] = createSignal(false);
-  const [updateModalOpen, setUpdateModalOpen] = createSignal(false);
+  const [updateModalOpen, setUpdateModalOpen] = createSignal(initialRoute.openUpdates === true);
   const [updateStatus, setUpdateStatus] = createSignal<UpdateStatus | undefined>(undefined);
   const [dismissedUpdateVersion, setDismissedUpdateVersion] = createSignal(
     readDismissedUpdateVersion(),
@@ -177,6 +192,24 @@ function HomesteadApp(): JSX.Element {
   const displayedAppStatus = (app: AppStack): AppStatus =>
     pendingOperations()[app.app_name]?.status ?? app.status;
 
+  const syncUrl = (route: ParsedRoute, replace = false): void => {
+    const nextPath = buildRoutePath(route);
+    if (window.location.pathname === nextPath) return;
+    if (replace) window.history.replaceState(null, '', nextPath);
+    else window.history.pushState(null, '', nextPath);
+  };
+
+  const applyRoute = (route: ParsedRoute): void => {
+    setPage(route.page);
+    if (route.settingsCategory) setSettingsCategory(route.settingsCategory);
+    setSelectedAppName(route.appName ?? '');
+    setSelectedImportProject('');
+    setSelectedContainerID(route.containerID ?? '');
+    setDetailsInitialTab(route.detailsTab ?? 'primary');
+    setUpdateModalOpen(route.openUpdates === true);
+  };
+
+  let hasCompletedInitialRefresh = false;
   let activeRefresh: Promise<void> | undefined;
   let refreshRequested = false;
   /** Runs one poll cycle of system, app, container, and import state. */
@@ -213,7 +246,12 @@ function HomesteadApp(): JSX.Element {
         containersRefreshed = true;
       }
       if (selectedAppName() && !updatedApps.some((app) => app.app_name === selectedAppName())) {
-        setSelectedAppName('');
+        if (hasCompletedInitialRefresh || updatedApps.length > 0) {
+          setSelectedAppName('');
+          if (window.location.pathname.startsWith('/apps/')) {
+            syncUrl({ page: 'dashboard' }, true);
+          }
+        }
       }
       if (importsRefreshed && selectedImportProject()) {
         const stillImported = importedApps.some(
@@ -223,8 +261,14 @@ function HomesteadApp(): JSX.Element {
       }
       if (containersRefreshed && selectedContainerID()) {
         const stillExists = containers.some((container) => container.id === selectedContainerID());
-        if (!stillExists) setSelectedContainerID('');
+        if (!stillExists) {
+          setSelectedContainerID('');
+          if (window.location.pathname.startsWith('/containers/')) {
+            syncUrl({ page: 'dashboard' }, true);
+          }
+        }
       }
+      hasCompletedInitialRefresh = true;
       setPendingOperations((current) => {
         const next = { ...current };
         for (const [appName, operation] of Object.entries(current)) {
@@ -329,6 +373,10 @@ function HomesteadApp(): JSX.Element {
   };
 
   onMount(() => {
+    const handlePopState = (): void => {
+      applyRoute(parseRoute(window.location.pathname));
+    };
+    window.addEventListener('popstate', handlePopState);
     void refresh();
     void refreshUpdates();
     void loadSettingsPreferences();
@@ -336,6 +384,7 @@ function HomesteadApp(): JSX.Element {
     const interval = window.setInterval(() => void refresh(), 2000);
     const updateInterval = window.setInterval(() => void refreshUpdates(), 30000);
     onCleanup(() => {
+      window.removeEventListener('popstate', handlePopState);
       window.clearInterval(interval);
       window.clearInterval(updateInterval);
     });
@@ -433,9 +482,24 @@ function HomesteadApp(): JSX.Element {
   };
 
   /** Refreshes app state whenever the user switches dashboard pages. */
-  const navigate = (destination: 'dashboard' | 'marketplace' | 'settings'): void => {
+  const navigate = (destination: AppPage): void => {
     setPage(destination);
+    setSelectedAppName('');
+    setSelectedImportProject('');
+    setSelectedContainerID('');
+    setUpdateModalOpen(false);
+    if (destination === 'settings') {
+      syncUrl({ page: 'settings', settingsCategory: settingsCategory() });
+    } else {
+      syncUrl({ page: destination });
+    }
     void refresh();
+  };
+
+  /** Switches the active Settings category and keeps the URL in sync. */
+  const handleSettingsCategoryChange = (category: SettingsCategoryId): void => {
+    setSettingsCategory(category);
+    syncUrl({ page: 'settings', settingsCategory: category });
   };
 
   /** Opens details for a selected application card. */
@@ -446,6 +510,7 @@ function HomesteadApp(): JSX.Element {
     setSelectedContainerID('');
     setDetailsInitialTab('primary');
     setSelectedAppName(appName);
+    syncUrl({ page: 'dashboard', appName, detailsTab: 'primary' });
   };
 
   /** Opens details for an imported Compose project card. */
@@ -469,6 +534,23 @@ function HomesteadApp(): JSX.Element {
     setSelectedImportProject('');
     setDetailsInitialTab(tab);
     setSelectedContainerID(container.id);
+    syncUrl({ page: 'dashboard', containerID: container.id, detailsTab: tab });
+  };
+
+  /** Opens the Manager Updates dialog and syncs the URL path. */
+  const openUpdatesModal = (): void => {
+    setUpdateModalOpen(true);
+    syncUrl({ page: 'dashboard', openUpdates: true });
+  };
+
+  /** Closes the Manager Updates dialog and restores the current page URL. */
+  const closeUpdatesModal = (): void => {
+    setUpdateModalOpen(false);
+    if (page() === 'settings') {
+      syncUrl({ page: 'settings', settingsCategory: settingsCategory() });
+    } else {
+      syncUrl({ page: page() });
+    }
   };
 
   /** Saves routing settings for the app currently shown in the details dialog. */
@@ -745,7 +827,7 @@ function HomesteadApp(): JSX.Element {
             mode={mode}
             availableUpdateVersion={() => updateStatus()?.available_update?.version}
             onOpenSettings={() => navigate('settings')}
-            onOpenUpdates={() => setUpdateModalOpen(true)}
+            onOpenUpdates={openUpdatesModal}
             onToggleTheme={() => setMode(mode() === 'dark' ? 'light' : 'dark')}
           />
         </div>
@@ -755,7 +837,7 @@ function HomesteadApp(): JSX.Element {
         status={updateStatus}
         dismissedVersion={dismissedUpdateVersion}
         showAvailable={showUpdateBanners}
-        onOpenModal={() => setUpdateModalOpen(true)}
+        onOpenModal={openUpdatesModal}
         onDismiss={handleDismissUpdate}
       />
 
@@ -782,9 +864,11 @@ function HomesteadApp(): JSX.Element {
             when={page() === 'marketplace'}
             fallback={
               <SettingsPage
+                category={settingsCategory}
+                onCategoryChange={handleSettingsCategoryChange}
                 onSaved={handleSettingsSaved}
                 onResetDismissedBanner={handleResetDismissedUpdate}
-                onOpenUpdates={() => setUpdateModalOpen(true)}
+                onOpenUpdates={openUpdatesModal}
                 hasDismissedBanner={() => dismissedUpdateVersion() !== ''}
               />
             }
@@ -954,13 +1038,17 @@ function HomesteadApp(): JSX.Element {
             void refresh();
             void refreshUpdates();
           }}
-          onClose={() => setUpdateModalOpen(false)}
+          onClose={closeUpdatesModal}
         />
       </Show>
       <Show when={selectedApp()}>
         {(app) => (
           <AppDetailsModal
             app={app}
+            initialTab={detailsInitialTab()}
+            onTabChange={(tab) =>
+              syncUrl({ page: 'dashboard', appName: app().app_name, detailsTab: tab }, true)
+            }
             containers={() => containersForProject(`homestead-${app().app_name}`)}
             pendingContainers={pendingContainerOperations}
             dockerReachable={() => system().docker_reachable}
@@ -970,6 +1058,7 @@ function HomesteadApp(): JSX.Element {
             onClose={() => {
               setAppActionError('');
               setSelectedAppName('');
+              syncUrl({ page: 'dashboard' });
             }}
             onStart={startSelectedApp}
             onStop={stopSelectedApp}
@@ -1038,6 +1127,9 @@ function HomesteadApp(): JSX.Element {
           <AppDetailsModal
             container={container}
             initialTab={detailsInitialTab()}
+            onTabChange={(tab) =>
+              syncUrl({ page: 'dashboard', containerID: container().id, detailsTab: tab }, true)
+            }
             containers={() => [container()]}
             pendingContainers={pendingContainerOperations}
             dockerReachable={() => system().docker_reachable}
@@ -1046,6 +1138,7 @@ function HomesteadApp(): JSX.Element {
             onClose={() => {
               setAppActionError('');
               setSelectedContainerID('');
+              syncUrl({ page: 'dashboard' });
             }}
             onDelete={() => openDeleteContainer(container())}
             onDeleteContainer={openDeleteContainer}

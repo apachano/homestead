@@ -26,7 +26,7 @@ const baseSettings: SettingsResponse = {
     version: '0.2.0',
     commit: 'abc1234',
     build_time: '2026-12-28T00:00:00Z',
-    hostnames: ['homestead.local', 'settings.homestead.local'],
+    hostnames: ['homestead.local'],
     api_addr: '127.0.0.1:8080',
     proxy_addr: ':80',
     admin_interfaces: [],
@@ -63,12 +63,12 @@ describe('SettingsPage', () => {
     ));
 
     expect(await screen.findByDisplayValue('homestead')).toBeTruthy();
-    expect(screen.getByText('settings.homestead.local')).toBeTruthy();
+    expect(screen.getByText('homestead.local')).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: 'Network & Access' }));
     expect(screen.getByText('192.168.1.0/24')).toBeTruthy();
     expect(screen.getByText('127.0.0.1:8080')).toBeTruthy();
-    expect(screen.getByText('settings.homestead.local')).toBeTruthy();
+    expect(screen.getByText('homestead.local')).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: 'System Info' }));
     expect(screen.getByText('v0.2.0')).toBeTruthy();
@@ -97,8 +97,8 @@ describe('SettingsPage', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
 
     expect(api.updateSettings).not.toHaveBeenCalled();
-    expect(screen.getByText(/Renaming this server changes its admin URL/)).toBeTruthy();
-    expect(screen.getAllByText('settings.cosmos.local').length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText(/Renaming this server changes its URL/)).toBeTruthy();
+    expect(screen.getAllByText('cosmos.local').length).toBeGreaterThanOrEqual(1);
 
     fireEvent.click(screen.getByRole('button', { name: 'Confirm rename & save' }));
     await waitFor(() => {

@@ -43,6 +43,7 @@ import { App } from './App';
 
 describe('application lifecycle controls', () => {
   beforeEach(() => {
+    window.history.replaceState(null, '', '/');
     api.getSystem.mockResolvedValue({
       server_name: 'home',
       is_configured: true,
@@ -63,7 +64,7 @@ describe('application lifecycle controls', () => {
         version: '0.2.0',
         commit: 'abc1234',
         build_time: '2026-12-28T00:00:00Z',
-        hostnames: ['home.local', 'settings.home.local'],
+        hostnames: ['home.local'],
         api_addr: '127.0.0.1:8080',
         proxy_addr: '0.0.0.0:80',
         admin_interfaces: [],
@@ -88,7 +89,7 @@ describe('application lifecycle controls', () => {
         version: '0.2.0',
         commit: 'abc1234',
         build_time: '2026-12-28T00:00:00Z',
-        hostnames: ['home.local', 'settings.home.local'],
+        hostnames: ['home.local'],
         api_addr: '127.0.0.1:8080',
         proxy_addr: '0.0.0.0:80',
         admin_interfaces: [],
@@ -1215,5 +1216,23 @@ describe('application lifecycle controls', () => {
 
     fireEvent.click(within(inventory).getByRole('checkbox', { name: 'Show managed (1)' }));
     expect(within(inventory).getByRole('button', { name: 'View pantry-web details' })).toBeTruthy();
+  });
+
+  it('supports direct URL deep links for Settings categories and app tabs', async () => {
+    window.history.replaceState(null, '', '/settings/updates');
+    render(() => <App />);
+    expect(await screen.findByRole('heading', { name: 'Updates' })).toBeTruthy();
+    expect(screen.getByRole('switch', { name: 'Show update notification banners' })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Theme' }));
+    expect(window.location.pathname).toBe('/settings/theme');
+    cleanup();
+
+    window.history.replaceState(null, '', '/apps/media/compose');
+    render(() => <App />);
+    const dialog = await screen.findByRole('dialog', { name: 'media' });
+    expect(within(dialog).getByRole('tab', { name: 'Compose' }).getAttribute('aria-selected')).toBe(
+      'true',
+    );
   });
 });

@@ -202,8 +202,8 @@ func buildHostnames(state system.State) []string {
 	if serverName == "" {
 		serverName = system.DefaultServerName
 	}
-	hostnames := make([]string, 0, len(state.Apps)+2)
-	hostnames = append(hostnames, serverName+".local", "settings."+serverName+".local")
+	hostnames := make([]string, 0, len(state.Apps)+1)
+	hostnames = append(hostnames, serverName+".local")
 	for _, app := range state.Apps {
 		hostnames = append(hostnames, app.Domain+".local")
 	}

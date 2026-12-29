@@ -15,10 +15,8 @@ import {
 import { isUpdateChannel, UPDATE_CHANNELS, type UpdateChannel } from '@/types/updateTypes';
 import { getErrorMessage } from '@/utils/errors';
 import { validateServerName } from '@/utils/formValidators';
+import type { SettingsCategoryId } from '@/utils/routes';
 import styles from './SettingsPage.module.css';
-
-/** Valid category IDs in the Settings sidebar. */
-type SettingsCategoryId = 'server-name' | 'theme' | 'updates' | 'network' | 'system';
 
 interface SettingsNavItem {
   readonly id: SettingsCategoryId;
@@ -54,6 +52,8 @@ const SETTINGS_NAV_GROUPS: readonly SettingsNavGroup[] = [
 
 /** Inputs and callbacks for the centralized Settings page. */
 interface SettingsPageProps {
+  readonly category?: Accessor<SettingsCategoryId>;
+  readonly onCategoryChange?: (category: SettingsCategoryId) => void;
   readonly onSaved: (settings: SettingsResponse) => void;
   readonly onResetDismissedBanner: () => void;
   readonly onOpenUpdates: () => void;
@@ -75,7 +75,12 @@ function formatTimestamp(raw: string | undefined, fallback: string): string {
  */
 export function SettingsPage(props: SettingsPageProps): JSX.Element {
   const { setMode } = useTheme();
-  const [activeCategory, setActiveCategory] = createSignal<SettingsCategoryId>('server-name');
+  const [internalCategory, setInternalCategory] = createSignal<SettingsCategoryId>('server-name');
+  const activeCategory = (): SettingsCategoryId => props.category?.() ?? internalCategory();
+  const selectCategory = (category: SettingsCategoryId): void => {
+    setInternalCategory(category);
+    props.onCategoryChange?.(category);
+  };
   const [loaded, setLoaded] = createSignal<SettingsResponse | undefined>(undefined);
   const [isLoading, setIsLoading] = createSignal(true);
   const [isSaving, setIsSaving] = createSignal(false);
@@ -283,7 +288,7 @@ export function SettingsPage(props: SettingsPageProps): JSX.Element {
                         type="button"
                         class={activeCategory() === item.id ? styles.navItemActive : styles.navItem}
                         aria-current={activeCategory() === item.id ? 'page' : undefined}
-                        onClick={() => setActiveCategory(item.id)}
+                        onClick={() => selectCategory(item.id)}
                       >
                         <span>{item.label}</span>
                         <Show when={categoryHasChanges(item.id)}>
@@ -353,7 +358,7 @@ export function SettingsPage(props: SettingsPageProps): JSX.Element {
                     </div>
                     <div class={styles.urlPreviewCard}>
                       <span class={styles.fieldHint}>Admin URL</span>
-                      <code>settings.{serverName().trim() || data().server_name}.local</code>
+                      <code>{serverName().trim() || data().server_name}.local</code>
                     </div>
                   </section>
                 </Show>
@@ -688,10 +693,9 @@ export function SettingsPage(props: SettingsPageProps): JSX.Element {
                 <Show when={isConfirmingRename()}>
                   <div class={sharedStyles.calloutNotice} role="alert">
                     <p>
-                      Renaming this server changes its admin URL from{' '}
-                      <b>settings.{data().server_name}.local</b> to{' '}
-                      <b>settings.{serverName().trim()}.local</b>. Update any existing bookmarks
-                      after saving.
+                      Renaming this server changes its URL from <b>{data().server_name}.local</b> to{' '}
+                      <b>{serverName().trim()}.local</b>. Update any existing bookmarks after
+                      saving.
                     </p>
                     <div class={styles.actionRow}>
                       <button

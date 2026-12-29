@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"homestead/internal/config"
@@ -40,24 +41,29 @@ func newFakeLANAccessWithNetworks(t *testing.T, networks []lanNetwork) *LANAcces
 // TestProxyServeLANAdminHosts covers admin proxy access from allowed and denied peers.
 func TestProxyServeLANAdminHosts(t *testing.T) {
 	tests := []struct {
-		name       string
-		configured bool
-		host       string
-		remote     string
-		wantStatus int
+		name         string
+		configured   bool
+		host         string
+		path         string
+		remote       string
+		wantStatus   int
+		wantLocation string
 	}{
-		{name: "loopback default settings", host: "settings.homestead.local", remote: "127.0.0.1:1234", wantStatus: http.StatusOK},
-		{name: "loopback renamed hides old default", configured: true, host: "settings.homestead.local", remote: "127.0.0.1:1234", wantStatus: http.StatusNotFound},
-		{name: "loopback renamed settings", configured: true, host: "settings.cosmos.local", remote: "127.0.0.1:1234", wantStatus: http.StatusOK},
-		{name: "LAN peer default settings", host: "settings.homestead.local", remote: "192.168.1.20:1234", wantStatus: http.StatusOK},
-		{name: "LAN peer renamed settings", configured: true, host: "settings.cosmos.local", remote: "192.168.1.20:1234", wantStatus: http.StatusOK},
+		{name: "loopback default host", host: "homestead.local", remote: "127.0.0.1:1234", wantStatus: http.StatusOK},
+		{name: "loopback renamed hides old default", configured: true, host: "homestead.local", remote: "127.0.0.1:1234", wantStatus: http.StatusNotFound},
+		{name: "loopback renamed host", configured: true, host: "cosmos.local", remote: "127.0.0.1:1234", wantStatus: http.StatusOK},
+		{name: "LAN peer default host", host: "homestead.local", remote: "192.168.1.20:1234", wantStatus: http.StatusOK},
+		{name: "LAN peer renamed host", configured: true, host: "cosmos.local", remote: "192.168.1.20:1234", wantStatus: http.StatusOK},
+		{name: "LAN peer legacy settings redirect", host: "settings.homestead.local", path: "/settings/updates", remote: "192.168.1.20:1234", wantStatus: http.StatusFound, wantLocation: "http://homestead.local/settings/updates"},
+		{name: "LAN peer renamed legacy settings redirect", configured: true, host: "settings.cosmos.local", path: "/", remote: "192.168.1.20:1234", wantStatus: http.StatusFound, wantLocation: "http://cosmos.local/"},
 		{name: "LAN peer server IP", host: "192.168.1.138", remote: "192.168.1.20:1234", wantStatus: http.StatusOK},
-		{name: "off subnet default settings", host: "settings.homestead.local", remote: "192.168.2.20:1234", wantStatus: http.StatusForbidden},
-		{name: "off subnet renamed settings", configured: true, host: "settings.cosmos.local", remote: "192.168.2.20:1234", wantStatus: http.StatusForbidden},
+		{name: "off subnet default host", host: "homestead.local", remote: "192.168.2.20:1234", wantStatus: http.StatusForbidden},
+		{name: "off subnet renamed host", configured: true, host: "cosmos.local", remote: "192.168.2.20:1234", wantStatus: http.StatusForbidden},
+		{name: "off subnet legacy settings host", host: "settings.homestead.local", remote: "192.168.2.20:1234", wantStatus: http.StatusForbidden},
 		{name: "off subnet server IP", host: "192.168.1.138", remote: "192.168.2.20:1234", wantStatus: http.StatusForbidden},
 		{name: "unassigned private IP", host: "192.168.1.139", remote: "192.168.1.20:1234", wantStatus: http.StatusNotFound},
 		{name: "public IP", host: "203.0.113.5", remote: "192.168.1.20:1234", wantStatus: http.StatusNotFound},
-		{name: "spoofed forwarded IP", host: "settings.homestead.local", remote: "192.168.2.20:1234", wantStatus: http.StatusForbidden},
+		{name: "spoofed forwarded IP", host: "homestead.local", remote: "192.168.2.20:1234", wantStatus: http.StatusForbidden},
 	}
 	adminServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
@@ -82,7 +88,11 @@ func TestProxyServeLANAdminHosts(t *testing.T) {
 				t.Fatal(err)
 			}
 			proxy.adminProxy = httputil.NewSingleHostReverseProxy(adminTarget)
-			request := httptest.NewRequest(http.MethodGet, "http://"+test.host+"/", nil)
+			reqPath := test.path
+			if reqPath == "" {
+				reqPath = "/"
+			}
+			request := httptest.NewRequest(http.MethodGet, "http://"+test.host+reqPath, nil)
 			request.Host = test.host
 			request.RemoteAddr = test.remote
 			if test.name == "spoofed forwarded IP" {
@@ -92,6 +102,9 @@ func TestProxyServeLANAdminHosts(t *testing.T) {
 			proxy.serve(response, request)
 			if response.Code != test.wantStatus {
 				t.Fatalf("status = %d, want %d: %s", response.Code, test.wantStatus, response.Body.String())
+			}
+			if test.wantLocation != "" && response.Header().Get("Location") != test.wantLocation {
+				t.Fatalf("Location = %q, want %q", response.Header().Get("Location"), test.wantLocation)
 			}
 			if test.name == "unassigned private IP" && !strings.Contains(response.Body.String(), "unknown host") {
 				t.Fatalf("response = %q, want unknown host", response.Body.String())
@@ -110,8 +123,8 @@ func TestProxyServeLookupFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	request := httptest.NewRequest(http.MethodGet, "http://settings.homestead.local/", nil)
-	request.Host = "settings.homestead.local"
+	request := httptest.NewRequest(http.MethodGet, "http://homestead.local/", nil)
+	request.Host = "homestead.local"
 	request.RemoteAddr = "192.168.1.20:1234"
 	response := httptest.NewRecorder()
 	proxy.serve(response, request)
@@ -136,9 +149,10 @@ func TestRouterCheckRequest(t *testing.T) {
 		{name: "localhost default port", host: "localhost:80", want: true},
 		{name: "localhost configured port", host: "localhost:8080", want: true},
 		{name: "unexpected port", host: "localhost:9999", want: false},
-		{name: "default settings host", host: "settings.homestead.local", want: true},
-		{name: "default settings rejected after rename", configured: true, host: "settings.homestead.local", want: false},
-		{name: "renamed settings host", configured: true, host: "settings.cosmos.local", want: true},
+		{name: "default host", host: "homestead.local", want: true},
+		{name: "default host rejected after rename", configured: true, host: "homestead.local", want: false},
+		{name: "renamed host", configured: true, host: "cosmos.local", want: true},
+		{name: "legacy settings subdomain rejected on router", host: "settings.homestead.local", want: false},
 		{name: "legacy appliance rejected", host: "appliance.local", want: false},
 		{name: "assigned LAN IP", host: "192.168.1.138", want: true},
 		{name: "unassigned private IP", host: "192.168.1.139", want: false},
@@ -168,6 +182,34 @@ func TestRouterCheckRequest(t *testing.T) {
 				t.Fatalf("checkRequest = %t, want %t: %s", got, test.want, response.Body.String())
 			}
 		})
+	}
+}
+
+// TestRouterSPAFallback serves index.html for client-side routes and 404 for unknown API paths.
+func TestRouterSPAFallback(t *testing.T) {
+	router, _ := newMarketplaceTestRouter(t)
+	router.lanAccess = newFakeLANAccess(t)
+	router.Static(fstest.MapFS{
+		"index.html": {Data: []byte("<!doctype html><title>Homestead</title>")},
+	})
+	for _, path := range []string{"/marketplace", "/marketplace/nginx-demo", "/settings", "/settings/updates", "/apps/media/compose", "/containers/abc123/logs", "/updates"} {
+		request := httptest.NewRequest(http.MethodGet, path, nil)
+		request.Host = "homestead.local"
+		response := httptest.NewRecorder()
+		router.ServeHTTP(response, request)
+		if response.Code != http.StatusOK {
+			t.Fatalf("GET %s status = %d, want 200", path, response.Code)
+		}
+		if !strings.Contains(response.Body.String(), "<title>Homestead</title>") {
+			t.Fatalf("GET %s body = %q, want SPA index.html", path, response.Body.String())
+		}
+	}
+	apiReq := httptest.NewRequest(http.MethodGet, "/api/does-not-exist", nil)
+	apiReq.Host = "homestead.local"
+	apiRes := httptest.NewRecorder()
+	router.ServeHTTP(apiRes, apiReq)
+	if apiRes.Code != http.StatusNotFound {
+		t.Fatalf("GET /api/does-not-exist status = %d, want 404", apiRes.Code)
 	}
 }
 
