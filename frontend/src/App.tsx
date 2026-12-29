@@ -13,6 +13,7 @@ import { DeployModal } from '@/modals/DeployModal';
 import { UpdateContainerModal, type UpdateTarget } from '@/modals/UpdateContainerModal';
 import { UpdateModal } from '@/modals/UpdateModal';
 import { MarketplacePage } from '@/pages/MarketplacePage';
+import { SettingsPage } from '@/pages/SettingsPage';
 import {
   checkAppUpdates,
   checkContainerUpdates,
@@ -24,12 +25,12 @@ import {
   getContainers,
   getImportedApps,
   getMarketplace,
+  getSettings,
   getSystem,
   getUpdateStatus,
   HomesteadApiError,
   importContainer,
   installMarketplaceApp,
-  renameServer,
   restartApp,
   restartContainer,
   startApp,
@@ -50,10 +51,10 @@ import type {
   SystemState,
 } from '@/types/appTypes';
 import type { ContainerOperation, ContainerTelemetry } from '@/types/containerTypes';
+import type { SettingsResponse } from '@/types/settingsTypes';
 import type { UpdateStatus } from '@/types/updateTypes';
 import { deriveImportedStatus, type ImportedStackStatus } from '@/utils/containerStatus';
 import { getErrorMessage } from '@/utils/errors';
-import { validateServerName } from '@/utils/formValidators';
 import styles from './App.module.css';
 
 const DISMISSED_UPDATE_KEY = 'homestead.dismissedUpdateVersion';
@@ -90,11 +91,11 @@ export function App(): JSX.Element {
 
 /** Owns dashboard state and coordinates system and application actions. */
 function HomesteadApp(): JSX.Element {
-  const { mode, setMode } = useTheme();
+  const { mode, setMode, applyServerDefault } = useTheme();
   const [system, setSystem] = createSignal<SystemState>({
-    server_name: 'appliance',
-    is_configured: false,
-    hostnames: ['appliance.local'],
+    server_name: 'homestead',
+    is_configured: true,
+    hostnames: ['homestead.local', 'settings.homestead.local'],
     docker_reachable: true,
   });
   const [apps, setApps] = createStore<AppStack[]>([]);
@@ -111,7 +112,8 @@ function HomesteadApp(): JSX.Element {
   const [appActionNotice, setAppActionNotice] = createSignal('');
   const [marketplace, setMarketplace] = createSignal<MarketplaceApp[]>([]);
   const [marketplaceLoaded, setMarketplaceLoaded] = createSignal(false);
-  const [page, setPage] = createSignal<'dashboard' | 'marketplace'>('dashboard');
+  const [page, setPage] = createSignal<'dashboard' | 'marketplace' | 'settings'>('dashboard');
+  const [showUpdateBanners, setShowUpdateBanners] = createSignal(true);
   const [selectedAppName, setSelectedAppName] = createSignal('');
   const [selectedImportProject, setSelectedImportProject] = createSignal('');
   const [selectedContainerID, setSelectedContainerID] = createSignal('');
@@ -134,7 +136,6 @@ function HomesteadApp(): JSX.Element {
   const [error, setError] = createSignal('');
   const [refreshError, setRefreshError] = createSignal('');
   const [containerError, setContainerError] = createSignal('');
-  const [serverName, setServerName] = createSignal('');
   /** Sorted view of managed apps preserving reconciled store references across polls. */
   const sortedApps = createMemo<AppStack[]>(() =>
     [...apps].sort((left, right) => left.app_name.localeCompare(right.app_name)),
@@ -292,6 +293,31 @@ function HomesteadApp(): JSX.Element {
     }
   };
 
+  const handleResetDismissedUpdate = (): void => {
+    setDismissedUpdateVersion('');
+    try {
+      window.localStorage.removeItem(DISMISSED_UPDATE_KEY);
+    } catch {
+      // Ignore storage errors in restricted browsing modes.
+    }
+  };
+
+  const loadSettingsPreferences = async (): Promise<void> => {
+    try {
+      const response = await getSettings();
+      setShowUpdateBanners(response.settings.show_update_banners);
+      applyServerDefault(response.settings.default_theme);
+    } catch {
+      // Keep dashboard usable if /api/settings is unavailable on older backends or test mocks.
+    }
+  };
+
+  const handleSettingsSaved = (updated: SettingsResponse): void => {
+    setShowUpdateBanners(updated.settings.show_update_banners);
+    void refresh();
+    void refreshUpdates();
+  };
+
   const loadMarketplace = async (): Promise<void> => {
     try {
       setMarketplace(await getMarketplace());
@@ -305,6 +331,7 @@ function HomesteadApp(): JSX.Element {
   onMount(() => {
     void refresh();
     void refreshUpdates();
+    void loadSettingsPreferences();
     void loadMarketplace();
     const interval = window.setInterval(() => void refresh(), 2000);
     const updateInterval = window.setInterval(() => void refreshUpdates(), 30000);
@@ -313,22 +340,6 @@ function HomesteadApp(): JSX.Element {
       window.clearInterval(updateInterval);
     });
   });
-
-  /** Validates and submits the initial server name. */
-  const handleRename = async (): Promise<void> => {
-    const validation = validateServerName(serverName());
-    if (validation) {
-      setError(validation);
-      return;
-    }
-    try {
-      await renameServer(serverName());
-      setError('');
-      await refresh();
-    } catch (renameError) {
-      setError(getErrorMessage(renameError, 'Could not rename server'));
-    }
-  };
 
   /** Runs a stack lifecycle action and refreshes the dashboard after acceptance. */
   const handleLifecycle = async (
@@ -422,7 +433,7 @@ function HomesteadApp(): JSX.Element {
   };
 
   /** Refreshes app state whenever the user switches dashboard pages. */
-  const navigate = (destination: 'dashboard' | 'marketplace'): void => {
+  const navigate = (destination: 'dashboard' | 'marketplace' | 'settings'): void => {
     setPage(destination);
     void refresh();
   };
@@ -706,9 +717,9 @@ function HomesteadApp(): JSX.Element {
           <h1>
             {page() === 'marketplace'
               ? 'Marketplace'
-              : system().is_configured
-                ? system().server_name
-                : 'Initial setup'}
+              : page() === 'settings'
+                ? 'Settings'
+                : system().server_name || 'homestead'}
           </h1>
         </div>
         <nav class={styles.navigation} aria-label="Main navigation">
@@ -733,6 +744,7 @@ function HomesteadApp(): JSX.Element {
           <HeaderMenu
             mode={mode}
             availableUpdateVersion={() => updateStatus()?.available_update?.version}
+            onOpenSettings={() => navigate('settings')}
             onOpenUpdates={() => setUpdateModalOpen(true)}
             onToggleTheme={() => setMode(mode() === 'dark' ? 'light' : 'dark')}
           />
@@ -742,6 +754,7 @@ function HomesteadApp(): JSX.Element {
       <UpdateBanner
         status={updateStatus}
         dismissedVersion={dismissedUpdateVersion}
+        showAvailable={showUpdateBanners}
         onOpenModal={() => setUpdateModalOpen(true)}
         onDismiss={handleDismissUpdate}
       />
@@ -765,42 +778,31 @@ function HomesteadApp(): JSX.Element {
       <Show
         when={page() === 'dashboard'}
         fallback={
-          <MarketplacePage
-            catalog={marketplace}
-            loaded={marketplaceLoaded}
-            apps={() => apps}
-            dockerReachable={() => system().docker_reachable}
-            pending={pendingMarketplaceInstalls}
-            onInstall={(id) => void handleMarketplaceInstall(id)}
-          />
+          <Show
+            when={page() === 'marketplace'}
+            fallback={
+              <SettingsPage
+                onSaved={handleSettingsSaved}
+                onResetDismissedBanner={handleResetDismissedUpdate}
+                onOpenUpdates={() => setUpdateModalOpen(true)}
+                hasDismissedBanner={() => dismissedUpdateVersion() !== ''}
+              />
+            }
+          >
+            <MarketplacePage
+              catalog={marketplace}
+              loaded={marketplaceLoaded}
+              apps={() => apps}
+              dockerReachable={() => system().docker_reachable}
+              pending={pendingMarketplaceInstalls}
+              onInstall={(id) => void handleMarketplaceInstall(id)}
+            />
+          </Show>
         }
       >
         <Show when={!system().docker_reachable}>
           <section class={styles.bannerDanger} role="alert">
             Docker is unavailable. Start the Docker socket proxy and retry.
-          </section>
-        </Show>
-        <Show when={!system().is_configured}>
-          <section class={styles.setupBanner}>
-            <div>
-              <h2>Name this server</h2>
-              <p>Set the name used for settings and application hostnames.</p>
-            </div>
-            <div class={styles.inlineForm}>
-              <input
-                aria-label="Server name"
-                value={serverName()}
-                onInput={(event) => setServerName(event.currentTarget.value)}
-                placeholder="mycloud"
-              />
-              <button
-                type="button"
-                class={sharedStyles.primaryAction}
-                onClick={() => void handleRename()}
-              >
-                Save name
-              </button>
-            </div>
           </section>
         </Show>
         <Show when={apps.length === 0 && importedApps.length === 0}>

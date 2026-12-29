@@ -1,0 +1,593 @@
+import { createEffect, createSignal, For, onMount, Show, type Accessor, type JSX } from 'solid-js';
+
+import { useTheme } from '@/context/ThemeContext';
+import { getSettings, updateSettings } from '@/services/apiClient';
+import { sharedStyles } from '@/styles/sharedStyles';
+import {
+  CONTAINER_INTERVAL_PRESETS,
+  isThemeMode,
+  MANAGER_INTERVAL_PRESETS,
+  THEME_MODES,
+  validateCheckInterval,
+  type SettingsPatchRequest,
+  type SettingsResponse,
+  type ThemeMode,
+} from '@/types/settingsTypes';
+import { isUpdateChannel, UPDATE_CHANNELS, type UpdateChannel } from '@/types/updateTypes';
+import { getErrorMessage } from '@/utils/errors';
+import { validateServerName } from '@/utils/formValidators';
+import styles from './SettingsPage.module.css';
+
+/** Inputs and callbacks for the centralized Settings page. */
+interface SettingsPageProps {
+  readonly onSaved: (settings: SettingsResponse) => void;
+  readonly onResetDismissedBanner: () => void;
+  readonly onOpenUpdates: () => void;
+  readonly hasDismissedBanner: Accessor<boolean>;
+}
+
+/** Formats an ISO timestamp for compact display, or returns a fallback label. */
+function formatTimestamp(raw: string | undefined, fallback: string): string {
+  if (!raw) return fallback;
+  const parsed = new Date(raw);
+  if (Number.isNaN(parsed.getTime())) return fallback;
+  return parsed.toLocaleString();
+}
+
+/**
+ * Displays editable server/update/UI settings and read-only network & system runtime info.
+ * @param props - Save callback, banner reset handler, and updates modal shortcut.
+ * @returns The Settings page element.
+ */
+export function SettingsPage(props: SettingsPageProps): JSX.Element {
+  const { setMode } = useTheme();
+  const [loaded, setLoaded] = createSignal<SettingsResponse | undefined>(undefined);
+  const [isLoading, setIsLoading] = createSignal(true);
+  const [isSaving, setIsSaving] = createSignal(false);
+  const [isConfirmingRename, setIsConfirmingRename] = createSignal(false);
+  const [error, setError] = createSignal('');
+  const [notice, setNotice] = createSignal('');
+
+  const [serverName, setServerName] = createSignal('');
+  const [updateChannel, setUpdateChannel] = createSignal<UpdateChannel>('stable');
+  const [defaultTheme, setDefaultTheme] = createSignal<ThemeMode>('dark');
+  const [showBanners, setShowBanners] = createSignal(true);
+  const [managerIntervalMode, setManagerIntervalMode] = createSignal<string>('6h');
+  const [managerCustomInterval, setManagerCustomInterval] = createSignal('');
+  const [containerIntervalMode, setContainerIntervalMode] = createSignal<string>('24h');
+  const [containerCustomInterval, setContainerCustomInterval] = createSignal('');
+
+  /** Hydrates form controls from a server SettingsResponse payload. */
+  const applyResponseToForm = (data: SettingsResponse): void => {
+    setLoaded(data);
+    setServerName(data.server_name);
+    setUpdateChannel(data.update_channel);
+    setDefaultTheme(data.settings.default_theme);
+    setShowBanners(data.settings.show_update_banners);
+
+    const mgr = data.settings.manager_update_check_interval;
+    if ((MANAGER_INTERVAL_PRESETS as readonly string[]).includes(mgr)) {
+      setManagerIntervalMode(mgr);
+      setManagerCustomInterval('');
+    } else {
+      setManagerIntervalMode('custom');
+      setManagerCustomInterval(mgr);
+    }
+
+    const ctr = data.settings.container_update_check_interval;
+    if ((CONTAINER_INTERVAL_PRESETS as readonly string[]).includes(ctr)) {
+      setContainerIntervalMode(ctr);
+      setContainerCustomInterval('');
+    } else {
+      setContainerIntervalMode('custom');
+      setContainerCustomInterval(ctr);
+    }
+  };
+
+  /** Fetches the latest settings from the backend. */
+  const loadSettings = async (): Promise<void> => {
+    setIsLoading(true);
+    setError('');
+    try {
+      const data = await getSettings();
+      applyResponseToForm(data);
+    } catch (loadError) {
+      setError(getErrorMessage(loadError, 'Could not load settings'));
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  onMount((): void => {
+    void loadSettings();
+  });
+
+  const resolvedManagerInterval = (): string =>
+    managerIntervalMode() === 'custom' ? managerCustomInterval().trim() : managerIntervalMode();
+
+  const resolvedContainerInterval = (): string =>
+    containerIntervalMode() === 'custom'
+      ? containerCustomInterval().trim()
+      : containerIntervalMode();
+
+  const serverNameError = (): string | null =>
+    serverName().trim() ? validateServerName(serverName().trim()) : 'Server name is required';
+
+  const managerIntervalError = (): string | null =>
+    validateCheckInterval(resolvedManagerInterval(), false);
+
+  const containerIntervalError = (): string | null =>
+    validateCheckInterval(resolvedContainerInterval(), true);
+
+  const isRenaming = (): boolean => {
+    const current = loaded();
+    return current !== undefined && serverName().trim() !== current.server_name;
+  };
+
+  const buildPatch = (): SettingsPatchRequest => {
+    const current = loaded();
+    if (!current) return {};
+    const patch: {
+      server_name?: string;
+      update_channel?: UpdateChannel;
+      manager_update_check_interval?: string;
+      container_update_check_interval?: string;
+      show_update_banners?: boolean;
+      default_theme?: ThemeMode;
+    } = {};
+    if (serverName().trim() !== current.server_name) patch.server_name = serverName().trim();
+    if (updateChannel() !== current.update_channel) patch.update_channel = updateChannel();
+    if (resolvedManagerInterval() !== current.settings.manager_update_check_interval) {
+      patch.manager_update_check_interval = resolvedManagerInterval();
+    }
+    if (resolvedContainerInterval() !== current.settings.container_update_check_interval) {
+      patch.container_update_check_interval = resolvedContainerInterval();
+    }
+    if (showBanners() !== current.settings.show_update_banners) {
+      patch.show_update_banners = showBanners();
+    }
+    if (defaultTheme() !== current.settings.default_theme) {
+      patch.default_theme = defaultTheme();
+    }
+    return patch;
+  };
+
+  const isDirty = (): boolean => Object.keys(buildPatch()).length > 0;
+
+  createEffect((): void => {
+    if (!isRenaming()) setIsConfirmingRename(false);
+  });
+
+  const handleReset = (): void => {
+    const current = loaded();
+    if (!current) return;
+    applyResponseToForm(current);
+    setError('');
+    setNotice('');
+    setIsConfirmingRename(false);
+  };
+
+  const persistPatch = async (patch: SettingsPatchRequest): Promise<void> => {
+    setIsSaving(true);
+    setError('');
+    setNotice('');
+    try {
+      const updated = await updateSettings(patch);
+      applyResponseToForm(updated);
+      setIsConfirmingRename(false);
+      if (patch.default_theme !== undefined) {
+        setMode(updated.settings.default_theme);
+      }
+      props.onSaved(updated);
+      setNotice('Settings saved.');
+    } catch (saveError) {
+      setError(getErrorMessage(saveError, 'Could not save settings'));
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const handleSaveClick = (): void => {
+    const validation = serverNameError() ?? managerIntervalError() ?? containerIntervalError();
+    if (validation) {
+      setError(validation);
+      setNotice('');
+      return;
+    }
+    const patch = buildPatch();
+    if (Object.keys(patch).length === 0) return;
+    if (patch.server_name !== undefined && !isConfirmingRename()) {
+      setIsConfirmingRename(true);
+      setError('');
+      setNotice('');
+      return;
+    }
+    void persistPatch(patch);
+  };
+
+  const handleResetBanner = (): void => {
+    props.onResetDismissedBanner();
+    setNotice('Dismissed update notifications reset.');
+  };
+
+  return (
+    <section class={styles.page} aria-label="Settings">
+      <div class={styles.intro}>
+        <p class={sharedStyles.eyebrow}>Configuration</p>
+        <h2>Settings</h2>
+        <p>Manage server identity, update schedules, appearance, and view host runtime details.</p>
+      </div>
+
+      <Show when={error()}>
+        <div class={sharedStyles.calloutDanger} role="alert">
+          {error()}
+        </div>
+      </Show>
+      <Show when={notice()}>
+        <div class={sharedStyles.calloutInfo} role="status">
+          {notice()}
+        </div>
+      </Show>
+
+      <Show
+        when={!isLoading() && loaded()}
+        fallback={
+          <div class={styles.section} role="status">
+            Loading settings...
+          </div>
+        }
+      >
+        {(data) => (
+          <>
+            <section class={styles.section} aria-labelledby="settings-general-title">
+              <div class={styles.sectionHeader}>
+                <h3 id="settings-general-title">General &amp; Identity</h3>
+                <p>Server hostname, default theme, and notification preferences.</p>
+              </div>
+              <div class={styles.fieldGrid}>
+                <div class={styles.field}>
+                  <label for="settings-server-name">Server name</label>
+                  <div class={styles.domainInput}>
+                    <input
+                      id="settings-server-name"
+                      aria-label="Server name"
+                      value={serverName()}
+                      disabled={isSaving()}
+                      aria-invalid={Boolean(serverNameError())}
+                      onInput={(event) => {
+                        setServerName(event.currentTarget.value);
+                        setNotice('');
+                      }}
+                    />
+                    <span class={styles.domainSuffix}>.local</span>
+                  </div>
+                  <p class={styles.fieldHint}>
+                    Admin URL:{' '}
+                    <code>settings.{serverName().trim() || data().server_name}.local</code>
+                  </p>
+                  <Show when={serverNameError()}>
+                    <span class={sharedStyles.fieldError} role="alert">
+                      {serverNameError()}
+                    </span>
+                  </Show>
+                </div>
+
+                <div class={styles.field}>
+                  <label for="settings-default-theme">Default theme</label>
+                  <select
+                    id="settings-default-theme"
+                    aria-label="Default theme"
+                    value={defaultTheme()}
+                    disabled={isSaving()}
+                    onChange={(event) => {
+                      const next = event.currentTarget.value;
+                      if (isThemeMode(next)) setDefaultTheme(next);
+                      setNotice('');
+                    }}
+                  >
+                    <For each={THEME_MODES}>
+                      {(theme) => (
+                        <option value={theme}>{theme === 'dark' ? 'Dark' : 'Light'}</option>
+                      )}
+                    </For>
+                  </select>
+                  <p class={styles.fieldHint}>
+                    Applied immediately and used as the default for new browsers.
+                  </p>
+                </div>
+              </div>
+
+              <label class={styles.checkboxRow}>
+                <input
+                  type="checkbox"
+                  checked={showBanners()}
+                  disabled={isSaving()}
+                  onChange={(event) => {
+                    setShowBanners(event.currentTarget.checked);
+                    setNotice('');
+                  }}
+                />
+                Show update notification banners
+              </label>
+
+              <Show when={props.hasDismissedBanner()}>
+                <div class={styles.actionRow}>
+                  <button
+                    type="button"
+                    class={sharedStyles.secondaryAction}
+                    onClick={handleResetBanner}
+                  >
+                    Reset dismissed notifications
+                  </button>
+                </div>
+              </Show>
+            </section>
+
+            <section class={styles.section} aria-labelledby="settings-updates-title">
+              <div class={styles.sectionHeader}>
+                <h3 id="settings-updates-title">Updates</h3>
+                <p>Configure release channels and background update-check schedules.</p>
+              </div>
+              <div class={styles.fieldGrid}>
+                <div class={styles.field}>
+                  <label for="settings-update-channel">Release channel</label>
+                  <select
+                    id="settings-update-channel"
+                    aria-label="Release channel"
+                    value={updateChannel()}
+                    disabled={isSaving() || !data().runtime.updates_enabled}
+                    onChange={(event) => {
+                      const next = event.currentTarget.value;
+                      if (isUpdateChannel(next)) setUpdateChannel(next);
+                      setNotice('');
+                    }}
+                  >
+                    <For each={UPDATE_CHANNELS}>
+                      {(channel) => <option value={channel}>{channel}</option>}
+                    </For>
+                  </select>
+                  <Show when={!data().runtime.updates_enabled}>
+                    <p class={styles.fieldHint}>Manager self-updates are disabled on this host.</p>
+                  </Show>
+                </div>
+
+                <div class={styles.field}>
+                  <label for="settings-manager-interval">Manager update check interval</label>
+                  <select
+                    id="settings-manager-interval"
+                    aria-label="Manager update check interval"
+                    value={managerIntervalMode()}
+                    disabled={isSaving() || !data().runtime.updates_enabled}
+                    onChange={(event) => {
+                      setManagerIntervalMode(event.currentTarget.value);
+                      setNotice('');
+                    }}
+                  >
+                    <For each={MANAGER_INTERVAL_PRESETS}>
+                      {(preset) => <option value={preset}>{preset}</option>}
+                    </For>
+                    <option value="custom">Custom...</option>
+                  </select>
+                  <Show when={managerIntervalMode() === 'custom'}>
+                    <input
+                      aria-label="Custom manager update check interval"
+                      placeholder="e.g. 90m, 2d"
+                      value={managerCustomInterval()}
+                      disabled={isSaving() || !data().runtime.updates_enabled}
+                      onInput={(event) => {
+                        setManagerCustomInterval(event.currentTarget.value);
+                        setNotice('');
+                      }}
+                    />
+                  </Show>
+                  <Show when={managerIntervalError()}>
+                    <span class={sharedStyles.fieldError} role="alert">
+                      {managerIntervalError()}
+                    </span>
+                  </Show>
+                  <p class={styles.fieldHint}>
+                    Last checked: {formatTimestamp(data().runtime.manager_last_checked_at, 'Never')}
+                    {' · '}Next:{' '}
+                    {formatTimestamp(data().runtime.manager_next_check_at, 'Not scheduled')}
+                  </p>
+                </div>
+
+                <div class={styles.field}>
+                  <label for="settings-container-interval">Container image check interval</label>
+                  <select
+                    id="settings-container-interval"
+                    aria-label="Container image check interval"
+                    value={containerIntervalMode()}
+                    disabled={isSaving()}
+                    onChange={(event) => {
+                      setContainerIntervalMode(event.currentTarget.value);
+                      setNotice('');
+                    }}
+                  >
+                    <For each={CONTAINER_INTERVAL_PRESETS}>
+                      {(preset) => (
+                        <option value={preset}>{preset === 'off' ? 'Off' : preset}</option>
+                      )}
+                    </For>
+                    <option value="custom">Custom...</option>
+                  </select>
+                  <Show when={containerIntervalMode() === 'custom'}>
+                    <input
+                      aria-label="Custom container image check interval"
+                      placeholder="e.g. 90m, 3d"
+                      value={containerCustomInterval()}
+                      disabled={isSaving()}
+                      onInput={(event) => {
+                        setContainerCustomInterval(event.currentTarget.value);
+                        setNotice('');
+                      }}
+                    />
+                  </Show>
+                  <Show when={containerIntervalError()}>
+                    <span class={sharedStyles.fieldError} role="alert">
+                      {containerIntervalError()}
+                    </span>
+                  </Show>
+                  <p class={styles.fieldHint}>
+                    Last checked:{' '}
+                    {formatTimestamp(data().runtime.container_last_checked_at, 'Never')}
+                    {' · '}Next:{' '}
+                    {formatTimestamp(data().runtime.container_next_check_at, 'Disabled')}
+                  </p>
+                </div>
+              </div>
+
+              <div class={styles.actionRow}>
+                <button
+                  type="button"
+                  class={sharedStyles.secondaryAction}
+                  onClick={props.onOpenUpdates}
+                >
+                  Open Manager Updates
+                </button>
+              </div>
+            </section>
+
+            <Show when={isConfirmingRename()}>
+              <div class={sharedStyles.calloutNotice} role="alert">
+                <p>
+                  Renaming this server changes its admin URL from{' '}
+                  <b>settings.{data().server_name}.local</b> to{' '}
+                  <b>settings.{serverName().trim()}.local</b>. Update any existing bookmarks after
+                  saving.
+                </p>
+                <div class={styles.actionRow}>
+                  <button
+                    type="button"
+                    class={sharedStyles.primaryAction}
+                    disabled={isSaving()}
+                    onClick={() => void persistPatch(buildPatch())}
+                  >
+                    {isSaving() ? 'Saving...' : 'Confirm rename & save'}
+                  </button>
+                  <button
+                    type="button"
+                    class={sharedStyles.secondaryAction}
+                    disabled={isSaving()}
+                    onClick={() => setIsConfirmingRename(false)}
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            </Show>
+
+            <Show when={!isConfirmingRename()}>
+              <div class={styles.saveBar}>
+                <p class={styles.fieldHint}>
+                  {isDirty() ? 'You have unsaved changes.' : 'All settings are saved.'}
+                </p>
+                <div class={styles.actionRow}>
+                  <button
+                    type="button"
+                    class={sharedStyles.secondaryAction}
+                    disabled={!isDirty() || isSaving()}
+                    onClick={handleReset}
+                  >
+                    Reset
+                  </button>
+                  <button
+                    type="button"
+                    class={sharedStyles.primaryAction}
+                    disabled={!isDirty() || isSaving()}
+                    onClick={handleSaveClick}
+                  >
+                    {isSaving() ? 'Saving...' : 'Save settings'}
+                  </button>
+                </div>
+              </div>
+            </Show>
+
+            <section class={styles.section} aria-labelledby="settings-network-title">
+              <div class={styles.sectionHeader}>
+                <h3 id="settings-network-title">Network &amp; Access (Read-only)</h3>
+                <p>
+                  Bind addresses and LAN allowlists are configured on the host to prevent accidental
+                  lockout.
+                </p>
+              </div>
+              <dl class={styles.infoGrid}>
+                <div class={styles.infoItem}>
+                  <dt>API address</dt>
+                  <dd>
+                    <code>{data().runtime.api_addr}</code>
+                  </dd>
+                </div>
+                <div class={styles.infoItem}>
+                  <dt>Proxy address</dt>
+                  <dd>
+                    <code>{data().runtime.proxy_addr}</code>
+                  </dd>
+                </div>
+                <div class={styles.infoItem}>
+                  <dt>Admin interfaces</dt>
+                  <dd>
+                    {data().runtime.admin_interfaces.length > 0
+                      ? data().runtime.admin_interfaces.join(', ')
+                      : 'Auto-detected private LAN'}
+                  </dd>
+                </div>
+                <div class={styles.infoItem}>
+                  <dt>Admin subnets</dt>
+                  <dd>
+                    {data().runtime.admin_subnets.length > 0
+                      ? data().runtime.admin_subnets.join(', ')
+                      : 'Auto-detected RFC 1918'}
+                  </dd>
+                </div>
+              </dl>
+              <div class={styles.field}>
+                <span class={styles.fieldLabel}>Active hostnames</span>
+                <ul class={styles.hostList}>
+                  <For each={data().runtime.hostnames}>
+                    {(hostname) => <li class={styles.hostChip}>{hostname}</li>}
+                  </For>
+                </ul>
+              </div>
+            </section>
+
+            <section class={styles.section} aria-labelledby="settings-system-title">
+              <div class={styles.sectionHeader}>
+                <h3 id="settings-system-title">System Info (Read-only)</h3>
+                <p>Runtime metadata reported by Homestead Manager.</p>
+              </div>
+              <dl class={styles.infoGrid}>
+                <div class={styles.infoItem}>
+                  <dt>Version</dt>
+                  <dd>v{data().runtime.version || 'dev'}</dd>
+                </div>
+                <div class={styles.infoItem}>
+                  <dt>Commit</dt>
+                  <dd>
+                    <code>{data().runtime.commit || 'unknown'}</code>
+                  </dd>
+                </div>
+                <div class={styles.infoItem}>
+                  <dt>Build time</dt>
+                  <dd>{formatTimestamp(data().runtime.build_time, 'Unknown')}</dd>
+                </div>
+                <div class={styles.infoItem}>
+                  <dt>Updater service</dt>
+                  <dd>{data().runtime.updater_available ? 'Available' : 'Not installed'}</dd>
+                </div>
+                <div class={styles.infoItem}>
+                  <dt>Docker proxy</dt>
+                  <dd>{data().runtime.docker_reachable ? 'Reachable' : 'Unavailable'}</dd>
+                </div>
+                <div class={styles.infoItem}>
+                  <dt>Log level</dt>
+                  <dd>{data().runtime.log_level}</dd>
+                </div>
+              </dl>
+            </section>
+          </>
+        )}
+      </Show>
+    </section>
+  );
+}

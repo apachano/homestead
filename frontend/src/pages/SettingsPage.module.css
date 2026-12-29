@@ -1,0 +1,149 @@
+.page {
+  display: grid;
+  gap: var(--space-lg);
+}
+
+.intro h2 {
+  margin: 0;
+}
+
+.intro p:last-child {
+  color: var(--color-muted);
+  margin: var(--space-xs) 0 0;
+}
+
+.section {
+  background: var(--color-panel);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-card);
+  padding: var(--space-lg);
+  display: grid;
+  gap: var(--space-md);
+}
+
+.sectionHeader h3 {
+  margin: 0;
+}
+
+.sectionHeader p {
+  margin: var(--space-xs) 0 0;
+  color: var(--color-muted);
+  font-size: 0.9rem;
+}
+
+.fieldGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr));
+  gap: var(--space-md);
+}
+
+.field {
+  display: grid;
+  gap: var(--space-xs);
+  font-size: 0.95rem;
+}
+
+.field label,
+.fieldLabel {
+  font-weight: 600;
+}
+
+.field input,
+.field select {
+  border: 1px solid var(--color-border);
+  border-radius: var(--space-sm);
+  background: var(--color-surface);
+  color: var(--color-text);
+  padding: var(--space-sm) var(--space-md);
+}
+
+.fieldHint {
+  margin: 0;
+  color: var(--color-muted);
+  font-size: 0.85rem;
+}
+
+.domainInput {
+  display: flex;
+  align-items: center;
+  gap: var(--space-xs);
+}
+
+.domainInput input {
+  flex: 1;
+  min-width: 0;
+}
+
+.domainSuffix {
+  color: var(--color-muted);
+  font-size: 0.9rem;
+}
+
+.checkboxRow {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  font-weight: 600;
+}
+
+.actionRow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-sm);
+  align-items: center;
+}
+
+.saveBar {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: var(--space-md);
+  padding: var(--space-md) var(--space-lg);
+  background: var(--color-panel);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-card);
+}
+
+.infoGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+  gap: var(--space-md);
+  margin: 0;
+}
+
+.infoItem {
+  display: grid;
+  gap: var(--space-xs);
+}
+
+.infoItem dt {
+  color: var(--color-muted);
+  font-size: 0.8rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+
+.infoItem dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+  font-size: 0.95rem;
+}
+
+.hostList {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-xs);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.hostChip {
+  padding: var(--space-xs) var(--space-sm);
+  border: 1px solid var(--color-border);
+  border-radius: var(--space-sm);
+  background: var(--color-surface);
+  font-family: monospace;
+  font-size: 0.85rem;
+}

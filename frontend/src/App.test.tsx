@@ -19,10 +19,10 @@ const api = vi.hoisted(() => ({
   getImportCompose: vi.fn(),
   getImportedApps: vi.fn(),
   getMarketplace: vi.fn(),
+  getSettings: vi.fn(),
   getSystem: vi.fn(),
   importContainer: vi.fn(),
   installMarketplaceApp: vi.fn(),
-  renameServer: vi.fn(),
   restartApp: vi.fn(),
   restartContainer: vi.fn(),
   startApp: vi.fn(),
@@ -33,6 +33,7 @@ const api = vi.hoisted(() => ({
   updateAppCompose: vi.fn(),
   updateContainer: vi.fn(),
   updateDomain: vi.fn(),
+  updateSettings: vi.fn(),
   upgradeMarketplaceApp: vi.fn(),
 }));
 
@@ -47,6 +48,56 @@ describe('application lifecycle controls', () => {
       is_configured: true,
       hostnames: ['home.local'],
       docker_reachable: true,
+    });
+    api.getSettings.mockResolvedValue({
+      server_name: 'home',
+      is_configured: true,
+      update_channel: 'stable',
+      settings: {
+        manager_update_check_interval: '6h',
+        container_update_check_interval: '24h',
+        show_update_banners: true,
+        default_theme: 'dark',
+      },
+      runtime: {
+        version: '0.2.0',
+        commit: 'abc1234',
+        build_time: '2026-12-28T00:00:00Z',
+        hostnames: ['home.local', 'settings.home.local'],
+        api_addr: '127.0.0.1:8080',
+        proxy_addr: '0.0.0.0:80',
+        admin_interfaces: [],
+        admin_subnets: [],
+        log_level: 'info',
+        updates_enabled: true,
+        updater_available: true,
+        docker_reachable: true,
+      },
+    });
+    api.updateSettings.mockResolvedValue({
+      server_name: 'home',
+      is_configured: true,
+      update_channel: 'stable',
+      settings: {
+        manager_update_check_interval: '6h',
+        container_update_check_interval: '24h',
+        show_update_banners: true,
+        default_theme: 'dark',
+      },
+      runtime: {
+        version: '0.2.0',
+        commit: 'abc1234',
+        build_time: '2026-12-28T00:00:00Z',
+        hostnames: ['home.local', 'settings.home.local'],
+        api_addr: '127.0.0.1:8080',
+        proxy_addr: '0.0.0.0:80',
+        admin_interfaces: [],
+        admin_subnets: [],
+        log_level: 'info',
+        updates_enabled: true,
+        updater_available: true,
+        docker_reachable: true,
+      },
     });
     api.getContainers.mockResolvedValue([]);
     api.getApps.mockResolvedValue([

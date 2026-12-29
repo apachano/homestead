@@ -46,18 +46,18 @@ func TestProxyServeLANAdminHosts(t *testing.T) {
 		remote     string
 		wantStatus int
 	}{
-		{name: "loopback appliance", host: "appliance.local", remote: "127.0.0.1:1234", wantStatus: http.StatusOK},
-		{name: "loopback configured appliance", configured: true, host: "appliance.local", remote: "127.0.0.1:1234", wantStatus: http.StatusNotFound},
-		{name: "loopback settings", configured: true, host: "settings.homestead.local", remote: "127.0.0.1:1234", wantStatus: http.StatusOK},
-		{name: "LAN peer appliance", host: "appliance.local", remote: "192.168.1.20:1234", wantStatus: http.StatusOK},
-		{name: "LAN peer settings", configured: true, host: "settings.homestead.local", remote: "192.168.1.20:1234", wantStatus: http.StatusOK},
+		{name: "loopback default settings", host: "settings.homestead.local", remote: "127.0.0.1:1234", wantStatus: http.StatusOK},
+		{name: "loopback renamed hides old default", configured: true, host: "settings.homestead.local", remote: "127.0.0.1:1234", wantStatus: http.StatusNotFound},
+		{name: "loopback renamed settings", configured: true, host: "settings.cosmos.local", remote: "127.0.0.1:1234", wantStatus: http.StatusOK},
+		{name: "LAN peer default settings", host: "settings.homestead.local", remote: "192.168.1.20:1234", wantStatus: http.StatusOK},
+		{name: "LAN peer renamed settings", configured: true, host: "settings.cosmos.local", remote: "192.168.1.20:1234", wantStatus: http.StatusOK},
 		{name: "LAN peer server IP", host: "192.168.1.138", remote: "192.168.1.20:1234", wantStatus: http.StatusOK},
-		{name: "off subnet appliance", host: "appliance.local", remote: "192.168.2.20:1234", wantStatus: http.StatusForbidden},
-		{name: "off subnet settings", configured: true, host: "settings.homestead.local", remote: "192.168.2.20:1234", wantStatus: http.StatusForbidden},
+		{name: "off subnet default settings", host: "settings.homestead.local", remote: "192.168.2.20:1234", wantStatus: http.StatusForbidden},
+		{name: "off subnet renamed settings", configured: true, host: "settings.cosmos.local", remote: "192.168.2.20:1234", wantStatus: http.StatusForbidden},
 		{name: "off subnet server IP", host: "192.168.1.138", remote: "192.168.2.20:1234", wantStatus: http.StatusForbidden},
 		{name: "unassigned private IP", host: "192.168.1.139", remote: "192.168.1.20:1234", wantStatus: http.StatusNotFound},
 		{name: "public IP", host: "203.0.113.5", remote: "192.168.1.20:1234", wantStatus: http.StatusNotFound},
-		{name: "spoofed forwarded IP", host: "appliance.local", remote: "192.168.2.20:1234", wantStatus: http.StatusForbidden},
+		{name: "spoofed forwarded IP", host: "settings.homestead.local", remote: "192.168.2.20:1234", wantStatus: http.StatusForbidden},
 	}
 	adminServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
@@ -72,7 +72,7 @@ func TestProxyServeLANAdminHosts(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			_, state := newMarketplaceTestRouter(t)
 			if test.configured {
-				if err := state.RenameServer("homestead"); err != nil {
+				if err := state.RenameServer("cosmos"); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -110,8 +110,8 @@ func TestProxyServeLookupFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	request := httptest.NewRequest(http.MethodGet, "http://appliance.local/", nil)
-	request.Host = "appliance.local"
+	request := httptest.NewRequest(http.MethodGet, "http://settings.homestead.local/", nil)
+	request.Host = "settings.homestead.local"
 	request.RemoteAddr = "192.168.1.20:1234"
 	response := httptest.NewRecorder()
 	proxy.serve(response, request)
@@ -136,10 +136,10 @@ func TestRouterCheckRequest(t *testing.T) {
 		{name: "localhost default port", host: "localhost:80", want: true},
 		{name: "localhost configured port", host: "localhost:8080", want: true},
 		{name: "unexpected port", host: "localhost:9999", want: false},
-		{name: "appliance unconfigured", host: "appliance.local", want: true},
-		{name: "appliance configured", configured: true, host: "appliance.local", want: false},
-		{name: "settings unconfigured", host: "settings.homestead.local", want: false},
-		{name: "settings configured", configured: true, host: "settings.homestead.local", want: true},
+		{name: "default settings host", host: "settings.homestead.local", want: true},
+		{name: "default settings rejected after rename", configured: true, host: "settings.homestead.local", want: false},
+		{name: "renamed settings host", configured: true, host: "settings.cosmos.local", want: true},
+		{name: "legacy appliance rejected", host: "appliance.local", want: false},
 		{name: "assigned LAN IP", host: "192.168.1.138", want: true},
 		{name: "unassigned private IP", host: "192.168.1.139", want: false},
 		{name: "public IP", host: "203.0.113.5", want: false},
@@ -153,7 +153,7 @@ func TestRouterCheckRequest(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			router, state := newMarketplaceTestRouter(t)
 			if test.configured {
-				if err := state.RenameServer("homestead"); err != nil {
+				if err := state.RenameServer("cosmos"); err != nil {
 					t.Fatal(err)
 				}
 			}

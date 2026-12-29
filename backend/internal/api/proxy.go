@@ -82,8 +82,12 @@ func (proxy *Proxy) Shutdown(ctx context.Context) error {
 func (proxy *Proxy) serve(w http.ResponseWriter, r *http.Request) {
 	host := requestHostname(r.Host)
 	state := proxy.state.Snapshot()
+	serverName := state.ServerName
+	if serverName == "" {
+		serverName = system.DefaultServerName
+	}
 	hostIP, hostIsIP := parseRequestIP(host)
-	adminHost := host == "settings."+state.ServerName+".local" || (host == "appliance.local" && !state.IsConfigured)
+	adminHost := host == "settings."+serverName+".local"
 	if adminHost || hostIsIP {
 		networks, err := proxy.lanAccess.networks()
 		if err != nil {
@@ -102,9 +106,9 @@ func (proxy *Proxy) serve(w http.ResponseWriter, r *http.Request) {
 		proxy.adminProxy.ServeHTTP(w, r)
 		return
 	}
-	if state.IsConfigured && host == state.ServerName+".local" {
-		w.Header().Set("Content-Type", "text/html")
-		_, _ = w.Write([]byte("<!doctype html><title>Homestead</title><h1>Homestead Manager</h1><p>Use <b>settings." + state.ServerName + ".local</b> for administration.</p>"))
+	if host == serverName+".local" {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte("<!doctype html><title>Homestead</title><h1>Homestead Manager</h1><p>Use <b>settings." + serverName + ".local</b> for administration.</p>"))
 		return
 	}
 	for name, app := range state.Apps {

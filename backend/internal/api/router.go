@@ -235,11 +235,11 @@ func (router *Router) checkRequest(w http.ResponseWriter, r *http.Request) bool 
 	}
 	allowedHost := host == "localhost" || host == "127.0.0.1"
 	state := router.state.Snapshot()
-	if state.IsConfigured {
-		allowedHost = allowedHost || host == "settings."+state.ServerName+".local"
-	} else {
-		allowedHost = allowedHost || host == "appliance.local"
+	serverName := state.ServerName
+	if serverName == "" {
+		serverName = system.DefaultServerName
 	}
+	allowedHost = allowedHost || host == "settings."+serverName+".local"
 	if !allowedHost {
 		if ip, ok := parseRequestIP(host); ok {
 			networks, err := router.lanAccess.networks()

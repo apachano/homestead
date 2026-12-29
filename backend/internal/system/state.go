@@ -32,6 +32,8 @@ var (
 )
 
 const (
+	// DefaultServerName is the default hostname label used before a user renames the server.
+	DefaultServerName = "homestead"
 	// DefaultManagerUpdateCheckInterval is the default polling cadence for manager updates.
 	DefaultManagerUpdateCheckInterval = "6h"
 	// DefaultContainerUpdateCheckInterval is the default polling cadence for container digest checks.
@@ -198,6 +200,8 @@ func NewStateStore(path string) (*StateStore, error) {
 		path: path,
 		state: State{
 			SchemaVersion:    CurrentSchemaVersion,
+			ServerName:       DefaultServerName,
+			IsConfigured:     true,
 			Settings:         DefaultSettings(),
 			Apps:             make(map[string]AppRecord),
 			ImportedProjects: make(map[string]ImportedProject),
@@ -221,6 +225,10 @@ func NewStateStore(path string) (*StateStore, error) {
 	}
 	if store.state.SchemaVersion < CurrentSchemaVersion {
 		store.state.SchemaVersion = CurrentSchemaVersion
+	}
+	if store.state.ServerName == "" {
+		store.state.ServerName = DefaultServerName
+		store.state.IsConfigured = true
 	}
 	store.state.Settings = NormalizeSettings(store.state.Settings)
 	if store.state.Apps == nil {
