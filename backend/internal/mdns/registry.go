@@ -14,7 +14,10 @@ import (
 // DefaultTTLSeconds keeps cached LAN mDNS records short so renames propagate quickly.
 const DefaultTTLSeconds uint32 = 120
 
-// Registry implements hashicorp/mdns.Zone using an in-memory map protected by sync.RWMutex.
+// cacheFlushClass sets the RFC 6762 §10.2 cache-flush bit on unique IN A records.
+const cacheFlushClass uint16 = dns.ClassINET | (1 << 15)
+
+// Registry holds active .local A records guarded by sync.RWMutex.
 // Records update live without rebinding UDP port 5353.
 type Registry struct {
 	mu       sync.RWMutex
@@ -101,7 +104,7 @@ func (registry *Registry) Records(q dns.Question) []dns.RR {
 			Hdr: dns.RR_Header{
 				Name:   q.Name,
 				Rrtype: dns.TypeA,
-				Class:  dns.ClassINET,
+				Class:  cacheFlushClass,
 				Ttl:    ttl,
 			},
 			A: v4,

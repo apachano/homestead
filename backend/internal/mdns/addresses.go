@@ -11,7 +11,9 @@ import (
 func isExcludedInterface(name string) bool {
 	lower := strings.ToLower(strings.TrimSpace(name))
 	for _, prefix := range []string{
-		"lo", "docker", "br-", "veth", "cni", "flannel", "virbr", "tun", "tap", "wg", "tailscale",
+		"lo", "docker", "br-", "veth", "cni", "flannel", "virbr",
+		"tun", "tap", "wg", "tailscale",
+		"lxc", "lxd", "incus", "podman", "vmnet", "vboxnet", "kube", "zt",
 	} {
 		if strings.HasPrefix(lower, prefix) {
 			return true

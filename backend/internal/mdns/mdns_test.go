@@ -27,6 +27,10 @@ func TestIsExcludedInterface(t *testing.T) {
 		{"flannel.1", true},
 		{"virbr0", true},
 		{"tailscale0", true},
+		{"lxcbr0", true},
+		{"lxdbr0", true},
+		{"incusbr0", true},
+		{"podman0", true},
 	}
 	for _, tc := range cases {
 		if got := isExcludedInterface(tc.name); got != tc.want {
@@ -81,7 +85,7 @@ func TestRegistryRecordsAndLiveUpdates(t *testing.T) {
 	if !ok {
 		t.Fatalf("expected *dns.A, got %T", records[0])
 	}
-	if aRec.A.String() != "192.168.1.138" || aRec.Hdr.Ttl != DefaultTTLSeconds {
+	if aRec.A.String() != "192.168.1.138" || aRec.Hdr.Ttl != DefaultTTLSeconds || aRec.Hdr.Class != cacheFlushClass {
 		t.Fatalf("unexpected A record: %+v", aRec)
 	}
 
