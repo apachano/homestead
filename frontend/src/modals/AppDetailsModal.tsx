@@ -21,6 +21,7 @@ interface AppDetailsModalProps {
   readonly importedApp?: Accessor<ImportedApp>;
   readonly container?: Accessor<ContainerTelemetry>;
   readonly initialTab?: DetailsTab | undefined;
+  readonly onTabChange?: (tab: DetailsTab) => void;
   readonly containers: Accessor<ContainerTelemetry[]>;
   readonly pendingContainers: Accessor<Record<string, ContainerOperation>>;
   readonly dockerReachable: Accessor<boolean>;
@@ -66,10 +67,15 @@ export function AppDetailsModal(props: AppDetailsModalProps): JSX.Element {
     if (event.target === event.currentTarget) props.onClose();
   };
 
+  const selectTab = (tab: DetailsTab): void => {
+    setActiveTab(tab);
+    props.onTabChange?.(tab);
+  };
+
   /** Opens the Logs tab pre-filtered to a specific container inside the stack. */
   const handleViewContainerLogs = (containerID: string): void => {
     setSelectedLogContainerID(containerID);
-    setActiveTab('logs');
+    selectTab('logs');
   };
 
   const isContainerView = (): boolean => props.container !== undefined;
@@ -109,7 +115,7 @@ export function AppDetailsModal(props: AppDetailsModalProps): JSX.Element {
     event.preventDefault();
     const nextTab = availableTabs[nextIndex];
     if (!nextTab) return;
-    setActiveTab(nextTab);
+    selectTab(nextTab);
     tabListElement?.querySelector<HTMLButtonElement>(`#${nextTab}-tab`)?.focus();
   };
 
@@ -195,7 +201,7 @@ export function AppDetailsModal(props: AppDetailsModalProps): JSX.Element {
             aria-selected={activeTab() === 'primary'}
             aria-controls="primary-panel"
             class={activeTab() === 'primary' ? styles.activeTab : styles.tab}
-            onClick={() => setActiveTab('primary')}
+            onClick={() => selectTab('primary')}
           >
             {primaryLabel()}
           </button>
@@ -207,7 +213,7 @@ export function AppDetailsModal(props: AppDetailsModalProps): JSX.Element {
             aria-selected={activeTab() === 'compose'}
             aria-controls="compose-panel"
             class={activeTab() === 'compose' ? styles.activeTab : styles.tab}
-            onClick={() => setActiveTab('compose')}
+            onClick={() => selectTab('compose')}
           >
             Compose
           </button>
@@ -219,7 +225,7 @@ export function AppDetailsModal(props: AppDetailsModalProps): JSX.Element {
             aria-selected={activeTab() === 'logs'}
             aria-controls="logs-panel"
             class={activeTab() === 'logs' ? styles.activeTab : styles.tab}
-            onClick={() => setActiveTab('logs')}
+            onClick={() => selectTab('logs')}
           >
             Logs
           </button>

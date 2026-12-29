@@ -8,6 +8,7 @@ import styles from './HeaderMenu.module.css';
 interface HeaderMenuProps {
   readonly mode: Accessor<ThemeMode>;
   readonly availableUpdateVersion: Accessor<string | undefined>;
+  readonly onOpenSettings?: () => void;
   readonly onOpenUpdates: () => void;
   readonly onToggleTheme: () => void;
 }
@@ -27,6 +28,11 @@ export function HeaderMenu(props: HeaderMenuProps): JSX.Element {
 
   const handleToggle = (): void => {
     setIsOpen((open) => !open);
+  };
+
+  const handleOpenSettings = (): void => {
+    closeMenu();
+    props.onOpenSettings?.();
   };
 
   const handleOpenUpdates = (): void => {
@@ -88,6 +94,16 @@ export function HeaderMenu(props: HeaderMenuProps): JSX.Element {
       </button>
       <Show when={isOpen()}>
         <div class={styles.menu} role="menu" aria-label="Manager actions">
+          <Show when={props.onOpenSettings}>
+            <button
+              type="button"
+              role="menuitem"
+              class={styles.menuItem}
+              onClick={handleOpenSettings}
+            >
+              Settings
+            </button>
+          </Show>
           <button
             type="button"
             role="menuitem"

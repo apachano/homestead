@@ -11,6 +11,7 @@ import {
   type ContainerDetails,
   type ContainerTelemetry,
 } from '@/types/containerTypes';
+import type { SettingsPatchRequest, SettingsResponse } from '@/types/settingsTypes';
 import type { UpdateChannel, UpdateStatus } from '@/types/updateTypes';
 import { isRecord } from '@/utils/typeGuards';
 
@@ -508,6 +509,27 @@ export async function getUpdateStatus(): Promise<UpdateStatus> {
   const response = await fetch('/api/updates/status');
   if (!response.ok) throw new Error('Could not load update status');
   return (await response.json()) as UpdateStatus;
+}
+
+/**
+ * Fetches persisted manager preferences and read-only host runtime metadata.
+ * @returns Settings response payload.
+ * @throws If the API request fails.
+ */
+export async function getSettings(): Promise<SettingsResponse> {
+  const response = await fetch('/api/settings');
+  if (!response.ok) throw new Error('Could not load settings');
+  return (await response.json()) as SettingsResponse;
+}
+
+/**
+ * Applies a partial update to persisted manager settings.
+ * @param patch - Fields to update.
+ * @returns Updated settings response payload.
+ * @throws HomesteadApiError if validation fails or a conflicting update is running.
+ */
+export async function updateSettings(patch: SettingsPatchRequest): Promise<SettingsResponse> {
+  return await requestJSON<SettingsResponse>('PATCH', '/api/settings', patch);
 }
 
 /**

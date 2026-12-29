@@ -8,6 +8,7 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"strconv"
+	"strings"
 	"time"
 
 	"homestead/internal/system"
@@ -78,13 +79,18 @@ func (proxy *Proxy) Shutdown(ctx context.Context) error {
 	return proxy.server.Shutdown(ctx)
 }
 
-// serve selects the local admin UI, placeholder portal, or registered app route.
+// serve selects the local admin UI, legacy settings redirect, or isolated app route.
 func (proxy *Proxy) serve(w http.ResponseWriter, r *http.Request) {
 	host := requestHostname(r.Host)
 	state := proxy.state.Snapshot()
+	serverName := state.ServerName
+	if serverName == "" {
+		serverName = system.DefaultServerName
+	}
 	hostIP, hostIsIP := parseRequestIP(host)
-	adminHost := host == "settings."+state.ServerName+".local" || (host == "appliance.local" && !state.IsConfigured)
-	if adminHost || hostIsIP {
+	adminHost := host == serverName+".local"
+	legacyAdminHost := host == "settings."+serverName+".local"
+	if adminHost || legacyAdminHost || hostIsIP {
 		networks, err := proxy.lanAccess.networks()
 		if err != nil {
 			writeInternalError(w, err)
@@ -94,17 +100,21 @@ func (proxy *Proxy) serve(w http.ResponseWriter, r *http.Request) {
 			writeServiceError(w, http.StatusNotFound, "unknown host")
 			return
 		}
-		allowed := allowLANAdminRequest(host, r.RemoteAddr, adminHost, networks)
+		allowed := allowLANAdminRequest(host, r.RemoteAddr, adminHost || legacyAdminHost, networks)
 		if !allowed {
 			writeServiceError(w, http.StatusForbidden, "admin access is restricted to the server's private LAN")
 			return
 		}
+		if legacyAdminHost {
+			path := r.URL.Path
+			if !strings.HasPrefix(path, "/") || strings.HasPrefix(path, "//") {
+				path = "/"
+			}
+			target := url.URL{Scheme: "http", Host: serverName + ".local", Path: path, RawQuery: r.URL.RawQuery}
+			http.Redirect(w, r, target.String(), http.StatusFound)
+			return
+		}
 		proxy.adminProxy.ServeHTTP(w, r)
-		return
-	}
-	if state.IsConfigured && host == state.ServerName+".local" {
-		w.Header().Set("Content-Type", "text/html")
-		_, _ = w.Write([]byte("<!doctype html><title>Homestead</title><h1>Homestead Manager</h1><p>Use <b>settings." + state.ServerName + ".local</b> for administration.</p>"))
 		return
 	}
 	for name, app := range state.Apps {

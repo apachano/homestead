@@ -223,7 +223,29 @@ func (router *Router) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "Homestead Manager"})
 		return
 	}
+	if !strings.HasPrefix(r.URL.Path, "/api/") && (r.Method == http.MethodGet || r.Method == http.MethodHead) && isSPARoute(r.URL.Path) {
+		if router.static != nil {
+			spaReq := r.Clone(r.Context())
+			spaURL := *r.URL
+			spaURL.Path = "/"
+			spaURL.RawPath = ""
+			spaReq.URL = &spaURL
+			router.static.ServeHTTP(w, spaReq)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]string{"status": "Homestead Manager"})
+		return
+	}
 	router.mux.ServeHTTP(w, r)
+}
+
+// isSPARoute reports whether a path belongs to the client-side SolidJS router.
+func isSPARoute(path string) bool {
+	return path == "/marketplace" || strings.HasPrefix(path, "/marketplace/") ||
+		path == "/settings" || strings.HasPrefix(path, "/settings/") ||
+		strings.HasPrefix(path, "/apps/") ||
+		strings.HasPrefix(path, "/containers/") ||
+		path == "/updates"
 }
 
 // checkRequest applies the host, origin, and content-type restrictions.
@@ -235,11 +257,11 @@ func (router *Router) checkRequest(w http.ResponseWriter, r *http.Request) bool 
 	}
 	allowedHost := host == "localhost" || host == "127.0.0.1"
 	state := router.state.Snapshot()
-	if state.IsConfigured {
-		allowedHost = allowedHost || host == "settings."+state.ServerName+".local"
-	} else {
-		allowedHost = allowedHost || host == "appliance.local"
+	serverName := state.ServerName
+	if serverName == "" {
+		serverName = system.DefaultServerName
 	}
+	allowedHost = allowedHost || host == serverName+".local"
 	if !allowedHost {
 		if ip, ok := parseRequestIP(host); ok {
 			networks, err := router.lanAccess.networks()

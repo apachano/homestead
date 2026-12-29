@@ -198,11 +198,12 @@ func (router *Router) buildSettingsResponse(ctx context.Context) settingsRespons
 
 // buildHostnames returns the active local hostnames derived from persisted server and app state.
 func buildHostnames(state system.State) []string {
-	if !state.IsConfigured {
-		return []string{"appliance.local"}
+	serverName := state.ServerName
+	if serverName == "" {
+		serverName = system.DefaultServerName
 	}
-	hostnames := make([]string, 0, len(state.Apps)+2)
-	hostnames = append(hostnames, state.ServerName+".local", "settings."+state.ServerName+".local")
+	hostnames := make([]string, 0, len(state.Apps)+1)
+	hostnames = append(hostnames, serverName+".local")
 	for _, app := range state.Apps {
 		hostnames = append(hostnames, app.Domain+".local")
 	}

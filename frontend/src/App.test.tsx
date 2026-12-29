@@ -19,10 +19,10 @@ const api = vi.hoisted(() => ({
   getImportCompose: vi.fn(),
   getImportedApps: vi.fn(),
   getMarketplace: vi.fn(),
+  getSettings: vi.fn(),
   getSystem: vi.fn(),
   importContainer: vi.fn(),
   installMarketplaceApp: vi.fn(),
-  renameServer: vi.fn(),
   restartApp: vi.fn(),
   restartContainer: vi.fn(),
   startApp: vi.fn(),
@@ -33,6 +33,7 @@ const api = vi.hoisted(() => ({
   updateAppCompose: vi.fn(),
   updateContainer: vi.fn(),
   updateDomain: vi.fn(),
+  updateSettings: vi.fn(),
   upgradeMarketplaceApp: vi.fn(),
 }));
 
@@ -42,11 +43,62 @@ import { App } from './App';
 
 describe('application lifecycle controls', () => {
   beforeEach(() => {
+    window.history.replaceState(null, '', '/');
     api.getSystem.mockResolvedValue({
       server_name: 'home',
       is_configured: true,
       hostnames: ['home.local'],
       docker_reachable: true,
+    });
+    api.getSettings.mockResolvedValue({
+      server_name: 'home',
+      is_configured: true,
+      update_channel: 'stable',
+      settings: {
+        manager_update_check_interval: '6h',
+        container_update_check_interval: '24h',
+        show_update_banners: true,
+        default_theme: 'dark',
+      },
+      runtime: {
+        version: '0.2.0',
+        commit: 'abc1234',
+        build_time: '2026-12-28T00:00:00Z',
+        hostnames: ['home.local'],
+        api_addr: '127.0.0.1:8080',
+        proxy_addr: '0.0.0.0:80',
+        admin_interfaces: [],
+        admin_subnets: [],
+        log_level: 'info',
+        updates_enabled: true,
+        updater_available: true,
+        docker_reachable: true,
+      },
+    });
+    api.updateSettings.mockResolvedValue({
+      server_name: 'home',
+      is_configured: true,
+      update_channel: 'stable',
+      settings: {
+        manager_update_check_interval: '6h',
+        container_update_check_interval: '24h',
+        show_update_banners: true,
+        default_theme: 'dark',
+      },
+      runtime: {
+        version: '0.2.0',
+        commit: 'abc1234',
+        build_time: '2026-12-28T00:00:00Z',
+        hostnames: ['home.local'],
+        api_addr: '127.0.0.1:8080',
+        proxy_addr: '0.0.0.0:80',
+        admin_interfaces: [],
+        admin_subnets: [],
+        log_level: 'info',
+        updates_enabled: true,
+        updater_available: true,
+        docker_reachable: true,
+      },
     });
     api.getContainers.mockResolvedValue([]);
     api.getApps.mockResolvedValue([
@@ -1164,5 +1216,23 @@ describe('application lifecycle controls', () => {
 
     fireEvent.click(within(inventory).getByRole('checkbox', { name: 'Show managed (1)' }));
     expect(within(inventory).getByRole('button', { name: 'View pantry-web details' })).toBeTruthy();
+  });
+
+  it('supports direct URL deep links for Settings categories and app tabs', async () => {
+    window.history.replaceState(null, '', '/settings/updates');
+    render(() => <App />);
+    expect(await screen.findByRole('heading', { name: 'Updates' })).toBeTruthy();
+    expect(screen.getByRole('switch', { name: 'Show update notification banners' })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Theme' }));
+    expect(window.location.pathname).toBe('/settings/theme');
+    cleanup();
+
+    window.history.replaceState(null, '', '/apps/media/compose');
+    render(() => <App />);
+    const dialog = await screen.findByRole('dialog', { name: 'media' });
+    expect(within(dialog).getByRole('tab', { name: 'Compose' }).getAttribute('aria-selected')).toBe(
+      'true',
+    );
   });
 });

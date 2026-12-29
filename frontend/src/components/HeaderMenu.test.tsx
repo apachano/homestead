@@ -6,17 +6,24 @@ import { HeaderMenu } from './HeaderMenu';
 describe('HeaderMenu', () => {
   afterEach(() => cleanup());
 
-  it('opens dropdown, invokes Updates and theme callbacks, and closes after selection', () => {
+  it('opens dropdown, invokes Settings, Updates, and theme callbacks, and closes after selection', () => {
+    const onOpenSettings = vi.fn();
     const onOpenUpdates = vi.fn();
     const onToggleTheme = vi.fn();
     render(() => (
       <HeaderMenu
         mode={() => 'dark'}
         availableUpdateVersion={() => undefined}
+        onOpenSettings={onOpenSettings}
         onOpenUpdates={onOpenUpdates}
         onToggleTheme={onToggleTheme}
       />
     ));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Menu' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Settings' }));
+    expect(onOpenSettings).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('menu')).toBeNull();
 
     fireEvent.click(screen.getByRole('button', { name: 'Menu' }));
     fireEvent.click(screen.getByRole('menuitem', { name: 'Updates' }));
@@ -27,6 +34,20 @@ describe('HeaderMenu', () => {
     fireEvent.click(screen.getByRole('menuitem', { name: 'Light theme' }));
     expect(onToggleTheme).toHaveBeenCalledTimes(1);
     expect(screen.queryByRole('menu')).toBeNull();
+  });
+
+  it('omits the Settings item when no callback is provided', () => {
+    render(() => (
+      <HeaderMenu
+        mode={() => 'dark'}
+        availableUpdateVersion={() => undefined}
+        onOpenUpdates={vi.fn()}
+        onToggleTheme={vi.fn()}
+      />
+    ));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Menu' }));
+    expect(screen.queryByRole('menuitem', { name: 'Settings' })).toBeNull();
   });
 
   it('highlights available updates and closes on Escape or outside click', () => {

@@ -8,6 +8,7 @@ import styles from './UpdateBanner.module.css';
 interface UpdateBannerProps {
   readonly status: Accessor<UpdateStatus | undefined>;
   readonly dismissedVersion: Accessor<string>;
+  readonly showAvailable?: Accessor<boolean>;
   readonly onOpenModal: () => void;
   readonly onDismiss: (version: string) => void;
 }
@@ -20,6 +21,7 @@ interface UpdateBannerProps {
 export function UpdateBanner(props: UpdateBannerProps): JSX.Element {
   const available = (): UpdateStatus['available_update'] => props.status()?.available_update;
   const shouldShowAvailable = (): boolean => {
+    if (props.showAvailable && !props.showAvailable()) return false;
     const candidate = available();
     return candidate !== undefined && candidate.version !== props.dismissedVersion();
   };
