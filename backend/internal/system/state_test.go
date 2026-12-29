@@ -163,8 +163,10 @@ func TestStateStoreMigratesV1ToV2WithDefaultSettings(t *testing.T) {
 	if snap.ServerName != "cosmos" || !snap.IsConfigured || snap.UpdateChannel != "beta" {
 		t.Fatalf("lost v1 fields: %+v", snap)
 	}
-	if snap.Settings != DefaultSettings() {
-		t.Fatalf("migrated settings = %+v, want %+v", snap.Settings, DefaultSettings())
+	want := DefaultSettings()
+	want.CoreProxy.Enabled = false
+	if snap.Settings != want {
+		t.Fatalf("migrated settings = %+v, want %+v", snap.Settings, want)
 	}
 	if _, ok := snap.Apps["web"]; !ok {
 		t.Fatal("lost app record during v1->v2 migration")
@@ -296,5 +298,117 @@ func TestParseCheckInterval(t *testing.T) {
 		if !tc.wantOK && err == nil {
 			t.Fatalf("ParseCheckInterval(%q) succeeded (%v), want error", tc.raw, got)
 		}
+	}
+}
+
+func TestStateStoreFreshVsMigratedV3DefaultsAndSafeModePersistence(t *testing.T) {
+	freshPath := filepath.Join(t.TempDir(), "state.json")
+	freshStore, err := NewStateStore(freshPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fresh := freshStore.Snapshot()
+	if fresh.SchemaVersion != 3 {
+		t.Fatalf("fresh schema_version = %d, want 3", fresh.SchemaVersion)
+	}
+	if !fresh.Settings.SafeMode || !fresh.Settings.CoreProxy.Enabled || !fresh.Settings.Auth.RequireAuth || fresh.Settings.Auth.Initialized {
+		t.Fatalf("unexpected fresh v3 defaults: %+v", fresh.Settings)
+	}
+
+	// Explicit safe_mode=false persists across reload on v3.
+	safeOff := false
+	if _, err := freshStore.UpdateSettings(SettingsPatch{SafeMode: &safeOff}); err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := NewStateStore(freshPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reloaded.Snapshot().Settings.SafeMode {
+		t.Fatal("expected safe_mode=false to persist across v3 reload")
+	}
+
+	// Migrated v2 store preserves existing settings, sets safe_mode=true, and leaves core_proxy disabled.
+	v2Path := filepath.Join(t.TempDir(), "v2-state.json")
+	v2 := `{"schema_version":2,"server_name":"cosmos","is_configured":true,"update_channel":"stable","settings":{"manager_update_check_interval":"12h","container_update_check_interval":"off","show_update_banners":false,"default_theme":"light"},"apps":{"media":{"domain":"media","port":8096,"status":"running","last_error":""}},"imported_projects":{}}`
+	if err := os.WriteFile(v2Path, []byte(v2), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	migratedStore, err := NewStateStore(v2Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	migrated := migratedStore.Snapshot()
+	if migrated.SchemaVersion != 3 {
+		t.Fatalf("migrated schema_version = %d, want 3", migrated.SchemaVersion)
+	}
+	if !migrated.Settings.SafeMode {
+		t.Fatal("expected migrated v2->v3 store to default safe_mode=true")
+	}
+	if migrated.Settings.CoreProxy.Enabled {
+		t.Fatal("expected migrated v2->v3 store to keep core_proxy.enabled=false")
+	}
+	if !migrated.Settings.Auth.RequireAuth {
+		t.Fatal("expected migrated v2->v3 store to default auth.require_auth=true")
+	}
+	if migrated.Settings.DefaultTheme != "light" || migrated.Settings.ShowUpdateBanners || migrated.Settings.ManagerUpdateCheckInterval != "12h" || migrated.Settings.ContainerUpdateCheckInterval != "off" {
+		t.Fatalf("lost v2 settings during migration: %+v", migrated.Settings)
+	}
+
+	// Verify the migrated v3 state was actually persisted to disk.
+	rawBytes, err := os.ReadFile(v2Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var onDisk State
+	if err := json.Unmarshal(rawBytes, &onDisk); err != nil {
+		t.Fatal(err)
+	}
+	if onDisk.SchemaVersion != 3 || !onDisk.Settings.SafeMode || onDisk.Settings.CoreProxy.Enabled || !onDisk.Settings.Auth.RequireAuth {
+		t.Fatalf("migrated v3 state was not persisted to disk: %+v", onDisk)
+	}
+}
+
+func TestStateStoreCoreProxyDriftAndRollback(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	store, err := NewStateStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	content := []byte("homestead.local {\n  reverse_proxy 127.0.0.1:8080\n}\n")
+	hash := HashManagedConfig(content)
+	decoupled := true
+	reason := "manual"
+	updated, err := store.UpdateCoreProxy(CoreProxyPatch{
+		Decoupled:       &decoupled,
+		DecoupledReason: &reason,
+		ManagedHash:     &hash,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.HasCoreDrift(content) {
+		t.Fatal("expected matching content to report no drift")
+	}
+	if !updated.HasCoreDrift([]byte("edited")) {
+		t.Fatal("expected modified content to report drift")
+	}
+	if (CoreProxySettings{}).HasCoreDrift(content) {
+		t.Fatal("expected empty managed hash to report no drift")
+	}
+
+	// Replace state.json with a directory to force save failure and verify rollback.
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	disabled := false
+	if _, err := store.UpdateCoreProxy(CoreProxyPatch{Enabled: &disabled}); err == nil {
+		t.Fatal("expected save failure when state path is a directory")
+	}
+	if !store.Snapshot().Settings.CoreProxy.Enabled {
+		t.Fatal("expected core_proxy.enabled to revert on failed save")
 	}
 }

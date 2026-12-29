@@ -2,6 +2,8 @@
 package system
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -50,12 +52,29 @@ const (
 
 var dayDurationPattern = regexp.MustCompile(`^(\d+)d$`)
 
+// CoreProxySettings records ownership and drift state for the managed Caddy reverse proxy.
+type CoreProxySettings struct {
+	Enabled         bool   `json:"enabled"`
+	Decoupled       bool   `json:"decoupled"`
+	DecoupledReason string `json:"decoupled_reason,omitempty"`
+	ManagedHash     string `json:"managed_hash,omitempty"`
+}
+
+// AuthSettings tracks local admin authentication bootstrap state (password hashes live in auth.json).
+type AuthSettings struct {
+	Initialized bool `json:"initialized"`
+	RequireAuth bool `json:"require_auth"`
+}
+
 // Settings holds user-configurable manager preferences persisted in state.json.
 type Settings struct {
-	ManagerUpdateCheckInterval   string `json:"manager_update_check_interval"`
-	ContainerUpdateCheckInterval string `json:"container_update_check_interval"`
-	ShowUpdateBanners            bool   `json:"show_update_banners"`
-	DefaultTheme                 string `json:"default_theme"`
+	ManagerUpdateCheckInterval   string            `json:"manager_update_check_interval"`
+	ContainerUpdateCheckInterval string            `json:"container_update_check_interval"`
+	ShowUpdateBanners            bool              `json:"show_update_banners"`
+	DefaultTheme                 string            `json:"default_theme"`
+	SafeMode                     bool              `json:"safe_mode"`
+	CoreProxy                    CoreProxySettings `json:"core_proxy"`
+	Auth                         AuthSettings      `json:"auth"`
 }
 
 // SettingsPatch describes a partial update to persisted server identity and preferences.
@@ -66,15 +85,47 @@ type SettingsPatch struct {
 	ContainerUpdateCheckInterval *string
 	ShowUpdateBanners            *bool
 	DefaultTheme                 *string
+	SafeMode                     *bool
 }
 
-// DefaultSettings returns baseline persisted preferences for new or migrated stores.
+// CoreProxyPatch describes an update to managed core proxy ownership fields.
+type CoreProxyPatch struct {
+	Enabled         *bool
+	Decoupled       *bool
+	DecoupledReason *string
+	ManagedHash     *string
+}
+
+// HashManagedConfig returns the lowercase SHA-256 hex digest of a managed config file.
+func HashManagedConfig(content []byte) string {
+	sum := sha256.Sum256(content)
+	return hex.EncodeToString(sum[:])
+}
+
+// HasCoreDrift reports whether live managed config bytes differ from the stored hash.
+func (core CoreProxySettings) HasCoreDrift(liveContent []byte) bool {
+	if core.ManagedHash == "" {
+		return false
+	}
+	return HashManagedConfig(liveContent) != core.ManagedHash
+}
+
+// DefaultSettings returns baseline persisted preferences for newly initialized stores.
+// Fresh installs start with Safe Mode and managed core proxy enabled.
 func DefaultSettings() Settings {
 	return Settings{
 		ManagerUpdateCheckInterval:   DefaultManagerUpdateCheckInterval,
 		ContainerUpdateCheckInterval: DefaultContainerUpdateCheckInterval,
 		ShowUpdateBanners:            true,
 		DefaultTheme:                 DefaultThemeDark,
+		SafeMode:                     true,
+		CoreProxy: CoreProxySettings{
+			Enabled: true,
+		},
+		Auth: AuthSettings{
+			Initialized: false,
+			RequireAuth: true,
+		},
 	}
 }
 
@@ -174,7 +225,7 @@ type ImportedProject struct {
 }
 
 // CurrentSchemaVersion is the current state.json schema version.
-const CurrentSchemaVersion = 2
+const CurrentSchemaVersion = 3
 
 // State is the persisted Homestead state.
 type State struct {
@@ -223,7 +274,16 @@ func NewStateStore(path string) (*StateStore, error) {
 	if err := json.Unmarshal(data, &store.state); err != nil {
 		return nil, fmt.Errorf("decode state: %w", err)
 	}
-	if store.state.SchemaVersion < CurrentSchemaVersion {
+	// Migrate pre-v3 stores safely: enable Safe Mode and RequireAuth by default,
+	// while keeping core_proxy disabled so existing servers (e.g. cosmos) do not
+	// unexpectedly swap :80 on upgrade until opted in.
+	migrated := store.state.SchemaVersion < CurrentSchemaVersion
+	if store.state.SchemaVersion < 3 {
+		store.state.Settings.SafeMode = true
+		store.state.Settings.CoreProxy.Enabled = false
+		store.state.Settings.Auth.RequireAuth = true
+	}
+	if migrated {
 		store.state.SchemaVersion = CurrentSchemaVersion
 	}
 	if store.state.ServerName == "" {
@@ -236,6 +296,11 @@ func NewStateStore(path string) (*StateStore, error) {
 	}
 	if store.state.ImportedProjects == nil {
 		store.state.ImportedProjects = make(map[string]ImportedProject)
+	}
+	if migrated {
+		if err := store.Save(store.state); err != nil {
+			return nil, fmt.Errorf("persist migrated state: %w", err)
+		}
 	}
 	return store, nil
 }
@@ -294,6 +359,9 @@ func (store *StateStore) UpdateSettings(patch SettingsPatch) (State, error) {
 	if patch.DefaultTheme != nil {
 		store.state.Settings.DefaultTheme = *patch.DefaultTheme
 	}
+	if patch.SafeMode != nil {
+		store.state.Settings.SafeMode = *patch.SafeMode
+	}
 	store.state.Settings = NormalizeSettings(store.state.Settings)
 	store.state.SchemaVersion = CurrentSchemaVersion
 
@@ -312,6 +380,35 @@ func (store *StateStore) UpdateSettings(patch SettingsPatch) (State, error) {
 		UpdateChannel: store.state.UpdateChannel,
 		Settings:      store.state.Settings,
 	}, nil
+}
+
+// UpdateCoreProxy atomically updates core proxy ownership state, reverting on save failure.
+func (store *StateStore) UpdateCoreProxy(patch CoreProxyPatch) (CoreProxySettings, error) {
+	store.mutex.Lock()
+	defer store.mutex.Unlock()
+	prev := store.state.Settings.CoreProxy
+	prevSchema := store.state.SchemaVersion
+
+	if patch.Enabled != nil {
+		store.state.Settings.CoreProxy.Enabled = *patch.Enabled
+	}
+	if patch.Decoupled != nil {
+		store.state.Settings.CoreProxy.Decoupled = *patch.Decoupled
+	}
+	if patch.DecoupledReason != nil {
+		store.state.Settings.CoreProxy.DecoupledReason = strings.TrimSpace(*patch.DecoupledReason)
+	}
+	if patch.ManagedHash != nil {
+		store.state.Settings.CoreProxy.ManagedHash = *patch.ManagedHash
+	}
+	store.state.SchemaVersion = CurrentSchemaVersion
+
+	if err := store.saveLocked(store.state); err != nil {
+		store.state.Settings.CoreProxy = prev
+		store.state.SchemaVersion = prevSchema
+		return CoreProxySettings{}, err
+	}
+	return store.state.Settings.CoreProxy, nil
 }
 
 // RenameServer updates the server name.

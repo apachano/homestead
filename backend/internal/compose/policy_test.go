@@ -42,6 +42,8 @@ func TestValidatePolicyRejectsUnsafeCompose(t *testing.T) {
 		{"reserved container_name", "services:\n  app:\n    image: nginx\n    container_name: homestead-evil\n"},
 		{"reserved compose label", "services:\n  app:\n    image: nginx\n    labels:\n      com.docker.compose.project: homestead\n"},
 		{"reserved homestead label list", "services:\n  app:\n    image: nginx\n    labels:\n      - homestead.role=admin\n"},
+		{"reserved appliance label map", "services:\n  app:\n    image: nginx\n    labels:\n      io.appliance.managed: \"true\"\n"},
+		{"reserved appliance label list", "services:\n  app:\n    image: nginx\n    labels:\n      - io.appliance.managed=true\n"},
 		{"published port", "services:\n  app:\n    image: nginx\n    ports:\n      - \"8080:80\"\n"},
 		{"unknown key", "services:\n  app:\n    image: nginx\n    secrets:\n      - app_secret\n"},
 		{"denied cap_add", "services:\n  app:\n    image: nginx\n    cap_add:\n      - SYS_ADMIN\n"},
