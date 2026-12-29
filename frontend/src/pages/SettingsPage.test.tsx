@@ -50,7 +50,7 @@ describe('SettingsPage', () => {
     vi.clearAllMocks();
   });
 
-  it('loads persisted settings and displays read-only host details', async () => {
+  it('loads categorized settings and shows read-only host details in their own categories', async () => {
     render(() => (
       <ThemeProvider>
         <SettingsPage
@@ -63,10 +63,16 @@ describe('SettingsPage', () => {
     ));
 
     expect(await screen.findByDisplayValue('homestead')).toBeTruthy();
-    expect(screen.getAllByText('settings.homestead.local').length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText('settings.homestead.local')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Network & Access' }));
     expect(screen.getByText('192.168.1.0/24')).toBeTruthy();
     expect(screen.getByText('127.0.0.1:8080')).toBeTruthy();
+    expect(screen.getByText('settings.homestead.local')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'System Info' }));
     expect(screen.getByText('v0.2.0')).toBeTruthy();
+    expect(screen.getByText('abc1234')).toBeTruthy();
   });
 
   it('requires inline confirmation showing old -> new URL when renaming server', async () => {
@@ -87,7 +93,8 @@ describe('SettingsPage', () => {
 
     const input = await screen.findByLabelText('Server name');
     fireEvent.input(input, { target: { value: 'cosmos' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Save settings' }));
+    expect(screen.getByText('Careful — you have unsaved changes!')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
 
     expect(api.updateSettings).not.toHaveBeenCalled();
     expect(screen.getByText(/Renaming this server changes its admin URL/)).toBeTruthy();
@@ -100,7 +107,7 @@ describe('SettingsPage', () => {
     });
   });
 
-  it('supports custom intervals and theme/banner persistence', async () => {
+  it('separates Theme and Updates categories and keeps unsaved changes across tabs', async () => {
     const updated: SettingsResponse = {
       ...baseSettings,
       settings: {
@@ -124,6 +131,13 @@ describe('SettingsPage', () => {
     ));
 
     await screen.findByDisplayValue('homestead');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Theme' }));
+    fireEvent.click(screen.getByRole('radio', { name: /Light/ }));
+    expect(screen.getByText('Careful — you have unsaved changes!')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Updates' }));
+    expect(screen.getByRole('switch', { name: 'Show update notification banners' })).toBeTruthy();
     fireEvent.change(screen.getByLabelText('Manager update check interval'), {
       target: { value: 'custom' },
     });
@@ -133,10 +147,9 @@ describe('SettingsPage', () => {
     fireEvent.change(screen.getByLabelText('Container image check interval'), {
       target: { value: 'off' },
     });
-    fireEvent.change(screen.getByLabelText('Default theme'), { target: { value: 'light' } });
-    fireEvent.click(screen.getByLabelText('Show update notification banners'));
+    fireEvent.click(screen.getByRole('switch', { name: 'Show update notification banners' }));
 
-    fireEvent.click(screen.getByRole('button', { name: 'Save settings' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
     await waitFor(() => {
       expect(api.updateSettings).toHaveBeenCalledWith({
         manager_update_check_interval: '2d',
@@ -162,13 +175,14 @@ describe('SettingsPage', () => {
     ));
 
     await screen.findByDisplayValue('homestead');
+    fireEvent.click(screen.getByRole('button', { name: 'Updates' }));
     fireEvent.change(screen.getByLabelText('Manager update check interval'), {
       target: { value: 'custom' },
     });
     fireEvent.input(screen.getByLabelText('Custom manager update check interval'), {
       target: { value: '5m' },
     });
-    fireEvent.click(screen.getByRole('button', { name: 'Save settings' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
 
     expect(api.updateSettings).not.toHaveBeenCalled();
     expect(screen.getAllByRole('alert').some((el) => el.textContent?.includes('15m and 30d'))).toBe(
