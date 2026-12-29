@@ -172,11 +172,13 @@ func validateServiceKeys(serviceName string, service map[string]interface{}, app
 	return nil
 }
 
-// validateLabels rejects Compose or Homestead ownership labels inside user-provided YAML.
+// validateLabels rejects Compose, Homestead, or Appliance ownership labels inside user-provided YAML.
 func validateLabels(serviceName string, value interface{}) error {
 	checkKey := func(rawKey string) error {
 		key := strings.ToLower(strings.TrimSpace(rawKey))
-		if strings.HasPrefix(key, "com.docker.compose.") || strings.HasPrefix(key, "homestead.") {
+		if strings.HasPrefix(key, "com.docker.compose.") ||
+			strings.HasPrefix(key, "homestead.") ||
+			strings.HasPrefix(key, "io.appliance.") {
 			return fmt.Errorf("service %q cannot set reserved label %q", serviceName, rawKey)
 		}
 		return nil

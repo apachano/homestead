@@ -65,6 +65,7 @@ type settingsPatchRequest struct {
 	ContainerUpdateCheckInterval *string `json:"container_update_check_interval"`
 	ShowUpdateBanners            *bool   `json:"show_update_banners"`
 	DefaultTheme                 *string `json:"default_theme"`
+	SafeMode                     *bool   `json:"safe_mode"`
 }
 
 // toPatch converts the decoded wire payload into a system.SettingsPatch.
@@ -76,6 +77,7 @@ func (request settingsPatchRequest) toPatch() system.SettingsPatch {
 		ContainerUpdateCheckInterval: request.ContainerUpdateCheckInterval,
 		ShowUpdateBanners:            request.ShowUpdateBanners,
 		DefaultTheme:                 request.DefaultTheme,
+		SafeMode:                     request.SafeMode,
 	}
 }
 
