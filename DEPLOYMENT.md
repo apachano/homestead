@@ -50,7 +50,14 @@ HOMESTEAD_UPDATE_CHANNEL=stable # or beta
 HOMESTEAD_UPDATE_CHECK_INTERVAL=6h
 ```
 
-Versioning uses strict semver (latest stable release is `v0.2.0`; prerelease tags such as `v0.3.0-beta.1` automatically publish to the `beta` channel).
+Versioning uses strict semver (previous stable release is `v0.2.0`;
+prerelease tags such as `v0.3.0-beta.1` automatically publish to the `beta`
+channel).
+
+> **Upgrade note from `v0.2.0`:** Normal Manager updates replace only
+> `homestead-manager`, not the privileged helper binary. Refresh
+> `/usr/local/sbin/homestead-updater` once from the matching release tarball (or
+> `make install-debian`) to pick up updater socket and lifecycle fixes.
 
 Emergency CLI commands on the host:
 
@@ -62,8 +69,21 @@ sudo /usr/local/sbin/homestead-updater -install-local /path/to/homestead-manager
 ```
 The proxy container is started by `docker compose` and remains loopback-only on
 `127.0.0.1:2375`; Docker application containers are never used to run the manager.
-The administration UI is available at `appliance.local` before setup and
-`settings.<server-name>.local` after setup, as well as the host's private LAN IP.
+The administration UI is available directly at `<server-name>.local` (default
+`homestead.local`) as well as the host's private LAN IP, while installed apps
+remain isolated at `<app>.local`. Legacy `settings.<server-name>.local`
+bookmarks redirect (`302`) to `<server-name>.local`. Deep links work directly
+for `/marketplace`, `/marketplace/<id>`, `/settings/<category>`,
+`/apps/<name>[/compose|/logs]`, `/containers/<id>[/compose|/logs]`, and
+`/updates`.
+
+Server identity, theme default, release channel, update check intervals
+(`15m`–`30d`, or `off` for container digest checks), and update banner
+visibility are managed in **Settings** and persisted in `state.json` (schema
+version `2`). Persisted UI settings override startup defaults from
+`/etc/homestead/update.conf`; host-level bind addresses, Docker proxy URL, and
+LAN allowlists remain read-only in the UI and are controlled strictly on the
+host.
 These administration routes accept connections only from the server itself or
 clients on the same private subnet as a non-container host interface. They do
 not require authentication, so use them only on a trusted LAN.

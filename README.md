@@ -20,14 +20,20 @@ stored in the configured data directory on the host.
 
 ## Current status
 
-The current implementation includes the dashboard, server naming and app
-management UI, a Go API, persistent state, Compose lifecycle operations, and a
+The current implementation includes the dashboard, path-based navigation on
+`<server>.local` (default `homestead.local`; installed apps remain isolated on
+`<app>.local`), a categorized **Settings** page (server rename with inline URL
+confirmation, persisted dark/light theme, release channel, live update check
+intervals, banner toggle, and read-only network/system info), a Go API with
+schema v2 `state.json` persistence, structured JSON logging, Compose lifecycle
+operations (deploy, start/stop/restart, image refresh updates, Marketplace
+upgrades with rollback, and delete with ownership disclosures), and a
 deny-by-default Compose policy. The dashboard also discovers running and
-stopped Docker containers from any origin; foreign containers can be started or
-stopped directly, and existing Compose projects can be explicitly imported.
-Selecting a Homestead app opens a details popup with lifecycle controls,
-editable local routing settings, and a separate tab for a bounded recent log
-tail. The socket proxy and native manager build can be tested locally.
+stopped Docker containers from any origin; foreign containers can be started,
+stopped, restarted, inspected, or explicitly imported. Selecting any app or
+container opens a unified details modal with configuration/details, Compose
+view/editor, and container-filterable logs. The socket proxy, native manager
+build, and Ed25519-signed self-updater can be tested locally.
 
 This is an early implementation, not yet the complete Phase 1 feature set.
 Marketplace entries are loaded from a local JSON catalog and installed through
