@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"homestead/internal/compose"
 	"homestead/internal/config"
@@ -98,6 +99,39 @@ func TestGetAndPatchSettings(t *testing.T) {
 	}
 	if checker.channel != "beta" {
 		t.Fatalf("expected checker channel updated to beta, got %q", checker.channel)
+	}
+}
+
+type intervalTrackingChecker struct {
+	fakeUpdateChecker
+	interval time.Duration
+}
+
+func (c *intervalTrackingChecker) SetInterval(d time.Duration) {
+	c.interval = d
+}
+
+func (c *intervalTrackingChecker) NextCheckAt() *time.Time {
+	return nil
+}
+
+func TestPatchSettingsReloadsIntervalsLive(t *testing.T) {
+	router, _ := newSettingsTestRouter(t, true)
+	tracker := &intervalTrackingChecker{}
+	router.ConfigureUpdates(&fakeUpdaterClient{
+		status: updater.StatusSnapshot{CurrentVersion: "0.2.0", UpdaterAvailable: true},
+	}, tracker)
+
+	req := httptest.NewRequest(http.MethodPatch, "/api/settings", bytes.NewBufferString(`{"manager_update_check_interval":"2d","container_update_check_interval":"off"}`))
+	req.Host = "localhost:8080"
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PATCH /api/settings = %d: %s", rec.Code, rec.Body.String())
+	}
+	if tracker.interval != 48*time.Hour {
+		t.Fatalf("expected checker interval updated to 48h, got %v", tracker.interval)
 	}
 }
 

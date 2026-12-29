@@ -329,21 +329,109 @@ func updateEligibility(
 	return true, "", updateScopeService
 }
 
-// RunUpdateScheduler periodically checks all discovered containers for newer registry digests.
-func (manager *Manager) RunUpdateScheduler(ctx context.Context, interval time.Duration) {
-	if interval <= 0 {
-		interval = DefaultContainerUpdateCheckInterval
+// SetUpdateCheckInterval updates the background container digest check interval.
+// A duration of 0 disables automatic checks while keeping manual checks available.
+func (manager *Manager) SetUpdateCheckInterval(interval time.Duration) {
+	manager.schedulerMu.Lock()
+	manager.schedulerInterval = interval
+	ch := manager.ensureSchedulerChanLocked()
+	manager.schedulerMu.Unlock()
+	select {
+	case ch <- struct{}{}:
+	default:
 	}
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
+}
+
+// UpdateCheckSchedule returns the last completed and next scheduled container check timestamps.
+func (manager *Manager) UpdateCheckSchedule() (*time.Time, *time.Time) {
+	manager.schedulerMu.Lock()
+	defer manager.schedulerMu.Unlock()
+	var lastCopy, nextCopy *time.Time
+	if manager.lastCheckAllAt != nil {
+		copied := *manager.lastCheckAllAt
+		lastCopy = &copied
+	}
+	if manager.nextCheckAllAt != nil {
+		copied := *manager.nextCheckAllAt
+		nextCopy = &copied
+	}
+	return lastCopy, nextCopy
+}
+
+// ensureSchedulerChanLocked lazily initializes the reload signal channel. Callers must hold schedulerMu.
+func (manager *Manager) ensureSchedulerChanLocked() chan struct{} {
+	if manager.schedulerCh == nil {
+		manager.schedulerCh = make(chan struct{}, 1)
+	}
+	return manager.schedulerCh
+}
+
+// RunUpdateScheduler periodically checks all discovered containers for newer registry digests.
+// Passing interval <= 0 starts paused until SetUpdateCheckInterval supplies a positive duration.
+func (manager *Manager) RunUpdateScheduler(ctx context.Context, interval time.Duration) {
+	manager.schedulerMu.Lock()
+	manager.schedulerInterval = interval
+	reloadCh := manager.ensureSchedulerChanLocked()
+	manager.schedulerMu.Unlock()
+
+	var timer *time.Timer
+	var timerCh <-chan time.Time
+	armTimer := func(dur time.Duration) {
+		if timer != nil {
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+		}
+		if dur <= 0 {
+			timerCh = nil
+			manager.schedulerMu.Lock()
+			manager.nextCheckAllAt = nil
+			manager.schedulerMu.Unlock()
+			return
+		}
+		next := time.Now().UTC().Add(dur)
+		manager.schedulerMu.Lock()
+		manager.nextCheckAllAt = &next
+		manager.schedulerMu.Unlock()
+		if timer == nil {
+			timer = time.NewTimer(dur)
+		} else {
+			timer.Reset(dur)
+		}
+		timerCh = timer.C
+	}
+	armTimer(interval)
+	defer func() {
+		if timer != nil {
+			timer.Stop()
+		}
+		manager.schedulerMu.Lock()
+		manager.nextCheckAllAt = nil
+		manager.schedulerMu.Unlock()
+	}()
+
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
+		case <-reloadCh:
+			manager.schedulerMu.Lock()
+			nextInterval := manager.schedulerInterval
+			manager.schedulerMu.Unlock()
+			armTimer(nextInterval)
+		case <-timerCh:
 			if _, err := manager.CheckAllUpdates(ctx); err != nil {
 				slog.Warn("scheduled container update check failed", "error", err)
 			}
+			now := time.Now().UTC()
+			manager.schedulerMu.Lock()
+			manager.lastCheckAllAt = &now
+			nextInterval := manager.schedulerInterval
+			manager.schedulerMu.Unlock()
+			armTimer(nextInterval)
 		}
 	}
 }

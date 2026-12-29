@@ -294,3 +294,61 @@ func TestUpdateContainerRejectsFlagInjectionServiceLabel(t *testing.T) {
 		t.Fatalf("expected ErrUpdateNotAllowed for flag-like service name, got %v", err)
 	}
 }
+
+func TestRunUpdateSchedulerLiveReloadAndOff(t *testing.T) {
+	checked := make(chan struct{}, 8)
+	manager := newTestManager(t, &fakeCommandRunner{output: func(_ context.Context, _ commandRequest) ([]byte, error) {
+		select {
+		case checked <- struct{}{}:
+		default:
+		}
+		return []byte(""), nil
+	}})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		manager.RunUpdateScheduler(ctx, 0)
+	}()
+
+	time.Sleep(25 * time.Millisecond)
+	if _, next := manager.UpdateCheckSchedule(); next != nil {
+		t.Fatalf("expected no scheduled check when disabled, got %v", next)
+	}
+
+	manager.SetUpdateCheckInterval(20 * time.Millisecond)
+	select {
+	case <-checked:
+	case <-time.After(time.Second):
+		t.Fatal("expected scheduler to run after live interval enable")
+	}
+
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		last, _ := manager.UpdateCheckSchedule()
+		if last != nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if last, _ := manager.UpdateCheckSchedule(); last == nil {
+		t.Fatal("expected lastCheckAllAt populated after scheduled run")
+	}
+
+	manager.SetUpdateCheckInterval(0)
+	deadline = time.Now().Add(500 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		if _, next := manager.UpdateCheckSchedule(); next == nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if _, next := manager.UpdateCheckSchedule(); next != nil {
+		t.Fatalf("expected nextCheckAllAt cleared after setting interval to 0, got %v", next)
+	}
+
+	cancel()
+	<-done
+}

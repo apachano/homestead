@@ -148,3 +148,68 @@ func TestCheckerIgnoresStaleFetchAfterChannelSwitch(t *testing.T) {
 		t.Fatalf("stale fetch polluted cache after SetChannel: update=%+v checkedAt=%v err=%q", update, checkedAt, checkErr)
 	}
 }
+
+type countingFetcher struct {
+	calls chan struct{}
+	files map[string][]byte
+}
+
+func (f countingFetcher) Fetch(_ context.Context, rawURL string, _ int64) ([]byte, error) {
+	select {
+	case f.calls <- struct{}{}:
+	default:
+	}
+	data, ok := f.files[rawURL]
+	if !ok {
+		return nil, fmt.Errorf("missing %s", rawURL)
+	}
+	return data, nil
+}
+
+func TestCheckerSetIntervalReloadsLive(t *testing.T) {
+	pub, priv := testKeyPair(t)
+	raw, sig := signedTestManifest(t, priv, nil)
+	manifestURL := "https://github.com/apachano/homestead/releases/latest/download/manager-release.json"
+	calls := make(chan struct{}, 16)
+	checker := NewChecker(CheckerOptions{
+		CurrentVersion: "0.1.0",
+		Channel:        "stable",
+		ManifestURL:    manifestURL,
+		Interval:       time.Hour,
+		TrustedKeys:    []ed25519.PublicKey{pub},
+		Platform:       "linux/amd64",
+		Fetcher:        countingFetcher{calls: calls, files: map[string][]byte{manifestURL: raw, manifestURL + ".sig": []byte(sig)}},
+		Now:            func() time.Time { return time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC) },
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		checker.Run(ctx)
+	}()
+
+	// Wait for initial check (2 fetches: manifest + sig).
+	<-calls
+	checker.SetInterval(20 * time.Millisecond)
+
+	// Confirm subsequent scheduled check fires promptly without restarting Run.
+	select {
+	case <-calls:
+	case <-time.After(time.Second):
+		t.Fatal("expected live interval reload to trigger scheduled check")
+	}
+
+	checker.SetInterval(0)
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for checker.NextCheckAt() != nil && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if checker.NextCheckAt() != nil {
+		t.Fatal("expected NextCheckAt() to be nil when interval is 0")
+	}
+
+	cancel()
+	<-done
+}

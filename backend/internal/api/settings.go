@@ -5,26 +5,47 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"time"
 
 	"homestead/internal/buildinfo"
 	"homestead/internal/system"
 	"homestead/internal/updater"
 )
 
+type managerIntervalSetter interface {
+	SetInterval(time.Duration)
+}
+
+type managerNextCheckReader interface {
+	NextCheckAt() *time.Time
+}
+
+type containerIntervalSetter interface {
+	SetUpdateCheckInterval(time.Duration)
+}
+
+type containerScheduleReader interface {
+	UpdateCheckSchedule() (*time.Time, *time.Time)
+}
+
 // settingsRuntime exposes read-only host configuration and status alongside editable settings.
 type settingsRuntime struct {
-	Version          string   `json:"version"`
-	Commit           string   `json:"commit"`
-	BuildTime        string   `json:"build_time"`
-	Hostnames        []string `json:"hostnames"`
-	APIAddr          string   `json:"api_addr"`
-	ProxyAddr        string   `json:"proxy_addr"`
-	AdminInterfaces  []string `json:"admin_interfaces"`
-	AdminSubnets     []string `json:"admin_subnets"`
-	LogLevel         string   `json:"log_level"`
-	UpdatesEnabled   bool     `json:"updates_enabled"`
-	UpdaterAvailable bool     `json:"updater_available"`
-	DockerReachable  bool     `json:"docker_reachable"`
+	Version                string     `json:"version"`
+	Commit                 string     `json:"commit"`
+	BuildTime              string     `json:"build_time"`
+	Hostnames              []string   `json:"hostnames"`
+	APIAddr                string     `json:"api_addr"`
+	ProxyAddr              string     `json:"proxy_addr"`
+	AdminInterfaces        []string   `json:"admin_interfaces"`
+	AdminSubnets           []string   `json:"admin_subnets"`
+	LogLevel               string     `json:"log_level"`
+	UpdatesEnabled         bool       `json:"updates_enabled"`
+	UpdaterAvailable       bool       `json:"updater_available"`
+	DockerReachable        bool       `json:"docker_reachable"`
+	ManagerLastCheckedAt   *time.Time `json:"manager_last_checked_at,omitempty"`
+	ManagerNextCheckAt     *time.Time `json:"manager_next_check_at,omitempty"`
+	ContainerLastCheckedAt *time.Time `json:"container_last_checked_at,omitempty"`
+	ContainerNextCheckAt   *time.Time `json:"container_next_check_at,omitempty"`
 }
 
 // settingsResponse is the JSON payload returned by GET and PATCH /api/settings.
@@ -94,6 +115,24 @@ func (router *Router) handlePatchSettings(w http.ResponseWriter, r *http.Request
 	if patch.UpdateChannel != nil {
 		router.notifyUpdateChannelChanged(r.Context(), *patch.UpdateChannel)
 	}
+	if patch.ManagerUpdateCheckInterval != nil {
+		if duration, parseErr := system.ParseCheckInterval(*patch.ManagerUpdateCheckInterval); parseErr == nil {
+			if setter, ok := router.checker.(managerIntervalSetter); ok {
+				setter.SetInterval(duration)
+			}
+		}
+	}
+	if patch.ContainerUpdateCheckInterval != nil {
+		var duration time.Duration
+		if *patch.ContainerUpdateCheckInterval != "off" {
+			if parsed, parseErr := system.ParseCheckInterval(*patch.ContainerUpdateCheckInterval); parseErr == nil {
+				duration = parsed
+			}
+		}
+		if setter, ok := router.containerChecker.(containerIntervalSetter); ok {
+			setter.SetUpdateCheckInterval(duration)
+		}
+	}
 	writeJSON(w, http.StatusOK, router.buildSettingsResponse(r.Context()))
 }
 
@@ -119,24 +158,40 @@ func (router *Router) buildSettingsResponse(ctx context.Context) settingsRespons
 		}
 	}
 
+	var managerLastCheckedAt, managerNextCheckAt *time.Time
+	if router.checker != nil {
+		_, managerLastCheckedAt, _ = router.checker.CachedStatus()
+		if reader, ok := router.checker.(managerNextCheckReader); ok {
+			managerNextCheckAt = reader.NextCheckAt()
+		}
+	}
+	var containerLastCheckedAt, containerNextCheckAt *time.Time
+	if reader, ok := router.containerChecker.(containerScheduleReader); ok {
+		containerLastCheckedAt, containerNextCheckAt = reader.UpdateCheckSchedule()
+	}
+
 	return settingsResponse{
 		ServerName:    state.ServerName,
 		IsConfigured:  state.IsConfigured,
 		UpdateChannel: router.activeUpdateChannel(),
 		Settings:      system.NormalizeSettings(state.Settings),
 		Runtime: settingsRuntime{
-			Version:          info.Version,
-			Commit:           info.Commit,
-			BuildTime:        info.BuildTime,
-			Hostnames:        hostnames,
-			APIAddr:          router.cfg.APIAddr,
-			ProxyAddr:        router.cfg.ProxyAddr,
-			AdminInterfaces:  adminInterfaces,
-			AdminSubnets:     adminSubnets,
-			LogLevel:         router.cfg.LogLevel,
-			UpdatesEnabled:   router.cfg.UpdateEnabled,
-			UpdaterAvailable: updaterAvailable,
-			DockerReachable:  dockerReachable(router.cfg.DockerHost),
+			Version:                info.Version,
+			Commit:                 info.Commit,
+			BuildTime:              info.BuildTime,
+			Hostnames:              hostnames,
+			APIAddr:                router.cfg.APIAddr,
+			ProxyAddr:              router.cfg.ProxyAddr,
+			AdminInterfaces:        adminInterfaces,
+			AdminSubnets:           adminSubnets,
+			LogLevel:               router.cfg.LogLevel,
+			UpdatesEnabled:         router.cfg.UpdateEnabled,
+			UpdaterAvailable:       updaterAvailable,
+			DockerReachable:        dockerReachable(router.cfg.DockerHost),
+			ManagerLastCheckedAt:   managerLastCheckedAt,
+			ManagerNextCheckAt:     managerNextCheckAt,
+			ContainerLastCheckedAt: containerLastCheckedAt,
+			ContainerNextCheckAt:   containerNextCheckAt,
 		},
 	}
 }
