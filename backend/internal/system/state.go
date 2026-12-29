@@ -277,12 +277,13 @@ func NewStateStore(path string) (*StateStore, error) {
 	// Migrate pre-v3 stores safely: enable Safe Mode and RequireAuth by default,
 	// while keeping core_proxy disabled so existing servers (e.g. cosmos) do not
 	// unexpectedly swap :80 on upgrade until opted in.
+	migrated := store.state.SchemaVersion < CurrentSchemaVersion
 	if store.state.SchemaVersion < 3 {
 		store.state.Settings.SafeMode = true
 		store.state.Settings.CoreProxy.Enabled = false
 		store.state.Settings.Auth.RequireAuth = true
 	}
-	if store.state.SchemaVersion < CurrentSchemaVersion {
+	if migrated {
 		store.state.SchemaVersion = CurrentSchemaVersion
 	}
 	if store.state.ServerName == "" {
@@ -295,6 +296,11 @@ func NewStateStore(path string) (*StateStore, error) {
 	}
 	if store.state.ImportedProjects == nil {
 		store.state.ImportedProjects = make(map[string]ImportedProject)
+	}
+	if migrated {
+		if err := store.Save(store.state); err != nil {
+			return nil, fmt.Errorf("persist migrated state: %w", err)
+		}
 	}
 	return store, nil
 }

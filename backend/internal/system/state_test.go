@@ -354,6 +354,19 @@ func TestStateStoreFreshVsMigratedV3DefaultsAndSafeModePersistence(t *testing.T)
 	if migrated.Settings.DefaultTheme != "light" || migrated.Settings.ShowUpdateBanners || migrated.Settings.ManagerUpdateCheckInterval != "12h" || migrated.Settings.ContainerUpdateCheckInterval != "off" {
 		t.Fatalf("lost v2 settings during migration: %+v", migrated.Settings)
 	}
+
+	// Verify the migrated v3 state was actually persisted to disk.
+	rawBytes, err := os.ReadFile(v2Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var onDisk State
+	if err := json.Unmarshal(rawBytes, &onDisk); err != nil {
+		t.Fatal(err)
+	}
+	if onDisk.SchemaVersion != 3 || !onDisk.Settings.SafeMode || onDisk.Settings.CoreProxy.Enabled || !onDisk.Settings.Auth.RequireAuth {
+		t.Fatalf("migrated v3 state was not persisted to disk: %+v", onDisk)
+	}
 }
 
 func TestStateStoreCoreProxyDriftAndRollback(t *testing.T) {

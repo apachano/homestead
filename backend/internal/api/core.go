@@ -1,12 +1,36 @@
 package api
 
 import (
+	"errors"
 	"io"
+	"log/slog"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 
 	"homestead/internal/system"
 )
+
+// managedCaddyfilePath returns the path to the Manager-owned Caddyfile under DataDir.
+func (router *Router) managedCaddyfilePath() string {
+	return filepath.Join(router.cfg.DataDir, "core", "Caddyfile")
+}
+
+// detectCoreDrift compares the on-disk managed Caddyfile against the recorded SHA-256 hash.
+func (router *Router) detectCoreDrift(core system.CoreProxySettings) bool {
+	if core.ManagedHash == "" {
+		return false
+	}
+	data, err := os.ReadFile(router.managedCaddyfilePath())
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			slog.Warn("could not read managed Caddyfile for drift check", "path", router.managedCaddyfilePath(), "error", err)
+		}
+		return true
+	}
+	return core.HasCoreDrift(data)
+}
 
 // coreStatusResponse reports Safe Mode, managed core proxy ownership, and auth bootstrap status.
 type coreStatusResponse struct {
@@ -28,7 +52,7 @@ func (router *Router) buildCoreStatusResponse() coreStatusResponse {
 		SafeMode:      state.Settings.SafeMode,
 		CoreProxy:     state.Settings.CoreProxy,
 		Auth:          state.Settings.Auth,
-		DriftDetected: false,
+		DriftDetected: router.detectCoreDrift(state.Settings.CoreProxy),
 	}
 }
 

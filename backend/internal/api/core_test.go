@@ -5,8 +5,12 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"homestead/internal/system"
 )
 
 func TestCoreEndpointsAndSafeModePatch(t *testing.T) {
@@ -113,5 +117,53 @@ func TestCoreEndpointsAndSafeModePatch(t *testing.T) {
 	}
 	if settingsResp.Settings.SafeMode {
 		t.Fatalf("expected safe_mode=false, got %+v", settingsResp.Settings)
+	}
+}
+
+func TestCoreStatusDetectsCaddyfileDrift(t *testing.T) {
+	router, _ := newSettingsTestRouter(t, true)
+	caddyPath := router.managedCaddyfilePath()
+	if err := os.MkdirAll(filepath.Dir(caddyPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	content := []byte("homestead.local {\n  reverse_proxy 127.0.0.1:8080\n}\n")
+	if err := os.WriteFile(caddyPath, content, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	hash := system.HashManagedConfig(content)
+	if _, err := router.state.UpdateCoreProxy(system.CoreProxyPatch{ManagedHash: &hash}); err != nil {
+		t.Fatal(err)
+	}
+
+	checkDrift := func() bool {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "/api/core/status", nil)
+		req.Host = "localhost:8080"
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET /api/core/status = %d: %s", rec.Code, rec.Body.String())
+		}
+		var resp coreStatusResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			t.Fatal(err)
+		}
+		return resp.DriftDetected
+	}
+
+	if checkDrift() {
+		t.Fatal("expected drift_detected=false when Caddyfile matches managed hash")
+	}
+	if err := os.WriteFile(caddyPath, []byte("homestead.local {\n  respond \"edited\"\n}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !checkDrift() {
+		t.Fatal("expected drift_detected=true after Caddyfile was modified")
+	}
+	if err := os.Remove(caddyPath); err != nil {
+		t.Fatal(err)
+	}
+	if !checkDrift() {
+		t.Fatal("expected drift_detected=true after managed Caddyfile was deleted")
 	}
 }
