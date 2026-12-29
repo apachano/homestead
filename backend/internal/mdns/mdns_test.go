@@ -61,6 +61,40 @@ func TestIsUsableLANIPv4(t *testing.T) {
 	}
 }
 
+func TestSelectPrimaryCandidateScopesToBoundInterface(t *testing.T) {
+	candidates := []interfaceCandidate{
+		{
+			iface: net.Interface{Name: "docker0", Flags: net.FlagUp | net.FlagMulticast},
+			addrs: []net.Addr{&net.IPNet{IP: net.ParseIP("172.17.0.1"), Mask: net.CIDRMask(16, 32)}},
+		},
+		{
+			iface: net.Interface{Name: "eth0", Flags: net.FlagUp | net.FlagMulticast},
+			addrs: []net.Addr{&net.IPNet{IP: net.ParseIP("192.168.1.10"), Mask: net.CIDRMask(24, 32)}},
+		},
+		{
+			iface: net.Interface{Name: "wlan0", Flags: net.FlagUp | net.FlagMulticast},
+			addrs: []net.Addr{&net.IPNet{IP: net.ParseIP("192.168.1.20"), Mask: net.CIDRMask(24, 32)}},
+		},
+	}
+
+	ips, iface, err := selectPrimaryCandidate(candidates, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if iface.Name != "eth0" || len(ips) != 1 || ips[0].String() != "192.168.1.10" {
+		t.Fatalf("got iface=%s ips=%v, want eth0 [192.168.1.10]", iface.Name, ips)
+	}
+
+	// Explicit allowlist selects wlan0 only.
+	ips, iface, err = selectPrimaryCandidate(candidates, "wlan0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if iface.Name != "wlan0" || len(ips) != 1 || ips[0].String() != "192.168.1.20" {
+		t.Fatalf("got iface=%s ips=%v, want wlan0 [192.168.1.20]", iface.Name, ips)
+	}
+}
+
 func TestRegistryRecordsAndLiveUpdates(t *testing.T) {
 	registry := NewRegistry([]net.IP{net.ParseIP("192.168.1.138")})
 	registry.SetState(system.State{

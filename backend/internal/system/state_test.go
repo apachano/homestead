@@ -439,3 +439,22 @@ func TestStateStoreOnChangeFiresAfterMutations(t *testing.T) {
 		t.Fatalf("unexpected onChange history: calls=%d server=%q apps=%d", calls, lastServer, lastAppCount)
 	}
 }
+
+func TestStateStoreNotifyChangeDropsStaleOutOfOrderSnapshots(t *testing.T) {
+	store, err := NewStateStore(filepath.Join(t.TempDir(), "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var seen []string
+	cb := func(snap State) {
+		seen = append(seen, snap.ServerName)
+	}
+	// Deliver seq 2 before seq 1 — seq 1 must be ignored so stale state cannot win.
+	store.notifyChange(2, State{ServerName: "newest"}, cb)
+	store.notifyChange(1, State{ServerName: "stale"}, cb)
+	store.notifyChange(3, State{ServerName: "final"}, cb)
+
+	if len(seen) != 2 || seen[0] != "newest" || seen[1] != "final" {
+		t.Fatalf("seen = %v, want [newest final]", seen)
+	}
+}

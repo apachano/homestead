@@ -240,28 +240,56 @@ type State struct {
 
 // StateStore provides synchronized, atomic state persistence.
 type StateStore struct {
-	path     string
-	mutex    sync.RWMutex
-	state    State
-	onChange func(State)
+	path                string
+	mutex               sync.RWMutex
+	notifyMu            sync.Mutex
+	state               State
+	version             uint64
+	lastNotifiedVersion uint64
+	onChange            func(State)
 }
 
-// SetOnChange registers a callback invoked with a consistent state snapshot
-// after every successful state mutation (outside the store lock).
+// SetOnChange registers a callback invoked serially with the exact mutation
+// snapshot after every successful state mutation (outside the store lock).
 func (store *StateStore) SetOnChange(fn func(State)) {
 	store.mutex.Lock()
 	store.onChange = fn
 	store.mutex.Unlock()
 }
 
-// notifyChange invokes the registered change listener without holding store.mutex.
-func (store *StateStore) notifyChange() {
-	store.mutex.RLock()
-	callback := store.onChange
-	store.mutex.RUnlock()
-	if callback != nil {
-		callback(store.Snapshot())
+// snapshotLocked clones the current state; callers must hold store.mutex.
+func (store *StateStore) snapshotLocked() State {
+	result := State{
+		SchemaVersion:    store.state.SchemaVersion,
+		ServerName:       store.state.ServerName,
+		IsConfigured:     store.state.IsConfigured,
+		UpdateChannel:    store.state.UpdateChannel,
+		Settings:         store.state.Settings,
+		Apps:             make(map[string]AppRecord, len(store.state.Apps)),
+		ImportedProjects: make(map[string]ImportedProject, len(store.state.ImportedProjects)),
 	}
+	for name, app := range store.state.Apps {
+		result.Apps[name] = app
+	}
+	for projectName, project := range store.state.ImportedProjects {
+		result.ImportedProjects[projectName] = project
+	}
+	return result
+}
+
+// notifyChange delivers a captured snapshot in monotonic mutation order without
+// holding store.mutex, preventing stale callbacks from overwriting newer state.
+func (store *StateStore) notifyChange(seq uint64, snap State, callback func(State)) {
+	if callback == nil {
+		return
+	}
+	store.notifyMu.Lock()
+	defer store.notifyMu.Unlock()
+	if seq <= store.lastNotifiedVersion {
+		return
+	}
+	store.lastNotifiedVersion = seq
+	callback(snap)
 }
 
 // NewStateStore loads state or creates the default state.
@@ -328,22 +356,7 @@ func NewStateStore(path string) (*StateStore, error) {
 func (store *StateStore) Snapshot() State {
 	store.mutex.RLock()
 	defer store.mutex.RUnlock()
-	result := State{
-		SchemaVersion:    store.state.SchemaVersion,
-		ServerName:       store.state.ServerName,
-		IsConfigured:     store.state.IsConfigured,
-		UpdateChannel:    store.state.UpdateChannel,
-		Settings:         store.state.Settings,
-		Apps:             make(map[string]AppRecord, len(store.state.Apps)),
-		ImportedProjects: make(map[string]ImportedProject, len(store.state.ImportedProjects)),
-	}
-	for name, app := range store.state.Apps {
-		result.Apps[name] = app
-	}
-	for projectName, project := range store.state.ImportedProjects {
-		result.ImportedProjects[projectName] = project
-	}
-	return result
+	return store.snapshotLocked()
 }
 
 // UpdateSettings validates and atomically persists partial settings updates, reverting on failure.
@@ -392,16 +405,13 @@ func (store *StateStore) UpdateSettings(patch SettingsPatch) (State, error) {
 		store.mutex.Unlock()
 		return State{}, err
 	}
-	updated := State{
-		SchemaVersion: store.state.SchemaVersion,
-		ServerName:    store.state.ServerName,
-		IsConfigured:  store.state.IsConfigured,
-		UpdateChannel: store.state.UpdateChannel,
-		Settings:      store.state.Settings,
-	}
+	store.version++
+	seq := store.version
+	snap := store.snapshotLocked()
+	cb := store.onChange
 	store.mutex.Unlock()
-	store.notifyChange()
-	return updated, nil
+	store.notifyChange(seq, snap, cb)
+	return snap, nil
 }
 
 // UpdateCoreProxy atomically updates core proxy ownership state, reverting on save failure.
@@ -459,8 +469,12 @@ func (store *StateStore) PutApp(name string, app AppRecord) error {
 		store.mutex.Unlock()
 		return err
 	}
+	store.version++
+	seq := store.version
+	snap := store.snapshotLocked()
+	cb := store.onChange
 	store.mutex.Unlock()
-	store.notifyChange()
+	store.notifyChange(seq, snap, cb)
 	return nil
 }
 
@@ -478,8 +492,12 @@ func (store *StateStore) DeleteApp(name string) error {
 		store.mutex.Unlock()
 		return err
 	}
+	store.version++
+	seq := store.version
+	snap := store.snapshotLocked()
+	cb := store.onChange
 	store.mutex.Unlock()
-	store.notifyChange()
+	store.notifyChange(seq, snap, cb)
 	return nil
 }
 

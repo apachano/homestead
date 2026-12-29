@@ -56,14 +56,11 @@ func SelectLANAddresses(interfaceAllowlist string) ([]net.IP, *net.Interface, er
 	return selectLANAddressesFrom(ifaces, interfaceAllowlist)
 }
 
-// selectLANAddressesFrom filters candidate interfaces deterministically for unit testing.
+// selectLANAddressesFrom picks the first eligible multicast-capable LAN interface and
+// returns only the usable IPv4 addresses belonging to that bound interface so the
+// responder never advertises addresses from an unbound interface.
 func selectLANAddressesFrom(ifaces []net.Interface, interfaceAllowlist string) ([]net.IP, *net.Interface, error) {
 	allowed := parseInterfaceAllowlist(interfaceAllowlist)
-	var (
-		ips          []net.IP
-		primaryIface *net.Interface
-		seen         = make(map[string]bool)
-	)
 	for i := range ifaces {
 		iface := ifaces[i]
 		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagMulticast == 0 || iface.Flags&net.FlagLoopback != 0 {
@@ -80,28 +77,61 @@ func selectLANAddressesFrom(ifaces []net.Interface, interfaceAllowlist string) (
 		if err != nil {
 			continue
 		}
-		for _, addr := range addrs {
-			ip := extractIP(addr)
-			if ip == nil || !isUsableLANIPv4(ip) {
-				continue
-			}
-			v4 := ip.To4()
-			key := v4.String()
-			if seen[key] {
-				continue
-			}
-			seen[key] = true
-			ips = append(ips, v4)
-			if primaryIface == nil {
-				copied := iface
-				primaryIface = &copied
-			}
+		if ips := filterInterfaceIPv4s(addrs); len(ips) > 0 {
+			copied := iface
+			return ips, &copied, nil
 		}
 	}
-	if len(ips) == 0 {
-		return nil, nil, fmt.Errorf("no multicast-capable LAN IPv4 interface found")
+	return nil, nil, fmt.Errorf("no multicast-capable LAN IPv4 interface found")
+}
+
+// filterInterfaceIPv4s extracts deduplicated usable IPv4 addresses from one interface.
+func filterInterfaceIPv4s(addrs []net.Addr) []net.IP {
+	var ips []net.IP
+	seen := make(map[string]bool)
+	for _, addr := range addrs {
+		ip := extractIP(addr)
+		if ip == nil || !isUsableLANIPv4(ip) {
+			continue
+		}
+		v4 := ip.To4()
+		key := v4.String()
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		ips = append(ips, v4)
 	}
-	return ips, primaryIface, nil
+	return ips
+}
+
+// selectPrimaryCandidate picks the first eligible interface and its usable IPv4s
+// from an injected candidate list for deterministic unit testing.
+type interfaceCandidate struct {
+	iface net.Interface
+	addrs []net.Addr
+}
+
+func selectPrimaryCandidate(candidates []interfaceCandidate, interfaceAllowlist string) ([]net.IP, *net.Interface, error) {
+	allowed := parseInterfaceAllowlist(interfaceAllowlist)
+	for i := range candidates {
+		iface := candidates[i].iface
+		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagMulticast == 0 || iface.Flags&net.FlagLoopback != 0 {
+			continue
+		}
+		if len(allowed) > 0 {
+			if !allowed[iface.Name] {
+				continue
+			}
+		} else if isExcludedInterface(iface.Name) {
+			continue
+		}
+		if ips := filterInterfaceIPv4s(candidates[i].addrs); len(ips) > 0 {
+			copied := iface
+			return ips, &copied, nil
+		}
+	}
+	return nil, nil, fmt.Errorf("no multicast-capable LAN IPv4 interface found")
 }
 
 // extractIP extracts a net.IP from common net.Addr implementations.
