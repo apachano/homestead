@@ -334,31 +334,34 @@ export function SettingsPage(props: SettingsPageProps): JSX.Element {
                     </p>
                   </header>
                   <section class={styles.section} aria-label="Server Name settings">
-                    <div class={styles.field}>
-                      <label for="settings-server-name">Server name</label>
-                      <div class={styles.domainInput}>
-                        <input
-                          id="settings-server-name"
-                          aria-label="Server name"
-                          value={serverName()}
-                          disabled={isSaving()}
-                          aria-invalid={Boolean(serverNameError())}
-                          onInput={(event) => {
-                            setServerName(event.currentTarget.value);
-                            setNotice('');
-                          }}
-                        />
-                        <span class={styles.domainSuffix}>.local</span>
+                    <div class={styles.settingRow}>
+                      <div class={styles.settingCopy}>
+                        <label for="settings-server-name">Server name</label>
+                        <p class={styles.fieldHint}>
+                          Admin URL: <code>{serverName().trim() || data().server_name}.local</code>
+                        </p>
+                        <Show when={serverNameError()}>
+                          <span class={sharedStyles.fieldError} role="alert">
+                            {serverNameError()}
+                          </span>
+                        </Show>
                       </div>
-                      <Show when={serverNameError()}>
-                        <span class={sharedStyles.fieldError} role="alert">
-                          {serverNameError()}
-                        </span>
-                      </Show>
-                    </div>
-                    <div class={styles.urlPreviewCard}>
-                      <span class={styles.fieldHint}>Admin URL</span>
-                      <code>{serverName().trim() || data().server_name}.local</code>
+                      <div class={styles.settingControl}>
+                        <div class={styles.domainInput}>
+                          <input
+                            id="settings-server-name"
+                            aria-label="Server name"
+                            value={serverName()}
+                            disabled={isSaving()}
+                            aria-invalid={Boolean(serverNameError())}
+                            onInput={(event) => {
+                              setServerName(event.currentTarget.value);
+                              setNotice('');
+                            }}
+                          />
+                          <span class={styles.domainSuffix}>.local</span>
+                        </div>
+                      </div>
                     </div>
                   </section>
                 </Show>
@@ -436,9 +439,16 @@ export function SettingsPage(props: SettingsPageProps): JSX.Element {
                     </p>
                   </header>
                   <section class={styles.section} aria-label="Updates settings">
-                    <div class={styles.fieldGrid}>
-                      <div class={styles.field}>
+                    <div class={styles.settingRow}>
+                      <div class={styles.settingCopy}>
                         <label for="settings-update-channel">Release channel</label>
+                        <Show when={!data().runtime.updates_enabled}>
+                          <p class={styles.fieldHint}>
+                            Manager self-updates are disabled on this host.
+                          </p>
+                        </Show>
+                      </div>
+                      <div class={styles.settingControl}>
                         <select
                           id="settings-update-channel"
                           aria-label="Release channel"
@@ -454,15 +464,25 @@ export function SettingsPage(props: SettingsPageProps): JSX.Element {
                             {(channel) => <option value={channel}>{channel}</option>}
                           </For>
                         </select>
-                        <Show when={!data().runtime.updates_enabled}>
-                          <p class={styles.fieldHint}>
-                            Manager self-updates are disabled on this host.
-                          </p>
+                      </div>
+                    </div>
+
+                    <div class={styles.settingRow}>
+                      <div class={styles.settingCopy}>
+                        <label for="settings-manager-interval">Manager update check interval</label>
+                        <p class={styles.fieldHint}>
+                          Last checked:{' '}
+                          {formatTimestamp(data().runtime.manager_last_checked_at, 'Never')}
+                          {' · '}Next:{' '}
+                          {formatTimestamp(data().runtime.manager_next_check_at, 'Not scheduled')}
+                        </p>
+                        <Show when={managerIntervalError()}>
+                          <span class={sharedStyles.fieldError} role="alert">
+                            {managerIntervalError()}
+                          </span>
                         </Show>
                       </div>
-
-                      <div class={styles.field}>
-                        <label for="settings-manager-interval">Manager update check interval</label>
+                      <div class={styles.settingControl}>
                         <select
                           id="settings-manager-interval"
                           aria-label="Manager update check interval"
@@ -490,23 +510,27 @@ export function SettingsPage(props: SettingsPageProps): JSX.Element {
                             }}
                           />
                         </Show>
-                        <Show when={managerIntervalError()}>
-                          <span class={sharedStyles.fieldError} role="alert">
-                            {managerIntervalError()}
-                          </span>
-                        </Show>
-                        <p class={styles.fieldHint}>
-                          Last checked:{' '}
-                          {formatTimestamp(data().runtime.manager_last_checked_at, 'Never')}
-                          {' · '}Next:{' '}
-                          {formatTimestamp(data().runtime.manager_next_check_at, 'Not scheduled')}
-                        </p>
                       </div>
+                    </div>
 
-                      <div class={styles.field}>
+                    <div class={styles.settingRow}>
+                      <div class={styles.settingCopy}>
                         <label for="settings-container-interval">
                           Container image check interval
                         </label>
+                        <p class={styles.fieldHint}>
+                          Last checked:{' '}
+                          {formatTimestamp(data().runtime.container_last_checked_at, 'Never')}
+                          {' · '}Next:{' '}
+                          {formatTimestamp(data().runtime.container_next_check_at, 'Disabled')}
+                        </p>
+                        <Show when={containerIntervalError()}>
+                          <span class={sharedStyles.fieldError} role="alert">
+                            {containerIntervalError()}
+                          </span>
+                        </Show>
+                      </div>
+                      <div class={styles.settingControl}>
                         <select
                           id="settings-container-interval"
                           aria-label="Container image check interval"
@@ -536,17 +560,6 @@ export function SettingsPage(props: SettingsPageProps): JSX.Element {
                             }}
                           />
                         </Show>
-                        <Show when={containerIntervalError()}>
-                          <span class={sharedStyles.fieldError} role="alert">
-                            {containerIntervalError()}
-                          </span>
-                        </Show>
-                        <p class={styles.fieldHint}>
-                          Last checked:{' '}
-                          {formatTimestamp(data().runtime.container_last_checked_at, 'Never')}
-                          {' · '}Next:{' '}
-                          {formatTimestamp(data().runtime.container_next_check_at, 'Disabled')}
-                        </p>
                       </div>
                     </div>
 
