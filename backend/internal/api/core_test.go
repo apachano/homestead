@@ -403,3 +403,57 @@ func TestCoreModesAndGuidedSafeModeEnable(t *testing.T) {
 		t.Fatalf("unexpected state after guided enable: %+v", after)
 	}
 }
+
+type cancelCheckingProxyManager struct {
+	*fakeCoreProxyManager
+	cancelReq        context.CancelFunc
+	sawCanceledCtx   bool
+	disableActionCnt int
+	lastRestart      bool
+	lastRemove       bool
+}
+
+func (m *cancelCheckingProxyManager) DisableWithAction(ctx context.Context, restartBuiltin, removeContainer bool) error {
+	m.disableActionCnt++
+	m.lastRestart = restartBuiltin
+	m.lastRemove = removeContainer
+	if m.cancelReq != nil {
+		m.cancelReq()
+	}
+	m.sawCanceledCtx = ctx.Err() != nil
+	return m.disableErr
+}
+
+func TestCoreModeSwitchDetachesFromRequestContext(t *testing.T) {
+	router, _ := newSettingsTestRouter(t, false)
+	safeOff := false
+	if _, err := router.state.UpdateSettings(system.SettingsPatch{SafeMode: &safeOff}); err != nil {
+		t.Fatalf("UpdateSettings safe_mode=false: %v", err)
+	}
+	fake := &cancelCheckingProxyManager{fakeCoreProxyManager: &fakeCoreProxyManager{}}
+	router.ConfigureCore(fake)
+
+	reqCtx, cancelReq := context.WithCancel(context.Background())
+	fake.cancelReq = cancelReq
+	defer cancelReq()
+
+	req := httptest.NewRequest(http.MethodPost, "/api/core/modes", bytes.NewBufferString(`{"proxy_mode":"builtin","previous_proxy_action":"stop"}`))
+	req = req.WithContext(reqCtx)
+	req.Host = "localhost:8080"
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/core/modes builtin = %d, want 200: %s", rec.Code, rec.Body.String())
+	}
+	if fake.disableActionCnt != 1 || !fake.lastRestart || fake.lastRemove {
+		t.Fatalf("unexpected DisableWithAction call: count=%d restart=%v remove=%v", fake.disableActionCnt, fake.lastRestart, fake.lastRemove)
+	}
+	if fake.sawCanceledCtx {
+		t.Fatal("lifecycle context was canceled when HTTP request context was canceled")
+	}
+	if got := router.state.Snapshot().Settings.CoreProxy.ProxyMode; got != system.ProxyModeBuiltin {
+		t.Fatalf("expected ProxyMode=builtin persisted, got %q", got)
+	}
+}

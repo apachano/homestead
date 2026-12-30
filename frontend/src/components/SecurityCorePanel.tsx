@@ -1,7 +1,7 @@
 import { createSignal, For, onMount, Show, type JSX } from 'solid-js';
 
 import { CATrustPanel } from '@/components/CATrustPanel';
-import { updateSettings } from '@/services/apiClient';
+import { HomesteadApiError, updateSettings } from '@/services/apiClient';
 import {
   changeAdminPassword,
   decoupleCoreProxy,
@@ -26,6 +26,36 @@ interface SecurityCorePanelProps {
   readonly onCoreChanged?: ((status: CoreStatusResponse) => void) | undefined;
 }
 
+const PROXY_HANDOFF_DELAY_MS = 1500;
+
+/**
+ * Computes the destination URL when switching between Caddy (HTTPS) and Fallback (HTTP)
+ * on a standard reverse-proxied port (empty `window.location.port`), returning undefined
+ * for dev servers or when no scheme change is needed.
+ */
+function proxyHandoffURL(nextMode: ProxyMode, loc: Location): string | undefined {
+  if (loc.port !== '') return undefined;
+  const suffix = `${loc.hostname}${loc.pathname}${loc.search}`;
+  if (nextMode === 'builtin' && loc.protocol === 'https:') {
+    return `http://${suffix}`;
+  }
+  if (nextMode === 'caddy' && loc.protocol === 'http:') {
+    return `https://${suffix}`;
+  }
+  return undefined;
+}
+
+/**
+ * Returns the plain-HTTP link to offer after pausing/removing Caddy for Self-Managed mode
+ * while the user is viewing Homestead through Caddy's HTTPS origin.
+ */
+function externalHandoffURL(nextMode: ProxyMode, loc: Location): string | undefined {
+  if (nextMode === 'external' && loc.port === '' && loc.protocol === 'https:') {
+    return `http://${loc.hostname}${loc.pathname}${loc.search}`;
+  }
+  return undefined;
+}
+
 /**
  * Manages Safe Mode (with guided enable modal), proxy_mode / auth_provider modes,
  * external proxy/SSO settings, break-glass password rotation, active sessions, and CA trust.
@@ -42,6 +72,7 @@ export function SecurityCorePanel(props: SecurityCorePanelProps): JSX.Element {
   );
   const [error, setError] = createSignal('');
   const [notice, setNotice] = createSignal('');
+  const [handoffLink, setHandoffLink] = createSignal('');
 
   const [extAddr, setExtAddr] = createSignal('');
   const [extURI, setExtURI] = createSignal('/api/authz/forward-auth');
@@ -88,11 +119,84 @@ export function SecurityCorePanel(props: SecurityCorePanelProps): JSX.Element {
     setBusy(true);
     setError('');
     setNotice('');
+    setHandoffLink('');
     try {
       syncStatus(await action());
       setNotice(successMessage);
     } catch (caughtError) {
       setError(getErrorMessage(caughtError, 'Operation failed'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  /**
+   * Switches proxy_mode and handles browser scheme handoff when stopping or starting Caddy
+   * drops the active HTTPS/HTTP connection mid-request.
+   */
+  const switchProxyMode = async (
+    nextMode: ProxyMode,
+    previousProxyAction: 'stop' | 'remove' | undefined,
+    successMessage: string,
+  ): Promise<void> => {
+    const redirectURL = proxyHandoffURL(nextMode, window.location);
+    const manualHTTPURL = externalHandoffURL(nextMode, window.location);
+    setBusy(true);
+    setError('');
+    setHandoffLink('');
+    setNotice(
+      redirectURL
+        ? `Switching proxy mode… redirecting to ${redirectURL}.`
+        : manualHTTPURL
+          ? 'Stopping Caddy… this HTTPS address will close once Caddy stops.'
+          : '',
+    );
+    const scheduleRedirect = (url: string, delayMs: number): void => {
+      window.setTimeout((): void => {
+        window.location.assign(url);
+      }, delayMs);
+    };
+    const showManualHandoff = (url: string): void => {
+      setHandoffLink(url);
+      setNotice(
+        'Caddy has been stopped for Self-Managed mode. This HTTPS address is no longer served by Homestead — configure your own proxy on ports 80/443 or open Homestead over HTTP below.',
+      );
+    };
+    try {
+      const next = await updateCoreModes({
+        proxy_mode: nextMode,
+        ...(previousProxyAction ? { previous_proxy_action: previousProxyAction } : {}),
+      });
+      syncStatus(next);
+      if (redirectURL) {
+        setNotice(`Proxy mode updated. Redirecting to ${redirectURL}…`);
+        scheduleRedirect(redirectURL, 0);
+        return;
+      }
+      if (manualHTTPURL) {
+        showManualHandoff(manualHTTPURL);
+        return;
+      }
+      setNotice(successMessage);
+    } catch (caughtError) {
+      // HTTP error responses mean the backend rejected or rolled back the switch.
+      if (caughtError instanceof HomesteadApiError) {
+        setNotice('');
+        setError(getErrorMessage(caughtError, 'Could not change proxy mode'));
+        return;
+      }
+      // Network errors during a scheme switch happen when Caddy/Go drops the socket mid-handoff.
+      if (redirectURL) {
+        setNotice(`Connection closed during proxy handoff. Opening ${redirectURL}…`);
+        scheduleRedirect(redirectURL, PROXY_HANDOFF_DELAY_MS);
+        return;
+      }
+      if (manualHTTPURL) {
+        showManualHandoff(manualHTTPURL);
+        return;
+      }
+      setNotice('');
+      setError(getErrorMessage(caughtError, 'Could not change proxy mode'));
     } finally {
       setBusy(false);
     }
@@ -242,7 +346,15 @@ export function SecurityCorePanel(props: SecurityCorePanelProps): JSX.Element {
       </Show>
       <Show when={notice()}>
         <div class={sharedStyles.calloutInfo} role="status">
-          {notice()}
+          <span>{notice()}</span>
+          <Show when={handoffLink()}>
+            {(url) => (
+              <>
+                {' '}
+                <a href={url()}>{url()}</a>
+              </>
+            )}
+          </Show>
         </div>
       </Show>
 
@@ -417,10 +529,7 @@ export function SecurityCorePanel(props: SecurityCorePanelProps): JSX.Element {
                                 return;
                               }
                               setPendingProxyMode(undefined);
-                              void runCoreAction(
-                                () => updateCoreModes({ proxy_mode: option.id }),
-                                'Proxy mode updated.',
-                              );
+                              void switchProxyMode(option.id, undefined, 'Proxy mode updated.');
                             }}
                           >
                             <span class={styles.optionTitle}>{option.title}</span>
@@ -456,12 +565,9 @@ export function SecurityCorePanel(props: SecurityCorePanelProps): JSX.Element {
                               onClick={() => {
                                 const next = targetMode();
                                 setPendingProxyMode(undefined);
-                                void runCoreAction(
-                                  () =>
-                                    updateCoreModes({
-                                      proxy_mode: next,
-                                      previous_proxy_action: 'stop',
-                                    }),
+                                void switchProxyMode(
+                                  next,
+                                  'stop',
                                   'Proxy mode updated. Caddy container paused.',
                                 );
                               }}
@@ -475,12 +581,9 @@ export function SecurityCorePanel(props: SecurityCorePanelProps): JSX.Element {
                               onClick={() => {
                                 const next = targetMode();
                                 setPendingProxyMode(undefined);
-                                void runCoreAction(
-                                  () =>
-                                    updateCoreModes({
-                                      proxy_mode: next,
-                                      previous_proxy_action: 'remove',
-                                    }),
+                                void switchProxyMode(
+                                  next,
+                                  'remove',
                                   'Proxy mode updated. Caddy container removed (data preserved).',
                                 );
                               }}

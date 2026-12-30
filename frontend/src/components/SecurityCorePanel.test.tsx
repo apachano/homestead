@@ -2,6 +2,14 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@solidjs/testing-li
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const api = vi.hoisted(() => ({
+  HomesteadApiError: class HomesteadApiError extends Error {
+    readonly code: string;
+    constructor(code: string, message: string) {
+      super(message);
+      this.name = 'HomesteadApiError';
+      this.code = code;
+    }
+  },
   updateSettings: vi.fn(),
 }));
 
@@ -151,5 +159,121 @@ describe('SecurityCorePanel', () => {
         previous_proxy_action: 'stop',
       });
     });
+  });
+
+  it('redirects to HTTP when switching to Fallback from HTTPS drops the connection', async () => {
+    vi.useFakeTimers();
+    const assign = vi.fn();
+    vi.stubGlobal('location', {
+      protocol: 'https:',
+      hostname: 'homestead.local',
+      port: '',
+      pathname: '/settings/security',
+      search: '',
+      assign,
+    });
+    try {
+      const offState = {
+        ...baseCore,
+        safe_mode: false,
+        core_proxy: {
+          enabled: true,
+          authelia_enabled: true,
+          proxy_mode: 'caddy',
+          auth_provider: 'authelia',
+          decoupled: false,
+        },
+      };
+      authApi.getCoreStatus.mockResolvedValue(offState);
+      authApi.updateCoreModes.mockRejectedValue(new TypeError('Failed to fetch'));
+
+      render(() => <SecurityCorePanel />);
+      const fallbackRadio = await screen.findByRole('radio', { name: /Fallback/ });
+      fireEvent.click(fallbackRadio);
+      fireEvent.click(screen.getByRole('button', { name: 'Pause Caddy (keep container)' }));
+
+      await vi.advanceTimersByTimeAsync(1500);
+      expect(assign).toHaveBeenCalledWith('http://homestead.local/settings/security');
+    } finally {
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not redirect when switching to Fallback returns an API error', async () => {
+    const assign = vi.fn();
+    vi.stubGlobal('location', {
+      protocol: 'https:',
+      hostname: 'homestead.local',
+      port: '',
+      pathname: '/settings/security',
+      search: '',
+      assign,
+    });
+    try {
+      const offState = {
+        ...baseCore,
+        safe_mode: false,
+        core_proxy: {
+          enabled: true,
+          authelia_enabled: true,
+          proxy_mode: 'caddy',
+          auth_provider: 'authelia',
+          decoupled: false,
+        },
+      };
+      authApi.getCoreStatus.mockResolvedValue(offState);
+      authApi.updateCoreModes.mockRejectedValue(
+        new api.HomesteadApiError('BadGateway', 'stop failed'),
+      );
+
+      render(() => <SecurityCorePanel />);
+      const fallbackRadio = await screen.findByRole('radio', { name: /Fallback/ });
+      fireEvent.click(fallbackRadio);
+      fireEvent.click(screen.getByRole('button', { name: 'Pause Caddy (keep container)' }));
+
+      expect((await screen.findByRole('alert')).textContent).toContain('stop failed');
+      expect(assign).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('shows HTTP handoff link when switching to Self-Managed from HTTPS drops the connection', async () => {
+    vi.stubGlobal('location', {
+      protocol: 'https:',
+      hostname: 'homestead.local',
+      port: '',
+      pathname: '/settings/security',
+      search: '',
+      assign: vi.fn(),
+    });
+    try {
+      const offState = {
+        ...baseCore,
+        safe_mode: false,
+        core_proxy: {
+          enabled: true,
+          authelia_enabled: true,
+          proxy_mode: 'caddy',
+          auth_provider: 'authelia',
+          decoupled: false,
+        },
+      };
+      authApi.getCoreStatus.mockResolvedValue(offState);
+      authApi.updateCoreModes.mockRejectedValue(new TypeError('Failed to fetch'));
+
+      render(() => <SecurityCorePanel />);
+      const externalRadio = await screen.findByRole('radio', { name: /Self-Managed/ });
+      fireEvent.click(externalRadio);
+      fireEvent.click(screen.getByRole('button', { name: 'Pause Caddy (keep container)' }));
+
+      const link = await screen.findByRole('link', {
+        name: 'http://homestead.local/settings/security',
+      });
+      expect(link.getAttribute('href')).toBe('http://homestead.local/settings/security');
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

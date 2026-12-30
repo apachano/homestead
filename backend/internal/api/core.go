@@ -9,10 +9,20 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"homestead/internal/core"
 	"homestead/internal/system"
 )
+
+// coreLifecycleTimeout bounds core container start/stop reconciliation after detaching from r.Context().
+const coreLifecycleTimeout = 2 * time.Minute
+
+// coreLifecycleContext detaches core proxy/auth lifecycle work from the HTTP request context so
+// stopping or swapping the reverse proxy that carries the request never cancels its own transition.
+func coreLifecycleContext(r *http.Request) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(r.Context()), coreLifecycleTimeout)
+}
 
 // CoreProxyManager controls the managed Caddy reverse proxy runtime and public root CA reads.
 type CoreProxyManager interface {
@@ -115,7 +125,9 @@ func (router *Router) handleCoreStatus(w http.ResponseWriter, _ *http.Request) {
 // handleCoreEnable starts the managed Caddy reverse proxy when configured and clears decoupled state.
 func (router *Router) handleCoreEnable(w http.ResponseWriter, r *http.Request) {
 	if router.coreManager != nil {
-		if err := router.coreManager.Enable(r.Context()); err != nil {
+		ctx, cancel := coreLifecycleContext(r)
+		defer cancel()
+		if err := router.coreManager.Enable(ctx); err != nil {
 			writeServiceError(w, http.StatusBadGateway, err.Error())
 			return
 		}
@@ -143,7 +155,9 @@ func (router *Router) handleCoreDisable(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	if router.coreManager != nil {
-		if err := router.coreManager.Disable(r.Context()); err != nil {
+		ctx, cancel := coreLifecycleContext(r)
+		defer cancel()
+		if err := router.coreManager.Disable(ctx); err != nil {
 			writeServiceError(w, http.StatusBadGateway, err.Error())
 			return
 		}
@@ -193,7 +207,9 @@ func (router *Router) handleAutheliaEnable(w http.ResponseWriter, r *http.Reques
 		writeServiceError(w, http.StatusServiceUnavailable, "Authelia manager is not configured")
 		return
 	}
-	if err := controller.EnableAuthelia(r.Context()); err != nil {
+	ctx, cancel := coreLifecycleContext(r)
+	defer cancel()
+	if err := controller.EnableAuthelia(ctx); err != nil {
 		writeServiceError(w, http.StatusBadGateway, err.Error())
 		return
 	}
@@ -211,7 +227,9 @@ func (router *Router) handleAutheliaDisable(w http.ResponseWriter, r *http.Reque
 		writeServiceError(w, http.StatusServiceUnavailable, "Authelia manager is not configured")
 		return
 	}
-	if err := controller.DisableAuthelia(r.Context()); err != nil {
+	ctx, cancel := coreLifecycleContext(r)
+	defer cancel()
+	if err := controller.DisableAuthelia(ctx); err != nil {
 		writeServiceError(w, http.StatusBadGateway, err.Error())
 		return
 	}
@@ -245,14 +263,16 @@ func (router *Router) handleEnableSafeMode(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
+	lifecycleCtx, cancel := coreLifecycleContext(r)
+	defer cancel()
 	if router.coreManager != nil && (coreState.ProxyMode != system.ProxyModeCaddy || coreState.Decoupled) {
-		if err := router.coreManager.Enable(r.Context()); err != nil {
+		if err := router.coreManager.Enable(lifecycleCtx); err != nil {
 			writeServiceError(w, http.StatusBadGateway, err.Error())
 			return
 		}
 	}
 	if controller, ok := router.coreManager.(autheliaController); ok && coreState.AuthProvider != system.AuthProviderAuthelia {
-		if err := controller.EnableAuthelia(r.Context()); err != nil {
+		if err := controller.EnableAuthelia(lifecycleCtx); err != nil {
 			writeServiceError(w, http.StatusBadGateway, err.Error())
 			return
 		}
@@ -333,7 +353,9 @@ func (router *Router) handleUpdateCoreModes(w http.ResponseWriter, r *http.Reque
 		writeInternalError(w, err)
 		return
 	}
-	if err := router.reconcileCoreModes(r.Context(), prev, updated, req.PreviousProxyAction); err != nil {
+	lifecycleCtx, cancel := coreLifecycleContext(r)
+	defer cancel()
+	if err := router.reconcileCoreModes(lifecycleCtx, prev, updated, req.PreviousProxyAction); err != nil {
 		// Restore previous persisted state so state and running containers do not diverge.
 		_, _ = router.state.UpdateCoreProxy(coreProxyRestorePatch(prev))
 		writeServiceError(w, http.StatusBadGateway, err.Error())
