@@ -92,7 +92,7 @@ func isPublicAPIPath(method, path string) bool {
 	if (path == "/api/auth/setup" || path == "/api/auth/login" || path == "/api/auth/logout") && method == http.MethodPost {
 		return true
 	}
-	if path == "/api/auth/sso/login" && method == http.MethodGet {
+	if (path == "/api/auth/sso/login" || path == "/api/auth/oidc/login" || path == "/api/auth/oidc/callback") && method == http.MethodGet {
 		return true
 	}
 	return false

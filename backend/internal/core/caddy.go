@@ -229,17 +229,6 @@ func writeSubpathHandle(b *strings.Builder, path, target string, useSSO bool, ss
 
 func resolveSSOConfig(core system.CoreProxySettings) (addr, uri string, headers []string) {
 	defaultHeaders := []string{"Remote-User", "Remote-Groups", "Remote-Roles", "Remote-Email"}
-	if core.SSOEnabled || core.AuthProvider == system.AuthProviderRauthy {
-		if manifest, err := LoadCoreManifest(system.AuthProviderRauthy); err == nil && manifest.Provides.SSO != nil {
-			sso := manifest.Provides.SSO
-			hdrs := defaultHeaders
-			if len(sso.CopyHeaders) > 0 {
-				hdrs = sso.CopyHeaders
-			}
-			return sso.ForwardAuthAddr, sso.ForwardAuthURI, hdrs
-		}
-		return "127.0.0.1:9091", "/auth/v1/oidc/forward_auth", defaultHeaders
-	}
 	if core.AuthProvider == system.AuthProviderExternal && core.ExternalSSO != nil && strings.TrimSpace(core.ExternalSSO.ForwardAuthAddr) != "" {
 		// Re-validate defensively so a manually edited state.json can never inject Caddy directives.
 		if err := system.ValidateExternalSSOConfig(core.ExternalSSO); err != nil {

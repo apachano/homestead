@@ -193,7 +193,7 @@ export function AuthPage(props: AuthPageProps): JSX.Element {
           </Show>
 
           <Show when={showSSOButton()}>
-            <a class={sharedStyles.primaryAction} href="/api/auth/sso/login">
+            <a class={sharedStyles.primaryAction} href="/api/auth/oidc/login">
               Sign in with {props.authProvider?.() === 'rauthy' ? 'Rauthy' : 'SSO'}
             </a>
             <details>

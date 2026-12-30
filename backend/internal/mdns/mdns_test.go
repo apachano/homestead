@@ -111,7 +111,7 @@ func TestRegistryRecordsAndLiveUpdates(t *testing.T) {
 		},
 	})
 
-	wantHosts := []string{"cosmos.local", "media.local"}
+	wantHosts := []string{"cosmos.local", "media.local", "rauthy.local"}
 	if got := registry.Hostnames(); !reflect.DeepEqual(got, wantHosts) {
 		t.Fatalf("Hostnames() = %v, want %v", got, wantHosts)
 	}

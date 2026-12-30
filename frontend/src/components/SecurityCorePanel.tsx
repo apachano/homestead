@@ -77,6 +77,9 @@ export function SecurityCorePanel(props: SecurityCorePanelProps): JSX.Element {
   const [notice, setNotice] = createSignal('');
   const [handoffLink, setHandoffLink] = createSignal('');
 
+  const [extIssuerURL, setExtIssuerURL] = createSignal('');
+  const [extClientID, setExtClientID] = createSignal('');
+  const [extClientSecret, setExtClientSecret] = createSignal('');
   const [extAddr, setExtAddr] = createSignal('');
   const [extURI, setExtURI] = createSignal('/api/authz/forward-auth');
   const [extPortalURL, setExtPortalURL] = createSignal('');
@@ -88,6 +91,9 @@ export function SecurityCorePanel(props: SecurityCorePanelProps): JSX.Element {
 
   const syncStatus = (next: CoreStatusResponse): void => {
     setCoreStatus(next);
+    setExtIssuerURL(next.core_proxy.external_sso?.issuer_url ?? '');
+    setExtClientID(next.core_proxy.external_sso?.client_id ?? '');
+    setExtClientSecret(next.core_proxy.external_sso?.client_secret ?? '');
     setExtAddr(next.core_proxy.external_sso?.forward_auth_addr ?? '');
     setExtURI(next.core_proxy.external_sso?.forward_auth_uri ?? '/api/authz/forward-auth');
     setExtPortalURL(next.core_proxy.external_sso?.admin_portal_url ?? '');
@@ -267,6 +273,9 @@ export function SecurityCorePanel(props: SecurityCorePanelProps): JSX.Element {
         updateCoreModes({
           auth_provider: 'external',
           external_sso: {
+            issuer_url: extIssuerURL().trim(),
+            client_id: extClientID().trim(),
+            client_secret: extClientSecret().trim(),
             forward_auth_addr: extAddr().trim(),
             forward_auth_uri: extURI().trim() || '/api/authz/forward-auth',
             admin_portal_url: extPortalURL().trim(),
@@ -824,7 +833,38 @@ export function SecurityCorePanel(props: SecurityCorePanelProps): JSX.Element {
                       onSubmit={(event) => void handleSaveExternalSSO(event)}
                     >
                       <div class={styles.field}>
-                        <label for="ext-sso-addr">Forward-auth address</label>
+                        <label for="ext-oidc-issuer">OIDC issuer URL</label>
+                        <input
+                          id="ext-oidc-issuer"
+                          placeholder="https://sso.example.com"
+                          value={extIssuerURL()}
+                          disabled={busy()}
+                          onInput={(event) => setExtIssuerURL(event.currentTarget.value)}
+                        />
+                      </div>
+                      <div class={styles.field}>
+                        <label for="ext-oidc-client-id">OIDC client ID</label>
+                        <input
+                          id="ext-oidc-client-id"
+                          placeholder="homestead"
+                          value={extClientID()}
+                          disabled={busy()}
+                          onInput={(event) => setExtClientID(event.currentTarget.value)}
+                        />
+                      </div>
+                      <div class={styles.field}>
+                        <label for="ext-oidc-client-secret">OIDC client secret</label>
+                        <input
+                          id="ext-oidc-client-secret"
+                          type="password"
+                          autocomplete="off"
+                          value={extClientSecret()}
+                          disabled={busy()}
+                          onInput={(event) => setExtClientSecret(event.currentTarget.value)}
+                        />
+                      </div>
+                      <div class={styles.field}>
+                        <label for="ext-sso-addr">Forward-auth address (optional)</label>
                         <input
                           id="ext-sso-addr"
                           placeholder="127.0.0.1:9000"
@@ -874,7 +914,7 @@ export function SecurityCorePanel(props: SecurityCorePanelProps): JSX.Element {
                     <div class={styles.actions}>
                       <a
                         class={sharedStyles.primaryAction}
-                        href={`https://${window.location.hostname || 'homestead.local'}/auth/v1/admin`}
+                        href="https://rauthy.local/auth/v1/admin"
                         target="_blank"
                         rel="noreferrer"
                       >

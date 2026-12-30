@@ -12,4 +12,5 @@ services:
       io.appliance.role: "core-auth"
     volumes:
       - "${HOMESTEAD_DATA_DIR}/config.toml:/app/config.toml:ro"
+      - "${HOMESTEAD_DATA_DIR}/bootstrap:/app/bootstrap:ro"
       - "${HOMESTEAD_DATA_DIR}/data:/app/data"

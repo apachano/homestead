@@ -1216,20 +1216,20 @@ function HomesteadApp(): JSX.Element {
                     </span>
                   </div>
                   <p>
-                    <b>Admin UI:</b>{' '}
+                    <b>Address:</b>{' '}
                     <a
-                      href={`https://${system().server_name || 'homestead'}.local/auth/v1/admin`}
+                      href="https://rauthy.local/auth/v1/admin"
                       target="_blank"
                       rel="noreferrer"
                       onClick={(event) => event.stopPropagation()}
                     >
-                      {system().server_name || 'homestead'}.local/auth/v1/admin ↗
+                      rauthy.local/auth/v1/admin ↗
                     </a>
                   </p>
                   <p>
                     <b>Account:</b>{' '}
                     <a
-                      href={`https://${system().server_name || 'homestead'}.local/auth/v1/account`}
+                      href="https://rauthy.local/auth/v1/account"
                       target="_blank"
                       rel="noreferrer"
                       onClick={(event) => event.stopPropagation()}

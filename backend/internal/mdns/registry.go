@@ -47,6 +47,15 @@ func (registry *Registry) SetState(state system.State) {
 	if baseFQDN != "" {
 		next[baseFQDN] = true
 	}
+	if state.Settings.CoreProxy.SSOEnabled || state.Settings.CoreProxy.AuthProvider == system.AuthProviderRauthy {
+		ssoHost := strings.TrimSpace(state.Settings.CoreProxy.SSOAppID)
+		if ssoHost == "" {
+			ssoHost = system.AuthProviderRauthy
+		}
+		if fqdn := formatLocalFQDN(ssoHost); fqdn != "" {
+			next[fqdn] = true
+		}
+	}
 	for _, app := range state.Apps {
 		for _, route := range system.EffectiveRoutes(app) {
 			if !route.Enabled || route.Host == "" {

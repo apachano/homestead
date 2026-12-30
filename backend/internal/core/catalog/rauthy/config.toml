@@ -2,7 +2,7 @@
 listen_address = '127.0.0.1'
 port_http = 9091
 scheme = 'https'
-pub_url = '${HOMESTEAD_DOMAIN}'
+pub_url = 'rauthy.local'
 proxy_mode = true
 
 [database]
@@ -18,16 +18,11 @@ keys = ['${HOMESTEAD_SECRET_ENC_KEY}']
 key_active = 'hs1'
 
 [access]
-cookie_mode = 'secure'
-cookie_set_path = false
-
-[auth_headers]
-enable = true
-user = 'Remote-User'
-roles = 'Remote-Roles'
-groups = 'Remote-Groups'
-email = 'Remote-Email'
+cookie_mode = 'host'
+cookie_set_path = true
 
 [bootstrap]
 admin_email = '${HOMESTEAD_BOOTSTRAP_EMAIL}'
 ${HOMESTEAD_BOOTSTRAP_PASSWORD_LINE}
+bootstrap_dir = '/app/bootstrap'
+reconcile = true

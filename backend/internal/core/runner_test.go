@@ -134,8 +134,11 @@ func TestPrepareRauthyBundleFromCatalog(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadCoreManifest(rauthy): %v", err)
 	}
-	if manifest.Provides.SSO == nil || manifest.Provides.SSO.ForwardAuthURI != "/auth/v1/oidc/forward_auth" {
+	if manifest.Provides.SSO == nil || manifest.Provides.SSO.IssuerURL != "https://rauthy.local/auth/v1" {
 		t.Fatalf("unexpected Rauthy SSO metadata: %+v", manifest.Provides.SSO)
+	}
+	if len(manifest.Routes) != 1 || manifest.Routes[0].Host != "rauthy" || manifest.Routes[0].Path != "" {
+		t.Fatalf("expected standalone rauthy.local root route, got %+v", manifest.Routes)
 	}
 	appDir := filepath.Join(t.TempDir(), "rauthy")
 	hash := "$argon2id$v=19$m=65536,t=3,p=2$c2FsdA$aGFzaA"
@@ -149,23 +152,41 @@ func TestPrepareRauthyBundleFromCatalog(t *testing.T) {
 	if !strings.HasPrefix(env["HOMESTEAD_SECRET_ENC_KEY"], "hs1/") {
 		t.Fatalf("expected hs1/ prefix on generated enc_key, got %q", env["HOMESTEAD_SECRET_ENC_KEY"])
 	}
+	if len(env["HOMESTEAD_SECRET_OIDC_CLIENT_SECRET"]) != 64 {
+		t.Fatalf("expected 64-char hex oidc_client_secret, got len=%d", len(env["HOMESTEAD_SECRET_OIDC_CLIENT_SECRET"]))
+	}
 	cfgBytes, err := os.ReadFile(filepath.Join(appDir, "config.toml"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	cfg := string(cfgBytes)
 	for _, want := range []string{
-		"pub_url = 'cosmos.local'",
+		"pub_url = 'rauthy.local'",
 		"port_http = 9091",
-		"cookie_mode = 'secure'",
-		"cookie_set_path = false",
-		"user = 'Remote-User'",
-		"roles = 'Remote-Roles'",
+		"cookie_mode = 'host'",
+		"cookie_set_path = true",
+		"bootstrap_dir = '/app/bootstrap'",
+		"reconcile = true",
 		"password_argon2id = '" + hash + "'",
 		"keys = ['" + env["HOMESTEAD_SECRET_ENC_KEY"] + "']",
 	} {
 		if !strings.Contains(cfg, want) {
 			t.Fatalf("rendered config.toml missing %q:\n%s", want, cfg)
+		}
+	}
+	clientsBytes, err := os.ReadFile(filepath.Join(appDir, "bootstrap", "clients.json"))
+	if err != nil {
+		t.Fatalf("expected bootstrap/clients.json rendered: %v", err)
+	}
+	clients := string(clientsBytes)
+	for _, want := range []string{
+		`"id": "homestead"`,
+		`"https://cosmos.local/api/auth/oidc/callback"`,
+		env["HOMESTEAD_SECRET_OIDC_CLIENT_SECRET"],
+		`"S256"`,
+	} {
+		if !strings.Contains(clients, want) {
+			t.Fatalf("rendered bootstrap/clients.json missing %q:\n%s", want, clients)
 		}
 	}
 }

@@ -1450,8 +1450,8 @@ describe('application lifecycle controls', () => {
     expect(screen.queryByRole('button', { name: 'View homestead-caddy details' })).toBeNull();
     expect(screen.getByRole('button', { name: 'View rauthy details' })).toBeTruthy();
     expect(
-      screen.getByRole('link', { name: /home\.local\/auth\/v1\/admin/ }).getAttribute('href'),
-    ).toBe('https://home.local/auth/v1/admin');
+      screen.getByRole('link', { name: /rauthy\.local\/auth\/v1\/admin/ }).getAttribute('href'),
+    ).toBe('https://rauthy.local/auth/v1/admin');
 
     fireEvent.click(coreButton);
     const dialog = await screen.findByRole('dialog', { name: 'Core Services' });

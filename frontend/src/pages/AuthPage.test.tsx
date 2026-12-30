@@ -94,7 +94,7 @@ describe('AuthPage', () => {
     ));
 
     expect(screen.getByRole('link', { name: 'Sign in with Rauthy' }).getAttribute('href')).toBe(
-      '/api/auth/sso/login',
+      '/api/auth/oidc/login',
     );
     fireEvent.input(screen.getByLabelText('Recovery code'), {
       target: { value: 'ABCD-EFGH-JKLM-NPQR' },

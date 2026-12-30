@@ -127,6 +127,15 @@ func ValidateExternalSSOConfig(cfg *ExternalSSOConfig) error {
 			return fmt.Errorf("%w: manager_group contains invalid characters", ErrInvalidInput)
 		}
 	}
+	if issuerURL := strings.TrimSpace(cfg.IssuerURL); issuerURL != "" {
+		if containsControlOrCaddyToken(issuerURL) || strings.ContainsAny(issuerURL, " \t") {
+			return fmt.Errorf("%w: issuer_url must be a valid http or https URL", ErrInvalidInput)
+		}
+		parsed, err := url.Parse(issuerURL)
+		if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+			return fmt.Errorf("%w: issuer_url must use http:// or https://", ErrInvalidInput)
+		}
+	}
 	if portalURL := strings.TrimSpace(cfg.AdminPortalURL); portalURL != "" {
 		if containsControlOrCaddyToken(portalURL) || strings.ContainsAny(portalURL, " \t") {
 			return fmt.Errorf("%w: admin_portal_url must be a valid http or https URL", ErrInvalidInput)
@@ -139,8 +148,11 @@ func ValidateExternalSSOConfig(cfg *ExternalSSOConfig) error {
 	return nil
 }
 
-// ExternalSSOConfig holds minimal forward_auth settings for a user-managed SSO provider.
+// ExternalSSOConfig holds standard OIDC (and optional legacy forward_auth) settings for a user-managed SSO provider.
 type ExternalSSOConfig struct {
+	IssuerURL       string   `json:"issuer_url,omitempty"`
+	ClientID        string   `json:"client_id,omitempty"`
+	ClientSecret    string   `json:"client_secret,omitempty"`
 	ForwardAuthAddr string   `json:"forward_auth_addr,omitempty"`
 	ForwardAuthURI  string   `json:"forward_auth_uri,omitempty"`
 	CopyHeaders     []string `json:"copy_headers,omitempty"`
@@ -653,6 +665,9 @@ func (store *StateStore) UpdateCoreProxy(patch CoreProxyPatch) (CoreProxySetting
 				cfg.CopyHeaders = append(cfg.CopyHeaders, strings.TrimSpace(h))
 			}
 		}
+		cfg.IssuerURL = strings.TrimSpace(cfg.IssuerURL)
+		cfg.ClientID = strings.TrimSpace(cfg.ClientID)
+		cfg.ClientSecret = strings.TrimSpace(cfg.ClientSecret)
 		cfg.ForwardAuthAddr = strings.TrimSpace(cfg.ForwardAuthAddr)
 		cfg.ForwardAuthURI = strings.TrimSpace(cfg.ForwardAuthURI)
 		cfg.ManagerGroup = strings.TrimSpace(cfg.ManagerGroup)

@@ -24,8 +24,11 @@ export type ProxyMode = 'caddy' | 'builtin' | 'external';
 /** Explicit household SSO provider mode. */
 export type AuthProvider = 'rauthy' | 'external' | 'none';
 
-/** Optional minimal forward_auth configuration for external SSO providers (e.g. Authentik). */
+/** Optional standard OIDC (and legacy forward_auth) configuration for external SSO providers. */
 export interface ExternalSSOConfig {
+  readonly issuer_url?: string;
+  readonly client_id?: string;
+  readonly client_secret?: string;
   readonly forward_auth_addr?: string;
   readonly forward_auth_uri?: string;
   readonly copy_headers?: readonly string[];

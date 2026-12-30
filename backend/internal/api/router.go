@@ -189,6 +189,8 @@ func (router *Router) routes() {
 	router.mux.HandleFunc("POST /api/auth/setup", router.handleAuthSetup)
 	router.mux.HandleFunc("POST /api/auth/login", router.handleAuthLogin)
 	router.mux.HandleFunc("GET /api/auth/sso/login", router.handleAuthSSOLogin)
+	router.mux.HandleFunc("GET /api/auth/oidc/login", router.handleAuthOIDCLogin)
+	router.mux.HandleFunc("GET /api/auth/oidc/callback", router.handleAuthOIDCCallback)
 	router.mux.HandleFunc("POST /api/auth/logout", router.handleAuthLogout)
 	router.mux.HandleFunc("GET /api/auth/me", router.handleAuthMe)
 	router.mux.HandleFunc("GET /api/auth/sessions", router.handleAuthListSessions)
