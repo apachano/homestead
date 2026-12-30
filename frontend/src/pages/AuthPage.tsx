@@ -1,5 +1,6 @@
 import { createSignal, Show, type Accessor, type JSX } from 'solid-js';
 
+import { RecoveryCodeModal } from '@/components/RecoveryCodeModal';
 import {
   loginWithPassword,
   loginWithRecoveryCode,
@@ -33,23 +34,12 @@ export function AuthPage(props: AuthPageProps): JSX.Element {
   const [recoveryCodeInput, setRecoveryCodeInput] = createSignal('');
   const [issuedRecoveryCode, setIssuedRecoveryCode] = createSignal('');
   const [pendingSessionID, setPendingSessionID] = createSignal('');
-  const [savedConfirmed, setSavedConfirmed] = createSignal(false);
-  const [copied, setCopied] = createSignal(false);
   const [error, setError] = createSignal('');
   const [submitting, setSubmitting] = createSignal(false);
 
   const showSSOButton = (): boolean => {
     const provider = props.authProvider?.();
     return props.initialized() && (provider === 'rauthy' || provider === 'external');
-  };
-
-  const handleCopyRecovery = async (): Promise<void> => {
-    try {
-      await navigator.clipboard.writeText(issuedRecoveryCode());
-      setCopied(true);
-    } catch {
-      setCopied(false);
-    }
   };
 
   const handleSubmit = async (event: SubmitEvent): Promise<void> => {
@@ -132,45 +122,12 @@ export function AuthPage(props: AuthPageProps): JSX.Element {
       <Show
         when={!issuedRecoveryCode()}
         fallback={
-          <section class={styles.card} aria-label="Save recovery code">
-            <header class={styles.header}>
-              <p class={sharedStyles.eyebrow}>Homestead Manager</p>
-              <h1>Save your recovery code</h1>
-              <p class={styles.subtitle}>
-                Your normal login uses Rauthy SSO. Save this break-glass recovery code somewhere
-                safe — it is shown <b>once</b> and lets you sign in even if Docker, Caddy, or Rauthy
-                are down.
-              </p>
-            </header>
-            <div class={`${sharedStyles.calloutNotice} ${styles.recoveryCodeBox}`} role="status">
-              <code aria-label="Break-glass recovery code">{issuedRecoveryCode()}</code>
-            </div>
-            <div class={styles.form}>
-              <button
-                type="button"
-                class={sharedStyles.secondaryAction}
-                onClick={() => void handleCopyRecovery()}
-              >
-                {copied() ? 'Copied' : 'Copy recovery code'}
-              </button>
-              <label class={styles.checkboxRow}>
-                <input
-                  type="checkbox"
-                  checked={savedConfirmed()}
-                  onChange={(event) => setSavedConfirmed(event.currentTarget.checked)}
-                />
-                <span>I have saved this recovery code</span>
-              </label>
-              <button
-                type="button"
-                class={sharedStyles.primaryAction}
-                disabled={!savedConfirmed()}
-                onClick={() => props.onAuthenticated(pendingSessionID())}
-              >
-                Continue to dashboard
-              </button>
-            </div>
-          </section>
+          <RecoveryCodeModal
+            code={issuedRecoveryCode()}
+            confirmLabel="Continue to dashboard"
+            standalone
+            onConfirm={() => props.onAuthenticated(pendingSessionID())}
+          />
         }
       >
         <section class={styles.card} aria-label={props.initialized() ? 'Sign in' : 'Initial setup'}>

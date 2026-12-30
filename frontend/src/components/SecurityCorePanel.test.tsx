@@ -317,7 +317,13 @@ describe('SecurityCorePanel', () => {
     expect(modal.textContent).toContain('ABCD-EFGH-JKLM-NPQR');
     expect(modal.textContent).toContain('once');
     expect(modal.textContent).toContain('invalidated');
-    fireEvent.click(within(modal).getByRole('button', { name: 'Done' }));
+    const doneBtn = within(modal).getByRole('button', { name: 'Done' }) as HTMLButtonElement;
+    expect(doneBtn.disabled).toBe(true);
+    fireEvent.click(
+      within(modal).getByRole('checkbox', { name: /I have saved this recovery code/ }),
+    );
+    expect(doneBtn.disabled).toBe(false);
+    fireEvent.click(doneBtn);
     expect(screen.queryByRole('dialog', { name: 'New recovery code' })).toBeNull();
   });
 });
