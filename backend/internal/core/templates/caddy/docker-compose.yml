@@ -1,0 +1,15 @@
+services:
+  caddy:
+    image: caddy:2.10-alpine
+    container_name: homestead-caddy
+    restart: unless-stopped
+    network_mode: host
+    security_opt:
+      - no-new-privileges:true
+    labels:
+      io.appliance.managed: "true"
+      io.appliance.role: "core-proxy"
+    volumes:
+      - "${HOMESTEAD_CADDY_DIR}/Caddyfile:/etc/caddy/Caddyfile:ro"
+      - "${HOMESTEAD_CADDY_DIR}/caddy-data:/data"
+      - "${HOMESTEAD_CADDY_DIR}/caddy-config:/config"

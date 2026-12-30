@@ -32,75 +32,24 @@ func AutheliaComposePath(dataDir string) string {
 	return filepath.Join(AutheliaDir(dataDir), "docker-compose.yml")
 }
 
-// RenderAutheliaConfig generates a minimal Authelia config enabling WebAuthn Passkeys, TOTP/2FA,
-// and forward_auth for opt-in <app>.local routes using file-based user storage.
+// RenderAutheliaConfig renders the embedded Authelia configuration template enabling WebAuthn
+// Passkeys, TOTP/2FA, and forward_auth for opt-in <app>.local routes using file-based user storage.
 func RenderAutheliaConfig(serverName string) string {
 	name := strings.ToLower(strings.TrimSpace(serverName))
 	if !system.IsValidDNSLabel(name) {
 		name = system.DefaultServerName
 	}
-	domain := name + ".local"
-	var b strings.Builder
-	b.WriteString("# Managed by Homestead Manager — Passkeys, TOTP/2FA, and opt-in SSO for .local apps.\n")
-	b.WriteString("theme: auto\n")
-	b.WriteString("server:\n")
-	b.WriteString("  address: tcp://127.0.0.1:9091\n")
-	b.WriteString("log:\n")
-	b.WriteString("  level: info\n")
-	b.WriteString("totp:\n")
-	b.WriteString("  issuer: " + domain + "\n")
-	b.WriteString("webauthn:\n")
-	b.WriteString("  disable: false\n")
-	b.WriteString("  display_name: Homestead\n")
-	b.WriteString("authentication_backend:\n")
-	b.WriteString("  file:\n")
-	b.WriteString("    path: /config/users_database.yml\n")
-	b.WriteString("    watch: true\n")
-	b.WriteString("    password:\n")
-	b.WriteString("      algorithm: argon2id\n")
-	b.WriteString("session:\n")
-	b.WriteString("  cookies:\n")
-	fmt.Fprintf(&b, "    - domain: %s\n", domain)
-	fmt.Fprintf(&b, "      authelia_url: https://auth.%s\n", domain)
-	b.WriteString("storage:\n")
-	b.WriteString("  local:\n")
-	b.WriteString("    path: /config/db.sqlite3\n")
-	b.WriteString("access_control:\n")
-	b.WriteString("  default_policy: deny\n")
-	b.WriteString("  rules:\n")
-	fmt.Fprintf(&b, "    - domain: '*.%s'\n", domain)
-	b.WriteString("      policy: two_factor\n")
-	b.WriteString("notifier:\n")
-	b.WriteString("  filesystem:\n")
-	b.WriteString("    filename: /config/notification.txt\n")
-	return b.String()
+	return renderTemplate("templates/authelia/configuration.yml", map[string]string{
+		"HOMESTEAD_DOMAIN": name + ".local",
+	})
 }
 
-// RenderAutheliaComposeYAML generates the Manager-owned Compose definition for Authelia.
+// RenderAutheliaComposeYAML renders the embedded Compose template for Authelia with resolved host paths.
 // Authelia binds strictly to loopback via host networking and never mounts docker.sock.
 func RenderAutheliaComposeYAML(dataDir string) string {
-	dir := AutheliaDir(dataDir)
-	secretsDir := filepath.Join(dir, "secrets")
-	var b strings.Builder
-	b.WriteString("services:\n")
-	b.WriteString("  authelia:\n")
-	b.WriteString("    image: " + AutheliaImage + "\n")
-	b.WriteString("    container_name: " + AutheliaContainerName + "\n")
-	b.WriteString("    restart: unless-stopped\n")
-	b.WriteString("    network_mode: host\n")
-	b.WriteString("    security_opt:\n")
-	b.WriteString("      - no-new-privileges:true\n")
-	b.WriteString("    labels:\n")
-	b.WriteString("      io.appliance.managed: \"true\"\n")
-	b.WriteString("      io.appliance.role: \"core-auth\"\n")
-	b.WriteString("    environment:\n")
-	b.WriteString("      AUTHELIA_SESSION_SECRET_FILE: /secrets/session_secret\n")
-	b.WriteString("      AUTHELIA_STORAGE_ENCRYPTION_KEY_FILE: /secrets/storage_key\n")
-	b.WriteString("      AUTHELIA_IDENTITY_VALIDATION_RESET_PASSWORD_JWT_SECRET_FILE: /secrets/jwt_secret\n")
-	b.WriteString("    volumes:\n")
-	fmt.Fprintf(&b, "      - %q\n", dir+":/config")
-	fmt.Fprintf(&b, "      - %q\n", secretsDir+":/secrets:ro")
-	return b.String()
+	return renderTemplate("templates/authelia/docker-compose.yml", map[string]string{
+		"HOMESTEAD_AUTHELIA_DIR": AutheliaDir(dataDir),
+	})
 }
 
 // WriteAutheliaFiles creates Authelia's 0700 config dir, generates random 0600 secrets once,

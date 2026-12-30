@@ -9,6 +9,7 @@ import { StatusBadge } from '@/components/StatusBadge';
 import { UpdateBanner } from '@/components/UpdateBanner';
 import { UpdateStatusPill } from '@/components/UpdateStatusPill';
 import { AppDetailsModal, type DetailsTab } from '@/modals/AppDetailsModal';
+import { CoreServicesModal } from '@/modals/CoreServicesModal';
 import { DeleteContainerModal, type DeleteTarget } from '@/modals/DeleteContainerModal';
 import { DeployModal } from '@/modals/DeployModal';
 import { UpdateContainerModal, type UpdateTarget } from '@/modals/UpdateContainerModal';
@@ -107,6 +108,8 @@ function HomesteadApp(): JSX.Element {
   const { mode, setMode, applyServerDefault } = useTheme();
   const [authStatus, setAuthStatus] = createSignal<AuthStatus | undefined>(undefined);
   const [authProvider, setAuthProvider] = createSignal<AuthProvider>('none');
+  const [safeMode, setSafeMode] = createSignal(false);
+  const [coreServicesOpen, setCoreServicesOpen] = createSignal(false);
   const [authError, setAuthError] = createSignal('');
   const [system, setSystem] = createSignal<SystemState>({
     server_name: 'homestead',
@@ -182,6 +185,34 @@ function HomesteadApp(): JSX.Element {
   /** Returns discovered containers belonging to a Compose project name. */
   const containersForProject = (projectName: string): ContainerTelemetry[] =>
     containers.filter((container) => container.project_name === projectName);
+  /** Identifies isolated core/system containers grouped while Safe Mode is enabled. */
+  const isCoreContainer = (container: ContainerTelemetry): boolean => {
+    const clean = container.name.replace(/^\//, '');
+    return (
+      clean.startsWith('homestead-docker-socket-proxy') ||
+      clean === 'homestead-caddy' ||
+      clean === 'homestead-authelia'
+    );
+  };
+  /** Sorted core service containers displayed in the grouped Core Services card/modal. */
+  const coreContainers = createMemo<ContainerTelemetry[]>(() =>
+    containers.filter(isCoreContainer).sort((left, right) => left.name.localeCompare(right.name)),
+  );
+  /** Number of grouped core service containers currently running. */
+  const coreRunningCount = createMemo<number>(
+    () => coreContainers().filter((container) => container.status === 'running').length,
+  );
+  /** Whether every discovered core service container is currently running. */
+  const coreAllRunning = createMemo<boolean>(
+    () => coreContainers().length > 0 && coreRunningCount() === coreContainers().length,
+  );
+  /** Container IDs grouped into the top Core Services card while Safe Mode is active. */
+  const groupedCoreContainerIDs = createMemo<ReadonlySet<string>>(() => {
+    const ids = new Set<string>();
+    if (!safeMode()) return ids;
+    for (const container of coreContainers()) ids.add(container.id);
+    return ids;
+  });
   /** Compose project names already represented by cards in the top apps grid. */
   const managedProjectNames = (): ReadonlySet<string> => {
     const names = new Set<string>();
@@ -385,6 +416,7 @@ function HomesteadApp(): JSX.Element {
   };
 
   const syncCoreStatus = (coreStatus: CoreStatusResponse): void => {
+    setSafeMode(coreStatus.safe_mode);
     const provider =
       coreStatus.core_proxy.auth_provider ??
       (coreStatus.core_proxy.authelia_enabled ? 'authelia' : 'none');
@@ -1175,6 +1207,35 @@ function HomesteadApp(): JSX.Element {
                   );
                 }}
               </For>
+              <Show when={safeMode() && coreContainers().length > 0}>
+                <article
+                  class={`${styles.card} ${styles.clickableCard}`}
+                  onClick={() => setCoreServicesOpen(true)}
+                >
+                  <div class={styles.cardHeader}>
+                    <button
+                      type="button"
+                      class={styles.appTitleButton}
+                      aria-label="View Core Services details"
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        setCoreServicesOpen(true);
+                      }}
+                    >
+                      Core Services
+                    </button>
+                    <span class={coreAllRunning() ? styles.statusRunning : styles.status}>
+                      {coreAllRunning() ? 'protected' : 'degraded'}
+                    </span>
+                  </div>
+                  <p>
+                    <b>Services:</b> {coreRunningCount()}/{coreContainers().length} running
+                  </p>
+                  <p>
+                    <b>Safe Mode:</b> On (read-only)
+                  </p>
+                </article>
+              </Show>
               <button
                 type="button"
                 class={styles.deployCard}
@@ -1189,12 +1250,25 @@ function HomesteadApp(): JSX.Element {
             <ContainerInventory
               containers={() => containers}
               managedProjectNames={managedProjectNames}
+              managedContainerIDs={groupedCoreContainerIDs}
               pending={pendingContainerOperations}
               dockerReachable={() => system().docker_reachable}
               isCheckingUpdates={isCheckingContainerUpdates}
               onCheckUpdates={() => void handleCheckContainerUpdates()}
               onSelect={(container) => openContainerDetails(container, 'primary')}
             />
+
+            <Show when={coreServicesOpen()}>
+              <CoreServicesModal
+                containers={coreContainers}
+                onOpenSecurity={() => {
+                  setSettingsCategory('security');
+                  setPage('settings');
+                  syncUrl({ page: 'settings', settingsCategory: 'security' });
+                }}
+                onClose={() => setCoreServicesOpen(false)}
+              />
+            </Show>
 
             <Show when={deployOpen()}>
               <DeployModal onClose={() => setDeployOpen(false)} onDeployed={() => void refresh()} />

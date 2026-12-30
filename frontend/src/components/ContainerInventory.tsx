@@ -11,6 +11,7 @@ import styles from './ContainerInventory.module.css';
 interface ContainerInventoryProps {
   readonly containers: Accessor<ContainerTelemetry[]>;
   readonly managedProjectNames?: Accessor<ReadonlySet<string>>;
+  readonly managedContainerIDs?: Accessor<ReadonlySet<string>>;
   readonly pending: Accessor<Record<string, ContainerOperation>>;
   readonly dockerReachable: Accessor<boolean>;
   readonly isCheckingUpdates?: Accessor<boolean>;
@@ -28,6 +29,7 @@ export function ContainerInventory(props: ContainerInventoryProps): JSX.Element 
   const [showManaged, setShowManaged] = createSignal(false);
 
   const isManagedByTopCard = (container: ContainerTelemetry): boolean => {
+    if (props.managedContainerIDs?.().has(container.id)) return true;
     const projects = props.managedProjectNames?.();
     if (!projects || !container.project_name) return false;
     return projects.has(container.project_name);

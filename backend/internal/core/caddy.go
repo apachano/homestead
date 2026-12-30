@@ -188,28 +188,11 @@ func writeForwardAuth(b *strings.Builder, addr, uri string, headers []string) {
 	b.WriteString("\t}\n")
 }
 
-// RenderComposeYAML generates the Manager-owned Compose definition for Caddy.
+// RenderComposeYAML renders the embedded Compose template for Caddy with resolved host paths.
 // Host networking lets Caddy bind :80/:443 and proxy loopback ports without NAT hairpins
 // while preserving real client source IPs and requiring zero Docker socket mount.
 func RenderComposeYAML(dataDir string) string {
-	caddyfile := CaddyfilePath(dataDir)
-	dataVolume := filepath.Join(CaddyDir(dataDir), "caddy-data")
-	configVolume := filepath.Join(CaddyDir(dataDir), "caddy-config")
-	var b strings.Builder
-	b.WriteString("services:\n")
-	b.WriteString("  caddy:\n")
-	b.WriteString("    image: " + CaddyImage + "\n")
-	b.WriteString("    container_name: " + CaddyContainerName + "\n")
-	b.WriteString("    restart: unless-stopped\n")
-	b.WriteString("    network_mode: host\n")
-	b.WriteString("    security_opt:\n")
-	b.WriteString("      - no-new-privileges:true\n")
-	b.WriteString("    labels:\n")
-	b.WriteString("      io.appliance.managed: \"true\"\n")
-	b.WriteString("      io.appliance.role: \"core-proxy\"\n")
-	b.WriteString("    volumes:\n")
-	fmt.Fprintf(&b, "      - %q\n", caddyfile+":/etc/caddy/Caddyfile:ro")
-	fmt.Fprintf(&b, "      - %q\n", dataVolume+":/data")
-	fmt.Fprintf(&b, "      - %q\n", configVolume+":/config")
-	return b.String()
+	return renderTemplate("templates/caddy/docker-compose.yml", map[string]string{
+		"HOMESTEAD_CADDY_DIR": CaddyDir(dataDir),
+	})
 }
