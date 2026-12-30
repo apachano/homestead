@@ -5,19 +5,24 @@ import (
 	"context"
 	"encoding/json"
 	"flag"
+	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
 	"homestead/internal/api"
+	"homestead/internal/auth"
 	"homestead/internal/buildinfo"
 	"homestead/internal/compose"
 	"homestead/internal/config"
+	"homestead/internal/core"
 	"homestead/internal/docker"
 	"homestead/internal/mdns"
 	"homestead/internal/system"
@@ -27,6 +32,7 @@ import (
 // main loads configuration, starts the API and proxy, and shuts down on signals.
 func main() {
 	showVersion := flag.Bool("version", false, "print build version metadata as JSON and exit")
+	resetAuth := flag.Bool("reset-auth", false, "reset local admin password and revoke all sessions, then exit")
 	flag.Parse()
 	if *showVersion {
 		encoder := json.NewEncoder(os.Stdout)
@@ -54,9 +60,27 @@ func main() {
 		slog.Error("could not load state", "error", err)
 		os.Exit(1)
 	}
+	authStore, err := auth.NewStore(filepath.Join(cfg.DataDir, "auth.json"))
+	if err != nil {
+		slog.Error("could not load auth store", "error", err)
+		os.Exit(1)
+	}
+	if *resetAuth {
+		if err := authStore.Reset(); err != nil {
+			slog.Error("could not reset auth store", "error", err)
+			os.Exit(1)
+		}
+		if err := stateStore.SetAuthInitialized(false); err != nil {
+			slog.Error("could not update auth initialized state", "error", err)
+			os.Exit(1)
+		}
+		slog.Info("local admin authentication reset; visit the web UI to configure a new password")
+		return
+	}
 
 	manager := compose.NewManager(cfg, stateStore)
 	manager.RecoverStuckStates()
+	coreManager := core.NewManager(cfg, stateStore)
 	var mdnsServer *mdns.Server
 	if cfg.MDNSEnabled {
 		started, mdnsErr := mdns.Start(cfg.MDNSInterface, stateStore.Snapshot())
@@ -64,16 +88,23 @@ func main() {
 			slog.Warn("could not start mDNS responder; continuing without .local broadcasts", "error", mdnsErr)
 		} else {
 			mdnsServer = started
-			stateStore.SetOnChange(mdnsServer.SyncState)
 			slog.Info("mDNS responder started", "interface", mdnsServer.InterfaceName(), "hostnames", mdnsServer.Hostnames())
 		}
 	}
+	stateStore.SetOnChange(func(snapshot system.State) {
+		if mdnsServer != nil {
+			mdnsServer.SyncState(snapshot)
+		}
+		coreManager.SyncConfig(snapshot)
+	})
 	lanAccess := api.NewLANAccess(cfg, nil)
 	router, err := api.NewRouter(cfg, stateStore, manager, lanAccess)
 	if err != nil {
 		slog.Error("could not load marketplace catalog", "error", err)
 		os.Exit(1)
 	}
+	router.ConfigureCore(coreManager)
+	router.ConfigureAuth(authStore)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -130,18 +161,72 @@ func main() {
 		}
 	}()
 
-	proxy, err := api.NewProxy(cfg.ProxyAddr, stateStore, lanAccess, cfg.APIAddr)
-	if err != nil {
-		slog.Error("could not configure proxy", "error", err)
+	var proxyMu sync.Mutex
+	var activeProxy *api.Proxy
+	startGoProxy := func() error {
+		proxyMu.Lock()
+		defer proxyMu.Unlock()
+		if activeProxy != nil {
+			return nil
+		}
+		nextProxy, proxyErr := api.NewProxy(cfg.ProxyAddr, stateStore, lanAccess, cfg.APIAddr)
+		if proxyErr != nil {
+			return proxyErr
+		}
+		listener, listenErr := net.Listen("tcp", cfg.ProxyAddr)
+		if listenErr != nil {
+			return fmt.Errorf("bind proxy listener %s: %w", cfg.ProxyAddr, listenErr)
+		}
+		activeProxy = nextProxy
+		go func(p *api.Proxy, l net.Listener) {
+			slog.Info("Homestead proxy listening", "address", cfg.ProxyAddr)
+			if serveErr := p.Serve(l); serveErr != nil && serveErr != http.ErrServerClosed {
+				slog.Error("proxy server stopped", "error", serveErr)
+				proxyMu.Lock()
+				stillActive := activeProxy == p
+				if stillActive {
+					activeProxy = nil
+				}
+				proxyMu.Unlock()
+				if stillActive {
+					serverErrs <- serveErr
+				}
+			}
+		}(nextProxy, listener)
+		return nil
+	}
+	stopGoProxy := func(shutdownCtx context.Context) error {
+		proxyMu.Lock()
+		current := activeProxy
+		activeProxy = nil
+		proxyMu.Unlock()
+		if current == nil {
+			return nil
+		}
+		return current.Shutdown(shutdownCtx)
+	}
+	coreManager.SetProxyHandoff(stopGoProxy, startGoProxy)
+
+	// Reconcile persisted proxy ownership at startup: start Caddy when enabled and not decoupled,
+	// or bind the built-in Go proxy synchronously otherwise.
+	coreSnap := stateStore.Snapshot().Settings.CoreProxy
+	if coreSnap.Enabled && !coreSnap.Decoupled {
+		enableCtx, enableCancel := context.WithTimeout(ctx, 60*time.Second)
+		enableErr := coreManager.Enable(enableCtx)
+		enableCancel()
+		if enableErr != nil {
+			slog.Warn("could not start managed Caddy proxy at startup; falling back to built-in proxy", "error", enableErr)
+			if proxyErr := startGoProxy(); proxyErr != nil {
+				slog.Error("could not bind built-in proxy after Caddy startup failure", "error", proxyErr)
+				os.Exit(1)
+			}
+		} else {
+			slog.Info("managed Caddy reverse proxy reconciled at startup")
+		}
+	} else if err := startGoProxy(); err != nil {
+		slog.Error("could not start built-in proxy", "error", err)
 		os.Exit(1)
 	}
-	go func() {
-		slog.Info("Homestead proxy listening", "address", cfg.ProxyAddr)
-		if err := proxy.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-			slog.Error("proxy server stopped", "error", err)
-			serverErrs <- err
-		}
-	}()
 
 	exitCode := 0
 	select {
@@ -155,7 +240,7 @@ func main() {
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	_ = server.Shutdown(shutdownCtx)
-	_ = proxy.Shutdown(shutdownCtx)
+	_ = stopGoProxy(shutdownCtx)
 	if mdnsServer != nil {
 		_ = mdnsServer.Shutdown()
 	}

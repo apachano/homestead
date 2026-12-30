@@ -55,6 +55,7 @@ var dayDurationPattern = regexp.MustCompile(`^(\d+)d$`)
 // CoreProxySettings records ownership and drift state for the managed Caddy reverse proxy.
 type CoreProxySettings struct {
 	Enabled         bool   `json:"enabled"`
+	AutheliaEnabled bool   `json:"authelia_enabled,omitempty"`
 	Decoupled       bool   `json:"decoupled"`
 	DecoupledReason string `json:"decoupled_reason,omitempty"`
 	ManagedHash     string `json:"managed_hash,omitempty"`
@@ -91,6 +92,7 @@ type SettingsPatch struct {
 // CoreProxyPatch describes an update to managed core proxy ownership fields.
 type CoreProxyPatch struct {
 	Enabled         *bool
+	AutheliaEnabled *bool
 	Decoupled       *bool
 	DecoupledReason *string
 	ManagedHash     *string
@@ -217,6 +219,7 @@ type AppRecord struct {
 	Source             string `json:"source,omitempty"`
 	MarketplaceID      string `json:"marketplace_id,omitempty"`
 	MarketplaceVersion string `json:"marketplace_version,omitempty"`
+	RequireSSO         bool   `json:"require_sso,omitempty"`
 }
 
 // ImportedProject records a Compose project adopted from an existing container.
@@ -450,6 +453,9 @@ func (store *StateStore) UpdateCoreProxy(patch CoreProxyPatch) (CoreProxySetting
 	if patch.Enabled != nil {
 		store.state.Settings.CoreProxy.Enabled = *patch.Enabled
 	}
+	if patch.AutheliaEnabled != nil {
+		store.state.Settings.CoreProxy.AutheliaEnabled = *patch.AutheliaEnabled
+	}
 	if patch.Decoupled != nil {
 		store.state.Settings.CoreProxy.Decoupled = *patch.Decoupled
 	}
@@ -467,6 +473,20 @@ func (store *StateStore) UpdateCoreProxy(patch CoreProxyPatch) (CoreProxySetting
 		return CoreProxySettings{}, err
 	}
 	return store.state.Settings.CoreProxy, nil
+}
+
+// SetAuthInitialized updates the persisted auth bootstrap indicator in state.json.
+func (store *StateStore) SetAuthInitialized(initialized bool) error {
+	store.mutex.Lock()
+	defer store.mutex.Unlock()
+	prev := store.state.Settings.Auth.Initialized
+	store.state.Settings.Auth.Initialized = initialized
+	store.state.SchemaVersion = CurrentSchemaVersion
+	if err := store.saveLocked(store.state); err != nil {
+		store.state.Settings.Auth.Initialized = prev
+		return err
+	}
+	return nil
 }
 
 // RenameServer updates the server name.

@@ -17,6 +17,7 @@ export interface PersistedSettings {
   readonly container_update_check_interval: string;
   readonly show_update_banners: boolean;
   readonly default_theme: ThemeMode;
+  readonly safe_mode?: boolean;
 }
 
 /** Read-only host configuration and scheduler metadata returned by /api/settings. */
@@ -56,6 +57,7 @@ export interface SettingsPatchRequest {
   readonly container_update_check_interval?: string;
   readonly show_update_banners?: boolean;
   readonly default_theme?: ThemeMode;
+  readonly safe_mode?: boolean;
 }
 
 const CUSTOM_DURATION_PATTERN = /^(\d+(?:h|m|s))+$/;

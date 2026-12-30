@@ -18,6 +18,10 @@ describe('routes', () => {
       page: 'settings',
       settingsCategory: 'updates',
     });
+    expect(parseRoute('/settings/security')).toEqual({
+      page: 'settings',
+      settingsCategory: 'security',
+    });
     expect(parseRoute('/settings/unknown')).toEqual({
       page: 'settings',
       settingsCategory: 'server-name',
@@ -41,6 +45,9 @@ describe('routes', () => {
       page: 'dashboard',
       openUpdates: true,
     });
+    expect(parseRoute('/ca')).toEqual({
+      page: 'ca',
+    });
   });
 
   it('builds canonical paths round-tripping route state', () => {
@@ -50,6 +57,7 @@ describe('routes', () => {
       '/marketplace/nginx-demo',
     );
     expect(buildRoutePath({ page: 'settings', settingsCategory: 'theme' })).toBe('/settings/theme');
+    expect(buildRoutePath({ page: 'ca' })).toBe('/ca');
     expect(buildRoutePath({ page: 'dashboard', appName: 'media', detailsTab: 'primary' })).toBe(
       '/apps/media',
     );

@@ -38,13 +38,34 @@ const api = vi.hoisted(() => ({
   upgradeMarketplaceApp: vi.fn(),
 }));
 
+const authApi = vi.hoisted(() => ({
+  getAuthStatus: vi.fn(),
+  logoutSession: vi.fn(),
+  getCoreStatus: vi.fn(),
+  listSessions: vi.fn(),
+}));
+
 vi.mock('@/services/apiClient', () => api);
+vi.mock('@/services/authClient', () => authApi);
 
 import { App } from './App';
 
 describe('application lifecycle controls', () => {
   beforeEach(() => {
     window.history.replaceState(null, '', '/');
+    authApi.getAuthStatus.mockResolvedValue({
+      initialized: true,
+      authenticated: true,
+      require_auth: false,
+    });
+    authApi.logoutSession.mockResolvedValue(undefined);
+    authApi.getCoreStatus.mockResolvedValue({
+      safe_mode: true,
+      core_proxy: { enabled: true, authelia_enabled: false, decoupled: false },
+      auth: { initialized: true, require_auth: false },
+      drift_detected: false,
+    });
+    authApi.listSessions.mockResolvedValue([]);
     api.getSystem.mockResolvedValue({
       server_name: 'home',
       is_configured: true,
