@@ -669,7 +669,7 @@ func (manager *Manager) UpdateContainer(ctx context.Context, id string) error {
 	}
 	image := strings.TrimSpace(string(imageRaw))
 	state := manager.state.Snapshot()
-	appName, _ := manager.managedAppName(projectName, state)
+	appName, _ := manager.managedAppName(projectName, labels, state)
 	files, workingDir, sourceErr := importSource(labels)
 	canUpdate, reason, _ := updateEligibility(projectName, appName, image, sourceErr == nil, state)
 	if !canUpdate {

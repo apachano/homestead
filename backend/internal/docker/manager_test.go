@@ -934,6 +934,47 @@ func TestContainerDetailsAndCompose(t *testing.T) {
 	})
 }
 
+func TestApplianceManagedLabelAndSafeModeDeleteProtection(t *testing.T) {
+	runner := &fakeCommandRunner{output: func(_ context.Context, _ commandRequest) ([]byte, error) {
+		encoded, err := json.Marshal(dockerContainer{
+			ID:     "999999999999",
+			Names:  "homestead-rauthy",
+			Image:  "ghcr.io/sebadob/rauthy:0.38.5",
+			State:  "running",
+			Labels: "com.docker.compose.project=rauthy,io.appliance.managed=true,io.appliance.role=core-auth",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return encoded, nil
+	}}
+	manager := newTestManager(t, runner)
+	containers, err := manager.List(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(containers) != 1 {
+		t.Fatalf("expected 1 container, got %d", len(containers))
+	}
+	if containers[0].Origin != "homestead" || containers[0].CanImport {
+		t.Fatalf("expected homestead-rauthy classified as managed and non-importable: %+v", containers[0])
+	}
+	if containers[0].CanDelete || !strings.Contains(containers[0].DeleteDisabledReason, "Safe Mode") {
+		t.Fatalf("expected Safe Mode delete protection on core-auth container: %+v", containers[0])
+	}
+	safeOff := false
+	if _, err := manager.state.UpdateSettings(system.SettingsPatch{SafeMode: &safeOff}); err != nil {
+		t.Fatal(err)
+	}
+	containers, err = manager.List(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !containers[0].CanDelete {
+		t.Fatalf("expected core-auth container deletable when Safe Mode is off: %+v", containers[0])
+	}
+}
+
 func newTestManager(t *testing.T, runner commandRunner) *Manager {
 	t.Helper()
 	root := t.TempDir()
