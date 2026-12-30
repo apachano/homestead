@@ -260,20 +260,16 @@ func (m *Manager) SyncConfig(state system.State) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	reloadErr := error(nil)
 	if m.reloadConfig != nil {
-		reloadErr = m.reloadConfig(ctx, next)
-	} else {
-		reloadErr = m.runCmd(ctx, CaddyDir(m.cfg.DataDir), "exec", "-T", "caddy", "caddy", "reload", "--config", "/etc/caddy/Caddyfile")
-	}
-	if reloadErr != nil {
-		slog.Warn("could not reload Caddy after config update; restoring previous Caddyfile", "error", reloadErr)
-		if readErr == nil {
-			if restoreErr := writeFileAtomic(caddyfilePath, existing, 0o644); restoreErr != nil {
-				slog.Warn("could not restore previous Caddyfile after reload failure", "error", restoreErr)
+		if reloadErr := m.reloadConfig(ctx, next); reloadErr != nil {
+			slog.Warn("could not reload Caddy after config update; restoring previous Caddyfile", "error", reloadErr)
+			if readErr == nil {
+				if restoreErr := writeFileAtomic(caddyfilePath, existing, 0o644); restoreErr != nil {
+					slog.Warn("could not restore previous Caddyfile after reload failure", "error", restoreErr)
+				}
 			}
+			return
 		}
-		return
 	}
 	if _, err := m.state.UpdateCoreProxy(system.CoreProxyPatch{ManagedHash: &nextHash}); err != nil {
 		slog.Warn("could not update managed Caddyfile hash", "error", err)

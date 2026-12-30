@@ -191,14 +191,7 @@ func (router *Router) requireAuth(w http.ResponseWriter, r *http.Request) bool {
 func (router *Router) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
 	snap := router.state.Snapshot()
 	requireAuth := snap.Settings.Auth.RequireAuth
-	provider := snap.Settings.CoreProxy.AuthProvider
-	if provider == "" {
-		if snap.Settings.CoreProxy.AutheliaEnabled {
-			provider = system.AuthProviderAuthelia
-		} else {
-			provider = system.AuthProviderNone
-		}
-	}
+	provider := system.NormalizeCoreProxy(snap.Settings.CoreProxy).AuthProvider
 	if router.auth == nil {
 		writeJSON(w, http.StatusOK, authStatusResponse{
 			Initialized:   false,

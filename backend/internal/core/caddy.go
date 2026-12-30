@@ -75,13 +75,13 @@ func RenderCaddyfile(state system.State, apiAddr string) string {
 	b.WriteString("}\n\n")
 
 	// Resolve SSO provider settings (managed Authelia or user-provided external forward_auth).
-	ssoAddr, ssoURI, ssoHeaders, ssoPortalDomain := resolveSSOConfig(state.Settings.CoreProxy)
+	ssoAddr, ssoURI, ssoHeaders := resolveSSOConfig(state.Settings.CoreProxy)
 	ssoEnabled := ssoAddr != ""
 
 	// Primary Homestead Manager UI + API.
 	fmt.Fprintf(&b, "https://%s.local {\n", serverName)
 	b.WriteString("\ttls internal\n")
-	if (state.Settings.CoreProxy.AutheliaEnabled || state.Settings.CoreProxy.AuthProvider == system.AuthProviderAuthelia) && ssoPortalDomain == "" {
+	if state.Settings.CoreProxy.AutheliaEnabled || state.Settings.CoreProxy.AuthProvider == system.AuthProviderAuthelia {
 		// Serve Authelia on the same single-label .local hostname so browsers and
 		// Linux nss-mdns (mdns4_minimal) resolve it reliably without multi-label .local issues.
 		b.WriteString("\thandle /auth {\n")
@@ -126,21 +126,6 @@ func RenderCaddyfile(state system.State, apiAddr string) string {
 	fmt.Fprintf(&b, "\tredir https://%s.local{uri} 302\n", serverName)
 	b.WriteString("}\n")
 
-	// External SSO portal subdomain redirect/route (built-in Authelia runs under /auth).
-	if state.Settings.CoreProxy.AuthProvider == system.AuthProviderExternal && ssoPortalDomain != "" {
-		b.WriteString("\n")
-		fmt.Fprintf(&b, "https://%s.%s.local {\n", ssoPortalDomain, serverName)
-		b.WriteString("\ttls internal\n")
-		fmt.Fprintf(&b, "\treverse_proxy %s {\n", AutheliaAddr)
-		b.WriteString("\t\theader_up X-Real-IP {remote_host}\n")
-		b.WriteString("\t\theader_up X-Forwarded-Proto {scheme}\n")
-		b.WriteString("\t}\n")
-		b.WriteString("}\n\n")
-		fmt.Fprintf(&b, "http://%s.%s.local {\n", ssoPortalDomain, serverName)
-		b.WriteString("\tredir https://{host}{uri} 302\n")
-		b.WriteString("}\n")
-	}
-
 	// Isolated app routes sorted deterministically by app name.
 	appNames := make([]string, 0, len(state.Apps))
 	for name := range state.Apps {
@@ -174,10 +159,10 @@ func RenderCaddyfile(state system.State, apiAddr string) string {
 	return b.String()
 }
 
-func resolveSSOConfig(core system.CoreProxySettings) (addr, uri string, headers []string, portal string) {
+func resolveSSOConfig(core system.CoreProxySettings) (addr, uri string, headers []string) {
 	defaultHeaders := []string{"Remote-User", "Remote-Groups", "Remote-Name", "Remote-Email"}
 	if core.AutheliaEnabled || core.AuthProvider == system.AuthProviderAuthelia {
-		return AutheliaAddr, "/auth/api/authz/forward-auth", defaultHeaders, ""
+		return AutheliaAddr, "/auth/api/authz/forward-auth", defaultHeaders
 	}
 	if core.AuthProvider == system.AuthProviderExternal && core.ExternalSSO != nil && strings.TrimSpace(core.ExternalSSO.ForwardAuthAddr) != "" {
 		addr = strings.TrimSpace(core.ExternalSSO.ForwardAuthAddr)
@@ -189,10 +174,9 @@ func resolveSSOConfig(core system.CoreProxySettings) (addr, uri string, headers 
 		if len(headers) == 0 {
 			headers = defaultHeaders
 		}
-		portal = strings.TrimSpace(core.ExternalSSO.PortalDomain)
-		return addr, uri, headers, portal
+		return addr, uri, headers
 	}
-	return "", "", nil, ""
+	return "", "", nil
 }
 
 func writeForwardAuth(b *strings.Builder, addr, uri string, headers []string, indent string) {

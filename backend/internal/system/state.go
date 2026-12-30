@@ -73,7 +73,6 @@ var dayDurationPattern = regexp.MustCompile(`^(\d+)d$`)
 type ExternalSSOConfig struct {
 	ForwardAuthAddr string   `json:"forward_auth_addr,omitempty"`
 	ForwardAuthURI  string   `json:"forward_auth_uri,omitempty"`
-	PortalDomain    string   `json:"portal_domain,omitempty"`
 	CopyHeaders     []string `json:"copy_headers,omitempty"`
 	ManagerGroup    string   `json:"manager_group,omitempty"`
 	AdminPortalURL  string   `json:"admin_portal_url,omitempty"`

@@ -28,7 +28,6 @@ export type AuthProvider = 'authelia' | 'external' | 'none';
 export interface ExternalSSOConfig {
   readonly forward_auth_addr?: string;
   readonly forward_auth_uri?: string;
-  readonly portal_domain?: string;
   readonly copy_headers?: readonly string[];
   readonly manager_group?: string;
   readonly admin_portal_url?: string;
