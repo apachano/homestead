@@ -1,9 +1,10 @@
 [server]
 listen_address = '127.0.0.1'
 port_http = 9091
-scheme = 'https'
+scheme = 'http'
 pub_url = 'rauthy.local'
 proxy_mode = true
+trusted_proxies = ['127.0.0.1/32']
 
 [database]
 hiqlite = true
@@ -22,6 +23,11 @@ key_active = 'hs1'
 [access]
 cookie_mode = 'host'
 cookie_set_path = true
+
+[webauthn]
+rp_id = 'rauthy.local'
+rp_name = 'Homestead'
+rp_origin = 'https://rauthy.local:443'
 
 [bootstrap]
 admin_email = '${HOMESTEAD_BOOTSTRAP_EMAIL}'
