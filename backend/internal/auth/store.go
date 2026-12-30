@@ -175,6 +175,9 @@ func (s *Store) Login(password, clientIP, userAgent string) (string, SessionInfo
 	if s.data.PasswordHash == "" {
 		return "", SessionInfo{}, ErrNotInitialized
 	}
+	if subtle.ConstantTimeCompare([]byte(s.data.PasswordHash), []byte(storedHash)) != 1 {
+		return "", SessionInfo{}, ErrInvalidCredentials
+	}
 	prev := s.cloneData()
 	now := s.now().UTC()
 	s.pruneExpiredLocked(now)
@@ -275,6 +278,9 @@ func (s *Store) ChangePassword(currentPassword, newPassword, keepSessionID strin
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.data.PasswordHash == "" || subtle.ConstantTimeCompare([]byte(s.data.PasswordHash), []byte(storedHash)) != 1 {
+		return ErrInvalidCredentials
+	}
 	prev := s.cloneData()
 	s.data.PasswordHash = nextHash
 	s.data.UpdatedAt = s.now().UTC()

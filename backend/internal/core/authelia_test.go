@@ -84,8 +84,18 @@ func TestAutheliaRenderFilesAndOptInForwardAuth(t *testing.T) {
 		t.Fatalf("session_secret perm = %o, want 600", stat.Mode().Perm())
 	}
 	firstSecret, _ := os.ReadFile(secretPath)
+	if err := os.Chmod(secretPath, 0o644); err != nil {
+		t.Fatal(err)
+	}
 	if err := m.EnableAuthelia(context.Background()); err != nil {
 		t.Fatalf("EnableAuthelia failed: %v", err)
+	}
+	repaired, err := os.Stat(secretPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if repaired.Mode().Perm() != 0o600 {
+		t.Fatalf("expected existing secret permissions repaired to 600, got %o", repaired.Mode().Perm())
 	}
 	secondSecret, _ := os.ReadFile(secretPath)
 	if string(firstSecret) != string(secondSecret) {
@@ -99,5 +109,29 @@ func TestAutheliaRenderFilesAndOptInForwardAuth(t *testing.T) {
 	}
 	if store.Snapshot().Settings.CoreProxy.AutheliaEnabled {
 		t.Fatal("expected AutheliaEnabled=false after DisableAuthelia")
+	}
+
+	// DisableAuthelia restarts Authelia if state persistence fails after compose down.
+	var cmds []string
+	m.runCmd = func(_ context.Context, _ string, args ...string) error {
+		cmds = append(cmds, strings.Join(args, " "))
+		return nil
+	}
+	if err := m.EnableAuthelia(context.Background()); err != nil {
+		t.Fatalf("re-enable Authelia failed: %v", err)
+	}
+	statePath := filepath.Join(dataDir, "state.json")
+	if err := os.Remove(statePath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(statePath, "blocker"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cmds = nil
+	if err := m.DisableAuthelia(context.Background()); err == nil {
+		t.Fatal("expected DisableAuthelia error when state save fails")
+	}
+	if len(cmds) != 2 || cmds[0] != "down" || cmds[1] != "up -d" {
+		t.Fatalf("expected down+restart rollback on DisableAuthelia save failure, got %v", cmds)
 	}
 }

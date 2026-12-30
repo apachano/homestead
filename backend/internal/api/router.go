@@ -590,17 +590,24 @@ func (router *Router) handleDeleteImport(w http.ResponseWriter, r *http.Request)
 // or delegates a single-container Homestead app deletion to compose.Manager.
 func (router *Router) handleDeleteContainer(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	if router.state.Snapshot().Settings.SafeMode && router.containerList != nil {
-		if containers, listErr := router.containerList.List(r.Context()); listErr == nil {
-			for _, c := range containers {
-				if c.ID == id || strings.HasPrefix(c.ID, id) {
-					name := strings.TrimPrefix(c.Name, "/")
-					if name == core.CaddyContainerName || name == core.AutheliaContainerName {
-						writeServiceError(w, http.StatusForbidden, "Safe Mode protects "+name+"; turn off Safe Mode in Settings -> Security & Core to remove it")
-						return
-					}
-					break
+	if router.state.Snapshot().Settings.SafeMode {
+		if router.containerList == nil {
+			writeServiceError(w, http.StatusServiceUnavailable, "could not verify Safe Mode container protection")
+			return
+		}
+		containers, listErr := router.containerList.List(r.Context())
+		if listErr != nil {
+			writeDockerError(w, listErr, "could not verify Safe Mode container protection", "container_id", id)
+			return
+		}
+		for _, c := range containers {
+			if c.ID == id || strings.HasPrefix(c.ID, id) {
+				name := strings.TrimPrefix(c.Name, "/")
+				if name == core.CaddyContainerName || name == core.AutheliaContainerName {
+					writeServiceError(w, http.StatusForbidden, "Safe Mode protects "+name+"; turn off Safe Mode in Settings -> Security & Core to remove it")
+					return
 				}
+				break
 			}
 		}
 	}

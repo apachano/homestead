@@ -111,6 +111,9 @@ func (m *Manager) WriteAutheliaFiles(serverName string) error {
 		if err := os.MkdirAll(sub, 0o700); err != nil {
 			return fmt.Errorf("create authelia dir %s: %w", sub, err)
 		}
+		if err := os.Chmod(sub, 0o700); err != nil {
+			return fmt.Errorf("secure authelia dir %s: %w", sub, err)
+		}
 	}
 	for _, name := range []string{"session_secret", "storage_key", "jwt_secret"} {
 		if err := ensureSecretFile(filepath.Join(secretsDir, name)); err != nil {
@@ -122,6 +125,12 @@ func (m *Manager) WriteAutheliaFiles(serverName string) error {
 		if err := writeFileAtomic(usersPath, []byte("users: {}\n"), 0o600); err != nil {
 			return fmt.Errorf("write authelia users database: %w", err)
 		}
+	} else if err == nil {
+		if chmodErr := os.Chmod(usersPath, 0o600); chmodErr != nil {
+			return fmt.Errorf("secure authelia users database: %w", chmodErr)
+		}
+	} else {
+		return err
 	}
 	if err := writeFileAtomic(filepath.Join(dir, "configuration.yml"), []byte(RenderAutheliaConfig(serverName)), 0o600); err != nil {
 		return fmt.Errorf("write authelia config: %w", err)
@@ -158,19 +167,28 @@ func (m *Manager) EnableAuthelia(ctx context.Context) error {
 }
 
 // DisableAuthelia stops the Authelia container (preserving user DB and secrets) and persists authelia_enabled=false.
+// If state persistence fails after stopping Authelia, it restores the container to match authelia_enabled=true.
 func (m *Manager) DisableAuthelia(ctx context.Context) error {
 	m.mu.Lock()
 	dir := AutheliaDir(m.cfg.DataDir)
+	stoppedAuthelia := false
 	if _, err := os.Stat(AutheliaComposePath(m.cfg.DataDir)); err == nil {
 		if err := m.runCmd(ctx, dir, "down"); err != nil {
 			m.mu.Unlock()
 			return fmt.Errorf("stop Authelia container: %w", err)
 		}
+		stoppedAuthelia = true
 	}
 	enabled := false
 	if _, err := m.state.UpdateCoreProxy(system.CoreProxyPatch{AutheliaEnabled: &enabled}); err != nil {
+		if stoppedAuthelia {
+			if upErr := m.runCmd(context.Background(), dir, "up", "-d"); upErr != nil {
+				m.mu.Unlock()
+				return fmt.Errorf("persist authelia_enabled=false (%w) and restart Authelia (%v)", err, upErr)
+			}
+		}
 		m.mu.Unlock()
-		return err
+		return fmt.Errorf("persist authelia_enabled=false: %w", err)
 	}
 	m.mu.Unlock()
 	m.SyncConfig(m.state.Snapshot())
@@ -179,6 +197,9 @@ func (m *Manager) DisableAuthelia(ctx context.Context) error {
 
 func ensureSecretFile(path string) error {
 	if _, err := os.Stat(path); err == nil {
+		if chmodErr := os.Chmod(path, 0o600); chmodErr != nil {
+			return fmt.Errorf("secure secret %s: %w", filepath.Base(path), chmodErr)
+		}
 		return nil
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err

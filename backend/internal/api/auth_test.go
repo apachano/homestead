@@ -2,7 +2,9 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -10,7 +12,23 @@ import (
 	"time"
 
 	"homestead/internal/auth"
+	"homestead/internal/docker"
 )
+
+type stubContainerListAndDelete struct {
+	containers []docker.Container
+	listErr    error
+	deleted    int
+}
+
+func (s *stubContainerListAndDelete) List(context.Context) ([]docker.Container, error) {
+	return s.containers, s.listErr
+}
+
+func (s *stubContainerListAndDelete) Delete(context.Context, string) (docker.DeleteResult, error) {
+	s.deleted++
+	return docker.DeleteResult{}, nil
+}
 
 func TestAuthEndpointsMiddlewareCookiesAndRateLimit(t *testing.T) {
 	router, _ := newSettingsTestRouter(t, true)
@@ -138,5 +156,33 @@ func TestAuthEndpointsMiddlewareCookiesAndRateLimit(t *testing.T) {
 	}
 	if rec := doReq(http.MethodGet, "/api/apps", "", sessionCookie, nil); rec.Code != http.StatusUnauthorized {
 		t.Fatalf("expected 401 after logout, got %d", rec.Code)
+	}
+}
+
+func TestSafeModeDeleteContainerFailsClosed(t *testing.T) {
+	router, _ := newSettingsTestRouter(t, true)
+	router.lanAccess = newFakeLANAccess(t)
+	stub := &stubContainerListAndDelete{
+		listErr: errors.New("docker api down"),
+	}
+	router.containerList = stub
+	router.containerDeleter = stub
+
+	req := httptest.NewRequest(http.MethodDelete, "/api/containers/abc123", nil)
+	req.Host = "homestead.local"
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code == http.StatusAccepted || stub.deleted != 0 {
+		t.Fatalf("Safe Mode should fail closed when inventory lookup fails: code=%d deleted=%d", rec.Code, stub.deleted)
+	}
+
+	// Safe Mode blocks deleting homestead-caddy when lookup succeeds.
+	stub.listErr = nil
+	stub.containers = []docker.Container{{ID: "abc123def", Name: "homestead-caddy"}}
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden || stub.deleted != 0 {
+		t.Fatalf("expected 403 protecting homestead-caddy: code=%d deleted=%d", rec.Code, stub.deleted)
 	}
 }

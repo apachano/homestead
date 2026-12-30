@@ -176,16 +176,31 @@ func (m *Manager) Disable(ctx context.Context) error {
 	defer m.mu.Unlock()
 
 	dir := CaddyDir(m.cfg.DataDir)
+	stoppedCaddy := false
 	if _, err := os.Stat(ComposePath(m.cfg.DataDir)); err == nil {
 		if err := m.runCmd(ctx, dir, "down"); err != nil {
 			return fmt.Errorf("stop Caddy container: %w", err)
 		}
+		stoppedCaddy = true
 	}
 	enabled := false
 	if _, err := m.state.UpdateCoreProxy(system.CoreProxyPatch{
 		Enabled: &enabled,
 	}); err != nil {
-		return err
+		if stoppedCaddy {
+			if upErr := m.runCmd(context.Background(), dir, "up", "-d"); upErr != nil {
+				slog.Error("could not restart Caddy after disable state save failure; falling back to built-in proxy", "error", upErr)
+				m.rollbackGoProxy()
+				return fmt.Errorf("persist disabled core proxy state (%w) and restart Caddy (%v)", err, upErr)
+			}
+			if probeErr := m.probe(context.Background()); probeErr != nil {
+				slog.Error("Caddy failed readiness after disable state save failure; falling back to built-in proxy", "error", probeErr)
+				_ = m.runCmd(context.Background(), dir, "down")
+				m.rollbackGoProxy()
+				return fmt.Errorf("persist disabled core proxy state (%w) and verify Caddy (%v)", err, probeErr)
+			}
+		}
+		return fmt.Errorf("persist disabled core proxy state: %w", err)
 	}
 	if m.onStart != nil {
 		if err := m.onStart(); err != nil {

@@ -275,4 +275,19 @@ func TestManagerTransactionalEnableDisableAndReloadRollback(t *testing.T) {
 	if startedGo != 1 || len(commands) != 2 || commands[0] != "up -d" || commands[1] != "down" {
 		t.Fatalf("expected rollback on state persistence failure: started=%d cmds=%v", startedGo, commands)
 	}
+
+	// 7. Disable restores Caddy when persisting enabled=false fails (and falls back to Go proxy if Caddy cannot restart).
+	commands = nil
+	startedGo = 0
+	m.runCmd = func(_ context.Context, _ string, args ...string) error {
+		commands = append(commands, strings.Join(args, " "))
+		return nil
+	}
+	m.probe = func(context.Context) error { return nil }
+	if err := m.Disable(context.Background()); err == nil {
+		t.Fatal("expected Disable error when state persistence fails")
+	}
+	if startedGo != 0 || len(commands) != 2 || commands[0] != "down" || commands[1] != "up -d" {
+		t.Fatalf("expected Caddy restored on Disable state save failure: started=%d cmds=%v", startedGo, commands)
+	}
 }
