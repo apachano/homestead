@@ -7,33 +7,49 @@ experience required while also allowing flexibility for experienced hosters.
 
 ## How it works
 
-The manager runs as a native host process. It serves
-the web interface and API, and is intended to own the host's HTTP and mDNS
-listeners. The only Homestead component running in Docker is a
-`docker-socket-proxy` container, exposed to the host on loopback at
-`127.0.0.1:2375`. The manager communicates with Docker through that proxy rather
-than mounting the Docker socket.
+The manager runs as a native host process on loopback `127.0.0.1:8080`, serving
+the embedded SolidJS/TypeScript web UI and API. It embeds an RFC 6762 IPv4 mDNS
+responder (UDP `:5353`, hot-reloaded on server rename and app changes) and
+communicates with Docker strictly through a loopback `docker-socket-proxy`
+container at `127.0.0.1:2375` — never mounting the Docker socket.
 
-The web application is built with SolidJS and TypeScript and embedded in the Go
-binary. Application lifecycle operations use the Docker Compose CLI. State is
-stored in the configured data directory on the host.
+Core infrastructure services managed via Docker Compose (with
+`io.appliance.managed="true"`, `no-new-privileges:true`, and zero
+`docker.sock` mount):
+
+- **Caddy (`homestead-caddy`, `caddy:2.10-alpine`)** — file-based reverse proxy
+  owning `:80`/`:443` with local HTTPS (`tls internal`), routing
+  `https://<server>.local` to Manager and keeping apps isolated on
+  `https://<app>.local`.
+- **Authelia (`homestead-authelia`, `authelia/authelia:4.39`)** — optional SSO
+  service providing WebAuthn Passkeys, TOTP/2FA, and multi-user sessions as
+  opt-in Caddy `forward_auth` per `<app>.local` app.
+
+Authentication is intentionally two-layer: Manager itself uses a minimal,
+self-contained single-admin account (**Argon2id** hash in `0600` `auth.json` +
+opaque SHA-256-hashed session cookies + rate limiting + `-reset-auth` SSH
+recovery) with **no** dependency on Docker or Authelia.
 
 ## Current status
 
-The current implementation includes the dashboard, path-based navigation on
-`<server>.local` (default `homestead.local`; installed apps remain isolated on
-`<app>.local`), a categorized **Settings** page (server rename with inline URL
-confirmation, persisted dark/light theme, release channel, live update check
-intervals, banner toggle, and read-only network/system info), a Go API with
-schema v2 `state.json` persistence, structured JSON logging, Compose lifecycle
-operations (deploy, start/stop/restart, image refresh updates, Marketplace
-upgrades with rollback, and delete with ownership disclosures), and a
-deny-by-default Compose policy. The dashboard also discovers running and
-stopped Docker containers from any origin; foreign containers can be started,
-stopped, restarted, inspected, or explicitly imported. Selecting any app or
-container opens a unified details modal with configuration/details, Compose
-view/editor, and container-filterable logs. The socket proxy, native manager
-build, and Ed25519-signed self-updater can be tested locally.
+The current implementation (`v0.4.0`) includes:
+
+- **Security & Core:** `Safe Mode` (default ON, protects managed core
+  containers from accidental deletion/drift), managed Caddy HTTPS + `/ca` root
+  certificate download and OS trust guide (iOS, Android, macOS, Windows, Linux),
+  embedded RFC 6762 mDNS responder, local Argon2id admin auth with first-run
+  password setup, session management, rate limiting, and opt-in Authelia SSO.
+- **Navigation & Settings:** path-based navigation on `<server>.local` (default
+  `homestead.local`; legacy `settings.<server>.local` redirects `302`; apps stay
+  isolated on `<app>.local`), Discord-style **Settings** (**Server Name**,
+  **Theme**, **Updates**, **Security & Core**, **Network & Access**, **System
+  Info**), and schema v3 `state.json` persistence.
+- **Container & App Lifecycle:** Compose deploy/start/stop/restart/update/delete,
+  Marketplace installs & upgrades with rollback, unified details/Compose/logs
+  modal, foreign container discovery & import, and a deny-by-default Compose
+  policy.
+- **Self-Updates:** Ed25519-signed `homestead-updater` helper with automatic
+  health-check rollback.
 
 This is an early implementation, not yet the complete Phase 1 feature set.
 Marketplace entries are loaded from a local JSON catalog and installed through
