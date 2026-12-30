@@ -624,8 +624,8 @@ export function SettingsPage(props: SettingsPageProps): JSX.Element {
                     <p class={sharedStyles.eyebrow}>System</p>
                     <h2>Security &amp; Core</h2>
                     <p>
-                      Manage Safe Mode, core Caddy/Authelia services, local admin password, active
-                      sessions, and local HTTPS root CA trust.
+                      Manage Safe Mode, core Caddy/Rauthy services, recovery code, active sessions,
+                      and local HTTPS root CA trust.
                     </p>
                   </header>
                   <SecurityCorePanel

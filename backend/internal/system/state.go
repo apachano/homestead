@@ -58,8 +58,8 @@ const (
 	// ProxyModeExternal leaves :80/:443 free for a user-managed reverse proxy (e.g. Traefik/NPM).
 	ProxyModeExternal = "external"
 
-	// AuthProviderAuthelia runs Homestead's managed Authelia container for Passkeys, 2FA, and SSO.
-	AuthProviderAuthelia = "authelia"
+	// AuthProviderRauthy runs Homestead's managed Rauthy container for OIDC, Passkeys, and forward_auth SSO.
+	AuthProviderRauthy = "rauthy"
 	// AuthProviderExternal delegates forward_auth SSO to a user-managed provider (e.g. Authentik).
 	AuthProviderExternal = "external"
 	// AuthProviderNone disables household SSO (Manager local admin login remains active).
@@ -151,12 +151,13 @@ type ExternalSSOConfig struct {
 // CoreProxySettings records ownership, generic target metadata, provider modes, and drift state.
 type CoreProxySettings struct {
 	Enabled            bool               `json:"enabled"`
-	AutheliaEnabled    bool               `json:"authelia_enabled,omitempty"`
+	SSOEnabled         bool               `json:"sso_enabled,omitempty"`
 	ProxyMode          string             `json:"proxy_mode,omitempty"`
 	AuthProvider       string             `json:"auth_provider,omitempty"`
 	AppID              string             `json:"app_id,omitempty"`
 	Adapter            string             `json:"adapter,omitempty"`
 	AdminURL           string             `json:"admin_url,omitempty"`
+	SSOAppID           string             `json:"sso_app_id,omitempty"`
 	TrustLoopbackProxy bool               `json:"trust_loopback_proxy,omitempty"`
 	ExternalSSO        *ExternalSSOConfig `json:"external_sso,omitempty"`
 	Decoupled          bool               `json:"decoupled"`
@@ -176,16 +177,16 @@ func NormalizeCoreProxy(core CoreProxySettings) CoreProxySettings {
 		}
 	}
 	switch core.AuthProvider {
-	case AuthProviderAuthelia, AuthProviderExternal, AuthProviderNone:
+	case AuthProviderRauthy, AuthProviderExternal, AuthProviderNone:
 	default:
-		if core.AutheliaEnabled {
-			core.AuthProvider = AuthProviderAuthelia
+		if core.SSOEnabled {
+			core.AuthProvider = AuthProviderRauthy
 		} else {
 			core.AuthProvider = AuthProviderNone
 		}
 	}
 	core.Enabled = core.ProxyMode == ProxyModeCaddy
-	core.AutheliaEnabled = core.AuthProvider == AuthProviderAuthelia
+	core.SSOEnabled = core.AuthProvider == AuthProviderRauthy
 	return core
 }
 
@@ -225,12 +226,13 @@ type SettingsPatch struct {
 // CoreProxyPatch describes an update to managed core proxy ownership and mode fields.
 type CoreProxyPatch struct {
 	Enabled            *bool
-	AutheliaEnabled    *bool
+	SSOEnabled         *bool
 	ProxyMode          *string
 	AuthProvider       *string
 	AppID              *string
 	Adapter            *string
 	AdminURL           *string
+	SSOAppID           *string
 	TrustLoopbackProxy *bool
 	ExternalSSO        *ExternalSSOConfig
 	ClearExternalSSO   bool
@@ -263,10 +265,10 @@ func DefaultSettings() Settings {
 		DefaultTheme:                 DefaultThemeDark,
 		SafeMode:                     true,
 		CoreProxy: CoreProxySettings{
-			Enabled:         true,
-			AutheliaEnabled: true,
-			ProxyMode:       ProxyModeCaddy,
-			AuthProvider:    AuthProviderAuthelia,
+			Enabled:      true,
+			SSOEnabled:   true,
+			ProxyMode:    ProxyModeCaddy,
+			AuthProvider: AuthProviderRauthy,
 		},
 		Auth: AuthSettings{
 			Initialized: false,
@@ -496,13 +498,13 @@ func NewStateStore(path string) (*StateStore, error) {
 	if err := json.Unmarshal(data, &store.state); err != nil {
 		return nil, fmt.Errorf("decode state: %w", err)
 	}
-	// Migrate pre-v3 stores safely without unexpectedly swapping :80 or starting Authelia.
-	// Safe Mode starts off because it requires managed Caddy + Authelia to be active.
+	// Migrate pre-v3 stores safely without unexpectedly swapping :80 or starting Rauthy.
+	// Safe Mode starts off because it requires managed Caddy + Rauthy to be active.
 	migrated := store.state.SchemaVersion < CurrentSchemaVersion
 	if store.state.SchemaVersion < 3 {
 		store.state.Settings.SafeMode = false
 		store.state.Settings.CoreProxy.Enabled = false
-		store.state.Settings.CoreProxy.AutheliaEnabled = false
+		store.state.Settings.CoreProxy.SSOEnabled = false
 		store.state.Settings.CoreProxy.ProxyMode = ProxyModeBuiltin
 		store.state.Settings.CoreProxy.AuthProvider = AuthProviderNone
 		store.state.Settings.Auth.RequireAuth = true
@@ -607,13 +609,13 @@ func (store *StateStore) UpdateCoreProxy(patch CoreProxyPatch) (CoreProxySetting
 		}
 		store.state.Settings.CoreProxy.Enabled = *patch.Enabled
 	}
-	if patch.AutheliaEnabled != nil {
-		if *patch.AutheliaEnabled {
-			store.state.Settings.CoreProxy.AuthProvider = AuthProviderAuthelia
-		} else if store.state.Settings.CoreProxy.AuthProvider == AuthProviderAuthelia || store.state.Settings.CoreProxy.AuthProvider == "" {
+	if patch.SSOEnabled != nil {
+		if *patch.SSOEnabled {
+			store.state.Settings.CoreProxy.AuthProvider = AuthProviderRauthy
+		} else if store.state.Settings.CoreProxy.AuthProvider == AuthProviderRauthy || store.state.Settings.CoreProxy.AuthProvider == "" {
 			store.state.Settings.CoreProxy.AuthProvider = AuthProviderNone
 		}
-		store.state.Settings.CoreProxy.AutheliaEnabled = *patch.AutheliaEnabled
+		store.state.Settings.CoreProxy.SSOEnabled = *patch.SSOEnabled
 	}
 	if patch.ProxyMode != nil {
 		store.state.Settings.CoreProxy.ProxyMode = *patch.ProxyMode
@@ -629,6 +631,9 @@ func (store *StateStore) UpdateCoreProxy(patch CoreProxyPatch) (CoreProxySetting
 	}
 	if patch.AdminURL != nil {
 		store.state.Settings.CoreProxy.AdminURL = *patch.AdminURL
+	}
+	if patch.SSOAppID != nil {
+		store.state.Settings.CoreProxy.SSOAppID = *patch.SSOAppID
 	}
 	if patch.TrustLoopbackProxy != nil {
 		store.state.Settings.CoreProxy.TrustLoopbackProxy = *patch.TrustLoopbackProxy

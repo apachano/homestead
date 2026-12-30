@@ -18,7 +18,7 @@ import (
 	"homestead/internal/system"
 )
 
-//go:embed catalog/caddy/manifest.json catalog/caddy/docker-compose.yml
+//go:embed catalog/caddy/manifest.json catalog/caddy/docker-compose.yml catalog/rauthy/manifest.json catalog/rauthy/docker-compose.yml catalog/rauthy/config.toml
 var coreCatalog embed.FS
 
 var secretNamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_]{0,31}$`)

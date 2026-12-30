@@ -1,0 +1,33 @@
+[server]
+listen_address = '127.0.0.1'
+port_http = 9091
+scheme = 'https'
+pub_url = '${HOMESTEAD_DOMAIN}'
+proxy_mode = true
+
+[database]
+hiqlite = true
+
+[cluster]
+node_id = 1
+nodes = ["1 127.0.0.1:8100 127.0.0.1:8200"]
+data_dir = '/app/data'
+
+[encryption]
+keys = ['${HOMESTEAD_SECRET_ENC_KEY}']
+key_active = 'hs1'
+
+[access]
+cookie_mode = 'secure'
+cookie_set_path = false
+
+[auth_headers]
+enable = true
+user = 'Remote-User'
+roles = 'Remote-Roles'
+groups = 'Remote-Groups'
+email = 'Remote-Email'
+
+[bootstrap]
+admin_email = '${HOMESTEAD_BOOTSTRAP_EMAIL}'
+${HOMESTEAD_BOOTSTRAP_PASSWORD_LINE}

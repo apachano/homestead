@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@solidjs/testing-library';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@solidjs/testing-library';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const api = vi.hoisted(() => ({
@@ -16,13 +16,11 @@ const api = vi.hoisted(() => ({
 const authApi = vi.hoisted(() => ({
   changeAdminPassword: vi.fn(),
   decoupleCoreProxy: vi.fn(),
-  disableAuthelia: vi.fn(),
-  disableCoreProxy: vi.fn(),
-  enableAuthelia: vi.fn(),
   enableCoreProxy: vi.fn(),
   enableSafeMode: vi.fn(),
   getCoreStatus: vi.fn(),
   listSessions: vi.fn(),
+  regenerateRecoveryCode: vi.fn(),
   revokeOtherSessions: vi.fn(),
   revokeSession: vi.fn(),
   updateCoreModes: vi.fn(),
@@ -37,9 +35,9 @@ const baseCore = {
   safe_mode: true,
   core_proxy: {
     enabled: true,
-    authelia_enabled: true,
+    sso_enabled: true,
     proxy_mode: 'caddy',
-    auth_provider: 'authelia',
+    auth_provider: 'rauthy',
     decoupled: false,
   },
   auth: {
@@ -80,13 +78,12 @@ describe('SecurityCorePanel', () => {
     vi.clearAllMocks();
   });
 
-  it('requires confirmation before turning off Safe Mode and locks core controls while on', async () => {
+  it('hides Reverse Proxy and Household SSO cards while Safe Mode is on and confirms turning it off', async () => {
     render(() => <SecurityCorePanel />);
     const toggle = await screen.findByRole('switch', { name: 'Safe Mode' });
     expect(screen.queryByRole('region', { name: 'Reverse Proxy' })).toBeNull();
-    expect(
-      (screen.getByRole('button', { name: 'Disable Authelia' }) as HTMLButtonElement).disabled,
-    ).toBe(true);
+    expect(screen.queryByRole('region', { name: 'Household SSO' })).toBeNull();
+    expect(screen.getByRole('region', { name: 'Break-Glass Recovery Code' })).toBeTruthy();
 
     fireEvent.click(toggle);
     expect(api.updateSettings).not.toHaveBeenCalled();
@@ -105,7 +102,7 @@ describe('SecurityCorePanel', () => {
       safe_mode: false,
       core_proxy: {
         enabled: false,
-        authelia_enabled: false,
+        sso_enabled: false,
         proxy_mode: 'external',
         auth_provider: 'external',
         decoupled: false,
@@ -130,9 +127,9 @@ describe('SecurityCorePanel', () => {
       safe_mode: false,
       core_proxy: {
         enabled: true,
-        authelia_enabled: true,
+        sso_enabled: true,
         proxy_mode: 'caddy',
-        auth_provider: 'authelia',
+        auth_provider: 'rauthy',
         decoupled: false,
       },
     };
@@ -143,8 +140,9 @@ describe('SecurityCorePanel', () => {
     });
 
     render(() => <SecurityCorePanel />);
-    const caddyRadio = await screen.findByRole('radio', { name: /Default/ });
-    const fallbackRadio = screen.getByRole('radio', { name: /Fallback/ });
+    const proxyRegion = await screen.findByRole('region', { name: 'Reverse Proxy' });
+    const caddyRadio = within(proxyRegion).getByRole('radio', { name: /Default/ });
+    const fallbackRadio = within(proxyRegion).getByRole('radio', { name: /Fallback/ });
     expect(caddyRadio.getAttribute('aria-checked')).toBe('true');
     expect(fallbackRadio.getAttribute('aria-checked')).toBe('false');
     expect(screen.queryByRole('button', { name: 'Disable Caddy' })).toBeNull();
@@ -178,9 +176,9 @@ describe('SecurityCorePanel', () => {
         safe_mode: false,
         core_proxy: {
           enabled: true,
-          authelia_enabled: true,
+          sso_enabled: true,
           proxy_mode: 'caddy',
-          auth_provider: 'authelia',
+          auth_provider: 'rauthy',
           decoupled: false,
         },
       };
@@ -216,9 +214,9 @@ describe('SecurityCorePanel', () => {
         safe_mode: false,
         core_proxy: {
           enabled: true,
-          authelia_enabled: true,
+          sso_enabled: true,
           proxy_mode: 'caddy',
-          auth_provider: 'authelia',
+          auth_provider: 'rauthy',
           decoupled: false,
         },
       };
@@ -254,9 +252,9 @@ describe('SecurityCorePanel', () => {
         safe_mode: false,
         core_proxy: {
           enabled: true,
-          authelia_enabled: true,
+          sso_enabled: true,
           proxy_mode: 'caddy',
-          auth_provider: 'authelia',
+          auth_provider: 'rauthy',
           decoupled: false,
         },
       };
@@ -264,7 +262,8 @@ describe('SecurityCorePanel', () => {
       authApi.updateCoreModes.mockRejectedValue(new TypeError('Failed to fetch'));
 
       render(() => <SecurityCorePanel />);
-      const externalRadio = await screen.findByRole('radio', { name: /Self-Managed/ });
+      const proxyRegion = await screen.findByRole('region', { name: 'Reverse Proxy' });
+      const externalRadio = within(proxyRegion).getByRole('radio', { name: /Self-Managed/ });
       fireEvent.click(externalRadio);
       fireEvent.click(screen.getByRole('button', { name: 'Pause Caddy (keep container)' }));
 
@@ -275,5 +274,37 @@ describe('SecurityCorePanel', () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  it('prompts Pause/Delete when switching Household SSO off Rauthy and regenerates recovery code', async () => {
+    const offState = {
+      ...baseCore,
+      safe_mode: false,
+      core_proxy: {
+        enabled: true,
+        sso_enabled: true,
+        proxy_mode: 'caddy',
+        auth_provider: 'rauthy',
+        decoupled: false,
+      },
+    };
+    authApi.getCoreStatus.mockResolvedValue(offState);
+    authApi.updateCoreModes.mockResolvedValue({
+      ...offState,
+      core_proxy: { ...offState.core_proxy, sso_enabled: false, auth_provider: 'none' },
+    });
+    authApi.regenerateRecoveryCode.mockResolvedValue('ABCD-EFGH-JKLM-NPQR');
+
+    render(() => <SecurityCorePanel />);
+    const offRadio = await screen.findByRole('radio', { name: /Off/ });
+    fireEvent.click(offRadio);
+    expect(screen.getByRole('dialog', { name: 'Confirm SSO mode change' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Pause Rauthy (keep container)' }));
+    await waitFor(() => {
+      expect(authApi.updateCoreModes).toHaveBeenCalledWith({
+        auth_provider: 'none',
+        previous_auth_action: 'stop',
+      });
+    });
   });
 });

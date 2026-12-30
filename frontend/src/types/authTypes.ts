@@ -22,7 +22,7 @@ export interface AuthSession {
 export type ProxyMode = 'caddy' | 'builtin' | 'external';
 
 /** Explicit household SSO provider mode. */
-export type AuthProvider = 'authelia' | 'external' | 'none';
+export type AuthProvider = 'rauthy' | 'external' | 'none';
 
 /** Optional minimal forward_auth configuration for external SSO providers (e.g. Authentik). */
 export interface ExternalSSOConfig {
@@ -33,12 +33,16 @@ export interface ExternalSSOConfig {
   readonly admin_portal_url?: string;
 }
 
-/** Managed core proxy (Caddy + optional Authelia) ownership, provider modes, and drift state. */
+/** Managed core proxy (Caddy + optional Rauthy SSO) ownership, provider modes, and drift state. */
 export interface CoreProxyStatus {
   readonly enabled: boolean;
-  readonly authelia_enabled?: boolean;
+  readonly sso_enabled?: boolean;
   readonly proxy_mode?: ProxyMode;
   readonly auth_provider?: AuthProvider;
+  readonly app_id?: string;
+  readonly adapter?: string;
+  readonly admin_url?: string;
+  readonly sso_app_id?: string;
   readonly trust_loopback_proxy?: boolean;
   readonly external_sso?: ExternalSSOConfig;
   readonly decoupled: boolean;
@@ -54,17 +58,22 @@ export interface UpdateCoreModesRequest {
   readonly external_sso?: ExternalSSOConfig;
   readonly clear_external_sso?: boolean;
   readonly previous_proxy_action?: 'stop' | 'remove';
+  readonly previous_auth_action?: 'stop' | 'remove';
 }
 
 /** Payload accepted by POST /api/auth/setup (supports Safe Mode ON/OFF first-run choices). */
 export interface SetupAdminRequest {
   readonly password: string;
-  readonly username?: string;
-  readonly display_name?: string;
   readonly email?: string;
   readonly safe_mode?: boolean;
   readonly proxy_mode?: ProxyMode;
   readonly auth_provider?: AuthProvider;
+}
+
+/** Response returned by POST /api/auth/setup including one-time break-glass recovery code for SSO mode. */
+export interface SetupAdminResponse {
+  readonly session: AuthSession;
+  readonly recovery_code?: string;
 }
 
 /** Combined Safe Mode, core proxy, auth bootstrap, and drift payload from /api/core/*. */
@@ -76,23 +85,4 @@ export interface CoreStatusResponse {
     readonly require_auth: boolean;
   };
   readonly drift_detected: boolean;
-}
-
-/** Non-secret Authelia household user account managed via users_database.yml. */
-export interface AutheliaUser {
-  readonly username: string;
-  readonly display_name: string;
-  readonly email: string;
-  readonly groups: readonly string[];
-  readonly disabled: boolean;
-}
-
-/** Request payload to create or update an Authelia user account. */
-export interface UpsertAutheliaUserRequest {
-  readonly username: string;
-  readonly display_name: string;
-  readonly email: string;
-  readonly password?: string;
-  readonly groups: readonly string[];
-  readonly disabled?: boolean;
 }

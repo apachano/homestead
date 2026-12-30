@@ -43,7 +43,6 @@ const authApi = vi.hoisted(() => ({
   logoutSession: vi.fn(),
   getCoreStatus: vi.fn(),
   listSessions: vi.fn(),
-  listAutheliaUsers: vi.fn(),
 }));
 
 vi.mock('@/services/apiClient', () => api);
@@ -62,12 +61,11 @@ describe('application lifecycle controls', () => {
     authApi.logoutSession.mockResolvedValue(undefined);
     authApi.getCoreStatus.mockResolvedValue({
       safe_mode: true,
-      core_proxy: { enabled: true, authelia_enabled: false, decoupled: false },
+      core_proxy: { enabled: true, sso_enabled: false, decoupled: false },
       auth: { initialized: true, require_auth: false },
       drift_detected: false,
     });
     authApi.listSessions.mockResolvedValue([]);
-    authApi.listAutheliaUsers.mockResolvedValue([]);
     api.getSystem.mockResolvedValue({
       server_name: 'home',
       is_configured: true,
@@ -620,7 +618,7 @@ describe('application lifecycle controls', () => {
   it('disables Stop for Homestead infrastructure containers', async () => {
     authApi.getCoreStatus.mockResolvedValue({
       safe_mode: false,
-      core_proxy: { enabled: true, authelia_enabled: false, decoupled: false },
+      core_proxy: { enabled: true, sso_enabled: false, decoupled: false },
       auth: { initialized: true, require_auth: false },
       drift_detected: false,
     });
@@ -819,7 +817,7 @@ describe('application lifecycle controls', () => {
   it('disables Restart on Homestead infrastructure containers', async () => {
     authApi.getCoreStatus.mockResolvedValue({
       safe_mode: false,
-      core_proxy: { enabled: true, authelia_enabled: false, decoupled: false },
+      core_proxy: { enabled: true, sso_enabled: false, decoupled: false },
       auth: { initialized: true, require_auth: false },
       drift_detected: false,
     });
@@ -1432,10 +1430,10 @@ describe('application lifecycle controls', () => {
       },
       {
         id: '333333333333',
-        name: 'homestead-authelia',
-        image: 'authelia/authelia:4.39',
+        name: 'homestead-rauthy',
+        image: 'ghcr.io/sebadob/rauthy:0.38.5',
         app_name: '',
-        project_name: 'homestead-authelia',
+        project_name: 'homestead-rauthy',
         origin: 'homestead',
         status: 'exited',
         can_import: false,
@@ -1450,13 +1448,13 @@ describe('application lifecycle controls', () => {
     const coreButton = await screen.findByRole('button', { name: 'View Core Services details' });
     expect(screen.getByText('2/3 running')).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'View homestead-caddy details' })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'View homestead-authelia details' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'View homestead-rauthy details' })).toBeNull();
 
     fireEvent.click(coreButton);
     const dialog = await screen.findByRole('dialog', { name: 'Core Services' });
     expect(within(dialog).getByText('System · Docker API proxy')).toBeTruthy();
     expect(within(dialog).getByText('Core Proxy · Local HTTPS')).toBeTruthy();
-    expect(within(dialog).getByText('Core Auth · Passkeys & SSO')).toBeTruthy();
+    expect(within(dialog).getByText('Core Auth · Rauthy SSO & Passkeys')).toBeTruthy();
 
     fireEvent.click(within(dialog).getByRole('button', { name: 'Security & Core settings →' }));
     expect(window.location.pathname).toBe('/settings/security');
@@ -1464,14 +1462,14 @@ describe('application lifecycle controls', () => {
 
     authApi.getCoreStatus.mockResolvedValue({
       safe_mode: false,
-      core_proxy: { enabled: true, authelia_enabled: true, decoupled: false },
+      core_proxy: { enabled: true, sso_enabled: true, decoupled: false },
       auth: { initialized: true, require_auth: false },
       drift_detected: false,
     });
     window.history.replaceState(null, '', '/');
     render(() => <App />);
     await screen.findByRole('button', { name: 'View homestead-caddy details' });
-    expect(screen.getByRole('button', { name: 'View homestead-authelia details' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'View homestead-rauthy details' })).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'View Core Services details' })).toBeNull();
   });
 });

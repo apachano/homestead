@@ -12,7 +12,7 @@ interface CoreServicesModalProps {
 }
 
 /**
- * Displays the grouped Core Services stack (docker-socket-proxy, Caddy, Authelia)
+ * Displays the grouped Core Services stack (docker-socket-proxy, Caddy, Rauthy)
  * as a single read-only view while Safe Mode is enabled.
  */
 export function CoreServicesModal(props: CoreServicesModalProps): JSX.Element {
@@ -22,7 +22,7 @@ export function CoreServicesModal(props: CoreServicesModalProps): JSX.Element {
     const clean = name.replace(/^\//, '');
     if (clean.startsWith('homestead-docker-socket-proxy')) return 'System · Docker API proxy';
     if (clean === 'homestead-caddy') return 'Core Proxy · Local HTTPS';
-    if (clean === 'homestead-authelia') return 'Core Auth · Passkeys & SSO';
+    if (clean === 'homestead-rauthy') return 'Core Auth · Rauthy SSO & Passkeys';
     return 'Core service';
   };
 
@@ -58,7 +58,7 @@ export function CoreServicesModal(props: CoreServicesModalProps): JSX.Element {
 
         <p class={styles.description}>
           Each service runs in its own isolated Compose project underneath. Turn off{' '}
-          <b>Safe Mode</b> in Security &amp; Core to manage Caddy or Authelia as regular apps with
+          <b>Safe Mode</b> in Security &amp; Core to manage Caddy or Rauthy as regular apps with
           zero container recreation or data loss. <code>docker-socket-proxy</code> always stays
           protected.
         </p>

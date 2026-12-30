@@ -191,7 +191,7 @@ function HomesteadApp(): JSX.Element {
     return (
       clean.startsWith('homestead-docker-socket-proxy') ||
       clean === 'homestead-caddy' ||
-      clean === 'homestead-authelia'
+      clean === 'homestead-rauthy'
     );
   };
   /** Sorted core service containers displayed in the grouped Core Services card/modal. */
@@ -419,7 +419,7 @@ function HomesteadApp(): JSX.Element {
     setSafeMode(coreStatus.safe_mode);
     const provider =
       coreStatus.core_proxy.auth_provider ??
-      (coreStatus.core_proxy.authelia_enabled ? 'authelia' : 'none');
+      (coreStatus.core_proxy.sso_enabled ? 'rauthy' : 'none');
     setAuthProvider(provider);
   };
 
@@ -676,7 +676,7 @@ function HomesteadApp(): JSX.Element {
     }
   };
 
-  /** Saves routing settings and optional Authelia SSO toggle for the selected app. */
+  /** Saves routing settings and optional SSO toggle for the selected app. */
   const saveSelectedAppConfiguration = async (
     domain: string,
     port: number,

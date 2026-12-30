@@ -206,36 +206,47 @@ func main() {
 		return current.Shutdown(shutdownCtx)
 	}
 	coreManager.SetProxyHandoff(stopGoProxy, startGoProxy)
+	isGoProxyActive := func() bool {
+		proxyMu.Lock()
+		defer proxyMu.Unlock()
+		return activeProxy != nil
+	}
+	recovery := newRecoveryManager(cfg.APIAddr, router, stateStore, isGoProxyActive, startGoProxy)
 
 	// Reconcile persisted proxy ownership at startup: start Caddy when enabled and not decoupled,
-	// or bind the built-in Go proxy synchronously otherwise.
-	coreSnap := stateStore.Snapshot().Settings.CoreProxy
-	if coreSnap.Enabled && !coreSnap.Decoupled {
+	// or bind the built-in Go proxy synchronously otherwise. External mode skips :80 entirely and
+	// exposes the LAN-only recovery listener on the API port instead.
+	coreSnap := system.NormalizeCoreProxy(stateStore.Snapshot().Settings.CoreProxy)
+	if coreSnap.ProxyMode == system.ProxyModeCaddy && coreSnap.Enabled && !coreSnap.Decoupled {
 		enableCtx, enableCancel := context.WithTimeout(ctx, 60*time.Second)
 		enableErr := coreManager.Enable(enableCtx)
 		enableCancel()
 		if enableErr != nil {
 			slog.Warn("could not start managed Caddy proxy at startup; falling back to built-in proxy", "error", enableErr)
 			if proxyErr := startGoProxy(); proxyErr != nil {
-				slog.Error("could not bind built-in proxy after Caddy startup failure", "error", proxyErr)
-				os.Exit(1)
+				slog.Warn("could not bind built-in proxy after Caddy startup failure; enabling LAN recovery listener", "error", proxyErr)
 			}
 		} else {
 			slog.Info("managed Caddy reverse proxy reconciled at startup")
 		}
-	} else if err := startGoProxy(); err != nil {
-		slog.Error("could not start built-in proxy", "error", err)
-		os.Exit(1)
+	} else if coreSnap.ProxyMode == system.ProxyModeBuiltin {
+		if err := startGoProxy(); err != nil {
+			slog.Warn("could not start built-in proxy; enabling LAN recovery listener", "error", err)
+		}
+	} else {
+		slog.Info("external proxy mode active; skipping built-in :80 listener")
 	}
-	if coreSnap.AutheliaEnabled && !coreSnap.Decoupled &&
-		(coreSnap.AuthProvider == "" || coreSnap.AuthProvider == system.AuthProviderAuthelia) {
-		autheliaCtx, autheliaCancel := context.WithTimeout(ctx, 2*time.Minute)
-		autheliaErr := coreManager.EnableAuthelia(autheliaCtx)
-		autheliaCancel()
-		if autheliaErr != nil {
-			slog.Warn("could not start managed Authelia SSO service at startup", "error", autheliaErr)
+	recovery.Reconcile()
+	go recovery.Run(ctx)
+
+	if coreSnap.SSOEnabled && !coreSnap.Decoupled && coreSnap.AuthProvider == system.AuthProviderRauthy {
+		ssoCtx, ssoCancel := context.WithTimeout(ctx, 2*time.Minute)
+		ssoErr := coreManager.EnableSSO(ssoCtx, "", "")
+		ssoCancel()
+		if ssoErr != nil {
+			slog.Warn("could not start managed Rauthy SSO service at startup", "error", ssoErr)
 		} else {
-			slog.Info("managed Authelia SSO service reconciled at startup")
+			slog.Info("managed Rauthy SSO service reconciled at startup")
 		}
 	}
 
@@ -250,6 +261,7 @@ func main() {
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
+	recovery.Shutdown(shutdownCtx)
 	_ = server.Shutdown(shutdownCtx)
 	_ = stopGoProxy(shutdownCtx)
 	if mdnsServer != nil {

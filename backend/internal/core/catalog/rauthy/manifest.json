@@ -1,0 +1,36 @@
+{
+  "id": "rauthy",
+  "name": "Rauthy",
+  "description": "Lightweight OIDC, Passkey, and forward_auth SSO provider with built-in Admin and Account UIs.",
+  "category": "Core",
+  "version": "0.38.5",
+  "role": "sso-provider",
+  "compose_file": "docker-compose.yml",
+  "config_files": ["config.toml"],
+  "secrets": [
+    {
+      "name": "enc_key",
+      "format": "base64_32",
+      "prefix": "hs1/"
+    }
+  ],
+  "routes": [
+    {
+      "host": "",
+      "path": "/auth",
+      "port": 9091,
+      "enabled": true
+    }
+  ],
+  "provides": {
+    "sso": {
+      "forward_auth_addr": "127.0.0.1:9091",
+      "forward_auth_uri": "/auth/v1/oidc/forward_auth",
+      "copy_headers": ["Remote-User", "Remote-Groups", "Remote-Roles", "Remote-Email"],
+      "manager_groups": ["homestead-managers", "admins"],
+      "manager_roles": ["rauthy_admin"],
+      "admin_portal_url": "https://${HOMESTEAD_DOMAIN}/auth/v1/admin",
+      "account_portal_url": "https://${HOMESTEAD_DOMAIN}/auth/v1/account"
+    }
+  }
+}

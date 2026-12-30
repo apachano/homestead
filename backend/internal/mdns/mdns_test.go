@@ -100,7 +100,7 @@ func TestRegistryRecordsAndLiveUpdates(t *testing.T) {
 	registry.SetState(system.State{
 		ServerName: "cosmos",
 		Settings: system.Settings{
-			CoreProxy: system.CoreProxySettings{AutheliaEnabled: true, AuthProvider: system.AuthProviderAuthelia},
+			CoreProxy: system.CoreProxySettings{SSOEnabled: true, AuthProvider: system.AuthProviderRauthy},
 		},
 		Apps: map[string]system.AppRecord{
 			"jellyfin": {Domain: "media", Port: 8096},

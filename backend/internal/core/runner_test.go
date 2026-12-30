@@ -128,3 +128,44 @@ func TestValidateRouteRejectsServerHostRoot(t *testing.T) {
 		}
 	}
 }
+
+func TestPrepareRauthyBundleFromCatalog(t *testing.T) {
+	manifest, err := LoadCoreManifest("rauthy")
+	if err != nil {
+		t.Fatalf("LoadCoreManifest(rauthy): %v", err)
+	}
+	if manifest.Provides.SSO == nil || manifest.Provides.SSO.ForwardAuthURI != "/auth/v1/oidc/forward_auth" {
+		t.Fatalf("unexpected Rauthy SSO metadata: %+v", manifest.Provides.SSO)
+	}
+	appDir := filepath.Join(t.TempDir(), "rauthy")
+	hash := "$argon2id$v=19$m=65536,t=3,p=2$c2FsdA$aGFzaA"
+	env, err := PrepareCoreApp(appDir, manifest, "cosmos", map[string]string{
+		"HOMESTEAD_BOOTSTRAP_EMAIL":         "admin@localhost",
+		"HOMESTEAD_BOOTSTRAP_PASSWORD_LINE": "password_argon2id = '" + hash + "'",
+	})
+	if err != nil {
+		t.Fatalf("PrepareCoreApp(rauthy): %v", err)
+	}
+	if !strings.HasPrefix(env["HOMESTEAD_SECRET_ENC_KEY"], "hs1/") {
+		t.Fatalf("expected hs1/ prefix on generated enc_key, got %q", env["HOMESTEAD_SECRET_ENC_KEY"])
+	}
+	cfgBytes, err := os.ReadFile(filepath.Join(appDir, "config.toml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := string(cfgBytes)
+	for _, want := range []string{
+		"pub_url = 'cosmos.local'",
+		"port_http = 9091",
+		"cookie_mode = 'secure'",
+		"cookie_set_path = false",
+		"user = 'Remote-User'",
+		"roles = 'Remote-Roles'",
+		"password_argon2id = '" + hash + "'",
+		"keys = ['" + env["HOMESTEAD_SECRET_ENC_KEY"] + "']",
+	} {
+		if !strings.Contains(cfg, want) {
+			t.Fatalf("rendered config.toml missing %q:\n%s", want, cfg)
+		}
+	}
+}
