@@ -239,7 +239,7 @@ func main() {
 	recovery.Reconcile()
 	go recovery.Run(ctx)
 
-	if coreSnap.SSOEnabled && !coreSnap.Decoupled && coreSnap.AuthProvider == system.AuthProviderRauthy {
+	if authStore.Initialized() && coreSnap.SSOEnabled && !coreSnap.Decoupled && coreSnap.AuthProvider == system.AuthProviderRauthy {
 		ssoCtx, ssoCancel := context.WithTimeout(ctx, 2*time.Minute)
 		ssoErr := coreManager.EnableSSO(ssoCtx, "", "")
 		ssoCancel()
@@ -248,6 +248,8 @@ func main() {
 		} else {
 			slog.Info("managed Rauthy SSO service reconciled at startup")
 		}
+	} else if !authStore.Initialized() && coreSnap.AuthProvider == system.AuthProviderRauthy {
+		slog.Info("deferring Rauthy bootstrap until first-run setup supplies admin email and password")
 	}
 
 	exitCode := 0

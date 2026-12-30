@@ -306,8 +306,15 @@ func (router *Router) handleAuthSetup(w http.ResponseWriter, r *http.Request) {
 			AuthProvider: &targetProvider,
 		}); updateErr != nil {
 			slog.Warn("could not persist setup core mode choices", "error", updateErr)
-		} else if recErr := router.reconcileCoreModes(lifecycleCtx, prevCore, nextCore, "", ""); recErr != nil {
-			slog.Warn("could not reconcile core services after setup mode choices", "error", recErr)
+		} else {
+			// Skip starting Rauthy inside reconcileCoreModes so we bootstrap it once below with the chosen password hash.
+			reconcileNext := nextCore
+			if targetProvider == system.AuthProviderRauthy {
+				reconcileNext.AuthProvider = prevCore.AuthProvider
+			}
+			if recErr := router.reconcileCoreModes(lifecycleCtx, prevCore, reconcileNext, "", ""); recErr != nil {
+				slog.Warn("could not reconcile core services after setup mode choices", "error", recErr)
+			}
 		}
 	}
 	if targetProvider == system.AuthProviderRauthy {
