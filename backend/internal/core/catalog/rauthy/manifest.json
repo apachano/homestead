@@ -16,6 +16,14 @@
     {
       "name": "oidc_client_secret",
       "format": "hex_32"
+    },
+    {
+      "name": "raft_secret",
+      "format": "hex_32"
+    },
+    {
+      "name": "api_secret",
+      "format": "hex_32"
     }
   ],
   "routes": [
