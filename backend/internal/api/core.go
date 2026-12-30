@@ -27,6 +27,13 @@ type autheliaController interface {
 	DisableAuthelia(context.Context) error
 }
 
+// autheliaUserManager manages non-root file-based Authelia household user entries.
+type autheliaUserManager interface {
+	ListAutheliaUsers() ([]core.AutheliaUser, error)
+	PutAutheliaUser(core.UpsertAutheliaUserRequest) (core.AutheliaUser, error)
+	DeleteAutheliaUser(string) error
+}
+
 // ConfigureCore attaches the managed Caddy reverse proxy controller to the router.
 func (router *Router) ConfigureCore(manager CoreProxyManager) {
 	router.coreManager = manager
@@ -177,6 +184,65 @@ func (router *Router) handleAutheliaDisable(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	writeJSON(w, http.StatusOK, router.buildCoreStatusResponse())
+}
+
+// handleAutheliaListUsers returns configured Authelia household users without password hashes.
+func (router *Router) handleAutheliaListUsers(w http.ResponseWriter, _ *http.Request) {
+	usersMgr, ok := router.coreManager.(autheliaUserManager)
+	if !ok {
+		writeServiceError(w, http.StatusServiceUnavailable, "Authelia user manager is not configured")
+		return
+	}
+	users, err := usersMgr.ListAutheliaUsers()
+	if err != nil {
+		writeInternalError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]interface{}{"users": users})
+}
+
+// handleAutheliaPutUser creates or updates an Authelia household user entry atomically.
+func (router *Router) handleAutheliaPutUser(w http.ResponseWriter, r *http.Request) {
+	usersMgr, ok := router.coreManager.(autheliaUserManager)
+	if !ok {
+		writeServiceError(w, http.StatusServiceUnavailable, "Authelia user manager is not configured")
+		return
+	}
+	req, err := decodeJSON[core.UpsertAutheliaUserRequest](w, r)
+	if err != nil {
+		return
+	}
+	user, err := usersMgr.PutAutheliaUser(req)
+	if err != nil {
+		if errors.Is(err, core.ErrInvalidUser) {
+			writeServiceError(w, http.StatusUnprocessableEntity, err.Error())
+			return
+		}
+		writeInternalError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]interface{}{"user": user})
+}
+
+// handleAutheliaDeleteUser removes a user from Authelia's users_database.yml.
+func (router *Router) handleAutheliaDeleteUser(w http.ResponseWriter, r *http.Request) {
+	usersMgr, ok := router.coreManager.(autheliaUserManager)
+	if !ok {
+		writeServiceError(w, http.StatusServiceUnavailable, "Authelia user manager is not configured")
+		return
+	}
+	if err := usersMgr.DeleteAutheliaUser(r.PathValue("username")); err != nil {
+		switch {
+		case errors.Is(err, core.ErrInvalidUser):
+			writeServiceError(w, http.StatusUnprocessableEntity, err.Error())
+		case errors.Is(err, core.ErrUserNotFound):
+			writeServiceError(w, http.StatusNotFound, err.Error())
+		default:
+			writeInternalError(w, err)
+		}
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
 // handleCoreDecouple transfers core proxy ownership to manual control with zero data loss.

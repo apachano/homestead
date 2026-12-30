@@ -26,7 +26,11 @@ interface AppOverviewPanelProps {
   readonly onCheckUpdates?: () => void;
   readonly isCheckingUpdates?: Accessor<boolean>;
   readonly onDelete: () => void;
-  readonly onSaveConfiguration?: (domain: string, port: number) => Promise<void>;
+  readonly onSaveConfiguration?: (
+    domain: string,
+    port: number,
+    requireSSO?: boolean,
+  ) => Promise<void>;
   readonly onStartContainer: (containerID: string) => void;
   readonly onStopContainer: (containerID: string) => void;
   readonly onRestartContainer: (containerID: string) => void;
@@ -43,6 +47,7 @@ interface AppOverviewPanelProps {
 export function AppOverviewPanel(props: AppOverviewPanelProps): JSX.Element {
   const [domain, setDomain] = createSignal(props.app?.().domain ?? '');
   const [port, setPort] = createSignal(props.app?.().port ?? 8080);
+  const [requireSSO, setRequireSSO] = createSignal(props.app?.().require_sso === true);
   const [isSaving, setIsSaving] = createSignal(false);
   const [isConfirmingDetach, setIsConfirmingDetach] = createSignal(false);
   const [isDetaching, setIsDetaching] = createSignal(false);
@@ -57,6 +62,7 @@ export function AppOverviewPanel(props: AppOverviewPanelProps): JSX.Element {
       lastAppName = app.app_name;
       setDomain(app.domain);
       setPort(app.port);
+      setRequireSSO(app.require_sso === true);
       setError('');
       setSaved(false);
       setIsConfirmingDetach(false);
@@ -79,7 +85,9 @@ export function AppOverviewPanel(props: AppOverviewPanelProps): JSX.Element {
   const hasUnsavedChanges = (): boolean => {
     const app = props.app?.();
     if (!app) return false;
-    return domain() !== app.domain || port() !== app.port;
+    return (
+      domain() !== app.domain || port() !== app.port || requireSSO() !== (app.require_sso === true)
+    );
   };
 
   /** Validates route settings before saving them through the parent. */
@@ -95,7 +103,13 @@ export function AppOverviewPanel(props: AppOverviewPanelProps): JSX.Element {
     setSaved(false);
     setIsSaving(true);
     try {
-      await props.onSaveConfiguration(domain(), port());
+      const app = props.app?.();
+      const ssoChanged = app !== undefined && requireSSO() !== (app.require_sso === true);
+      if (ssoChanged) {
+        await props.onSaveConfiguration(domain(), port(), requireSSO());
+      } else {
+        await props.onSaveConfiguration(domain(), port());
+      }
       setSaved(true);
     } catch (saveError) {
       setError(saveError instanceof Error ? saveError.message : 'Could not save app configuration');
@@ -182,6 +196,16 @@ export function AppOverviewPanel(props: AppOverviewPanelProps): JSX.Element {
                 />
               </label>
             </div>
+            <label class={styles.checkboxLabel}>
+              <input
+                type="checkbox"
+                checked={requireSSO()}
+                disabled={props.busy() || isSaving()}
+                onChange={(event) => setRequireSSO(event.currentTarget.checked)}
+              />{' '}
+              Require Authelia SSO (opt-in; leave unchecked for mobile apps like Jellyfin or Home
+              Assistant)
+            </label>
             <Show when={hasUnsavedChanges() || isSaving()}>
               <button
                 type="button"

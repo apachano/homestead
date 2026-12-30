@@ -54,12 +54,50 @@ Versioning uses strict semver (previous stable release is `v0.2.0`;
 prerelease tags such as `v0.3.0-beta.1` automatically publish to the `beta`
 channel).
 
-> **Upgrade note from `v0.2.0`:** Normal Manager updates replace only
-> `homestead-manager`, not the privileged helper binary. Refresh
-> `/usr/local/sbin/homestead-updater` once from the matching release tarball (or
-> `make install-debian`) to pick up updater socket and lifecycle fixes.
+> **Upgrade notes:**
+> - **From `v0.2.0`:** Normal Manager updates replace only `homestead-manager`,
+>   not the privileged helper binary. Refresh `/usr/local/sbin/homestead-updater`
+>   once from the matching release tarball (or `make install-debian`) to pick up
+>   updater socket and lifecycle fixes.
+> - **From `v0.3.0` (`cosmos`) to `v0.4.0`:** Existing `state.json` files migrate
+>   losslessly from schema v2 → v3 with `safe_mode: true` and
+>   `core_proxy.enabled: false` (so ports `:80`/`:443` are **not** unexpectedly
+>   swapped during upgrade). Opt into managed Caddy HTTPS and Authelia under
+>   **Settings → Security & Core**. Fresh installs default `core_proxy.enabled: true`.
 
-Emergency CLI commands on the host:
+### Local HTTPS (Caddy), Root CA Trust & mDNS
+
+- **Caddy (`homestead-caddy`):** Runs with `network_mode: host`, owns `:80` and
+  `:443`, redirects `http://` → `https://` (`302`), and issues local certs via
+  `tls internal`. Config and persistent CA volumes live under
+  `<DataDir>/core/`. Manual edits to `Caddyfile` automatically trigger
+  `decoupled_reason: "drift"` so Homestead never overwrites your changes.
+- **Device CA Trust (`/ca`):** Visit `https://<server>.local/ca` (accessible
+  before signing in) or **Settings → Security & Core** to download
+  `homestead-local-ca.crt` and follow per-OS steps for iOS, Android, macOS,
+  Windows, and Linux.
+- **Embedded mDNS:** Enabled by default (`HOMESTEAD_MDNS_ENABLED=true`). Set
+  `HOMESTEAD_MDNS_INTERFACE` to pin a specific LAN interface if needed.
+
+### Authentication & Lockout Recovery
+
+- On first visit, Homestead Manager prompts you to create a single local admin
+  password (**no default password**). The Argon2id hash and SHA-256-hashed
+  session tokens live separately in `0600` `<DataDir>/auth.json`.
+- **Authelia (`homestead-authelia`):** Optional container enabled from
+  **Settings → Security & Core** for WebAuthn Passkeys, TOTP/2FA, and SSO via
+  opt-in Caddy `forward_auth` per `<app>.local` app. Manager's local login
+  always remains independent of Docker and Authelia.
+- **SSH lockout recovery:**
+
+```bash
+sudo homestead-manager -reset-auth
+```
+
+This clears `<DataDir>/auth.json`, revokes all sessions, and re-enables the
+first-run password setup screen on next visit.
+
+Emergency updater CLI commands on the host:
 
 ```bash
 sudo /usr/local/sbin/homestead-updater -status
@@ -78,15 +116,16 @@ for `/marketplace`, `/marketplace/<id>`, `/settings/<category>`,
 `/updates`.
 
 Server identity, theme default, release channel, update check intervals
-(`15m`–`30d`, or `off` for container digest checks), and update banner
-visibility are managed in **Settings** and persisted in `state.json` (schema
-version `2`). Persisted UI settings override startup defaults from
-`/etc/homestead/update.conf`; host-level bind addresses, Docker proxy URL, and
-LAN allowlists remain read-only in the UI and are controlled strictly on the
-host.
-These administration routes accept connections only from the server itself or
-clients on the same private subnet as a non-container host interface. They do
-not require authentication, so use them only on a trusted LAN.
+(`15m`–`30d`, or `off` for container digest checks), update banner
+visibility, and `Safe Mode` are managed in **Settings** and persisted in
+`state.json` (schema version `3`). Persisted UI settings override startup
+defaults from `/etc/homestead/update.conf`; host-level bind addresses, Docker
+proxy URL, and LAN allowlists remain read-only in the UI and are controlled
+strictly on the host.
+Administration routes require **both** LAN access (the server itself or clients
+on the same private subnet as a non-container host interface) **and** a valid
+local admin session cookie. When Caddy is enabled, `X-Real-IP` and
+`X-Forwarded-Proto` are honored **only** when the direct peer is loopback.
 By default, administration discovers only RFC 1918 IPv4 addresses on non-container
 host interfaces. Set `HOMESTEAD_ADMIN_INTERFACE` to a comma-separated interface
 name allowlist or `HOMESTEAD_ADMIN_SUBNETS` to a comma-separated CIDR allowlist

@@ -127,7 +127,7 @@ func (s *Store) Setup(password, clientIP, userAgent string) (string, SessionInfo
 	if err := validatePassword(password); err != nil {
 		return "", SessionInfo{}, err
 	}
-	hash, err := hashPassword(password)
+	hash, err := HashPassword(password)
 	if err != nil {
 		return "", SessionInfo{}, err
 	}
@@ -271,7 +271,7 @@ func (s *Store) ChangePassword(currentPassword, newPassword, keepSessionID strin
 	if err != nil || !ok {
 		return ErrInvalidCredentials
 	}
-	nextHash, err := hashPassword(newPassword)
+	nextHash, err := HashPassword(newPassword)
 	if err != nil {
 		return err
 	}
@@ -487,7 +487,8 @@ func hashToken(raw string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func hashPassword(password string) (string, error) {
+// HashPassword derives an Argon2id PHC-encoded password hash using a 16-byte random salt.
+func HashPassword(password string) (string, error) {
 	salt := make([]byte, argonSaltLen)
 	if _, err := rand.Read(salt); err != nil {
 		return "", fmt.Errorf("generate password salt: %w", err)

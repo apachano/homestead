@@ -5,17 +5,20 @@ import { updateSettings } from '@/services/apiClient';
 import {
   changeAdminPassword,
   decoupleCoreProxy,
+  deleteAutheliaUser,
   disableAuthelia,
   disableCoreProxy,
   enableAuthelia,
   enableCoreProxy,
   getCoreStatus,
+  listAutheliaUsers,
   listSessions,
   revokeOtherSessions,
   revokeSession,
+  saveAutheliaUser,
 } from '@/services/authClient';
 import { sharedStyles } from '@/styles/sharedStyles';
-import type { AuthSession, CoreStatusResponse } from '@/types/authTypes';
+import type { AuthSession, AutheliaUser, CoreStatusResponse } from '@/types/authTypes';
 import { getErrorMessage } from '@/utils/errors';
 import styles from './SecurityCorePanel.module.css';
 
@@ -31,6 +34,13 @@ interface SecurityCorePanelProps {
 export function SecurityCorePanel(props: SecurityCorePanelProps): JSX.Element {
   const [coreStatus, setCoreStatus] = createSignal<CoreStatusResponse | undefined>(undefined);
   const [sessions, setSessions] = createSignal<AuthSession[]>([]);
+  const [autheliaUsers, setAutheliaUsers] = createSignal<AutheliaUser[]>([]);
+  const [showAddUser, setShowAddUser] = createSignal(false);
+  const [newUsername, setNewUsername] = createSignal('');
+  const [newDisplayName, setNewDisplayName] = createSignal('');
+  const [newEmail, setNewEmail] = createSignal('');
+  const [newUserPassword, setNewUserPassword] = createSignal('');
+  const [newUserAdmin, setNewUserAdmin] = createSignal(false);
   const [loading, setLoading] = createSignal(true);
   const [busy, setBusy] = createSignal(false);
   const [confirmDisableSafeMode, setConfirmDisableSafeMode] = createSignal(false);
@@ -54,6 +64,11 @@ export function SecurityCorePanel(props: SecurityCorePanelProps): JSX.Element {
       setSessions(nextSessions);
     } catch {
       // Sessions endpoint may be unavailable when auth store is unconfigured.
+    }
+    try {
+      setAutheliaUsers(await listAutheliaUsers());
+    } catch {
+      // Authelia user manager may be unavailable in tests or older backends.
     } finally {
       setLoading(false);
     }
@@ -160,6 +175,49 @@ export function SecurityCorePanel(props: SecurityCorePanelProps): JSX.Element {
       setNotice('All other sessions signed out.');
     } catch (caughtError) {
       setError(getErrorMessage(caughtError, 'Could not sign out other sessions'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleAddAutheliaUser = async (event: SubmitEvent): Promise<void> => {
+    event.preventDefault();
+    setError('');
+    setNotice('');
+    setBusy(true);
+    try {
+      await saveAutheliaUser({
+        username: newUsername().trim().toLowerCase(),
+        display_name: newDisplayName().trim(),
+        email: newEmail().trim(),
+        password: newUserPassword(),
+        groups: newUserAdmin() ? ['admins'] : [],
+      });
+      setNewUsername('');
+      setNewDisplayName('');
+      setNewEmail('');
+      setNewUserPassword('');
+      setNewUserAdmin(false);
+      setShowAddUser(false);
+      setAutheliaUsers(await listAutheliaUsers());
+      setNotice('Household user saved. Authelia reloads users automatically.');
+    } catch (caughtError) {
+      setError(getErrorMessage(caughtError, 'Could not save Authelia user'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRemoveAutheliaUser = async (username: string): Promise<void> => {
+    setBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      await deleteAutheliaUser(username);
+      setAutheliaUsers(await listAutheliaUsers());
+      setNotice(`Removed user ${username}.`);
+    } catch (caughtError) {
+      setError(getErrorMessage(caughtError, 'Could not remove Authelia user'));
     } finally {
       setBusy(false);
     }
@@ -366,7 +424,112 @@ export function SecurityCorePanel(props: SecurityCorePanelProps): JSX.Element {
                     Disable Authelia
                   </button>
                 </Show>
+                <button
+                  type="button"
+                  class={sharedStyles.secondaryAction}
+                  disabled={busy()}
+                  onClick={() => setShowAddUser((open) => !open)}
+                >
+                  {showAddUser() ? 'Cancel' : '+ Add user'}
+                </button>
               </div>
+              <p class={styles.hint}>
+                Authelia provides an end-user portal (login, Passkeys, TOTP/2FA) rather than an
+                admin dashboard. Manage household users here; changes hot-reload automatically.
+              </p>
+              <Show when={showAddUser()}>
+                <form
+                  class={styles.formGrid}
+                  onSubmit={(event) => void handleAddAutheliaUser(event)}
+                >
+                  <div class={styles.field}>
+                    <label for="authelia-username">Username</label>
+                    <input
+                      id="authelia-username"
+                      placeholder="alice"
+                      value={newUsername()}
+                      disabled={busy()}
+                      onInput={(event) => setNewUsername(event.currentTarget.value)}
+                    />
+                  </div>
+                  <div class={styles.field}>
+                    <label for="authelia-display-name">Display name</label>
+                    <input
+                      id="authelia-display-name"
+                      placeholder="Alice"
+                      value={newDisplayName()}
+                      disabled={busy()}
+                      onInput={(event) => setNewDisplayName(event.currentTarget.value)}
+                    />
+                  </div>
+                  <div class={styles.field}>
+                    <label for="authelia-email">Email</label>
+                    <input
+                      id="authelia-email"
+                      type="email"
+                      placeholder="alice@homestead.local"
+                      value={newEmail()}
+                      disabled={busy()}
+                      onInput={(event) => setNewEmail(event.currentTarget.value)}
+                    />
+                  </div>
+                  <div class={styles.field}>
+                    <label for="authelia-password">Password (10+ characters)</label>
+                    <input
+                      id="authelia-password"
+                      type="password"
+                      autocomplete="new-password"
+                      value={newUserPassword()}
+                      disabled={busy()}
+                      onInput={(event) => setNewUserPassword(event.currentTarget.value)}
+                    />
+                  </div>
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={newUserAdmin()}
+                      disabled={busy()}
+                      onChange={(event) => setNewUserAdmin(event.currentTarget.checked)}
+                    />{' '}
+                    Add to <code>admins</code> group
+                  </label>
+                  <div class={styles.actions}>
+                    <button type="submit" class={sharedStyles.primaryAction} disabled={busy()}>
+                      Save user
+                    </button>
+                  </div>
+                </form>
+              </Show>
+              <Show
+                when={autheliaUsers().length > 0}
+                fallback={<p class={styles.hint}>No household users configured yet.</p>}
+              >
+                <ul class={styles.sessionList}>
+                  <For each={autheliaUsers()}>
+                    {(user) => (
+                      <li class={styles.sessionItem}>
+                        <div class={styles.sessionMeta}>
+                          <span class={styles.sessionTitle}>
+                            {user.display_name || user.username} ({user.username})
+                            <Show when={user.groups.includes('admins')}>
+                              <span class={styles.statusActive}>Admin</span>
+                            </Show>
+                          </span>
+                          <span class={styles.sessionSub}>{user.email}</span>
+                        </div>
+                        <button
+                          type="button"
+                          class={sharedStyles.secondaryAction}
+                          disabled={busy()}
+                          onClick={() => void handleRemoveAutheliaUser(user.username)}
+                        >
+                          Remove
+                        </button>
+                      </li>
+                    )}
+                  </For>
+                </ul>
+              </Show>
             </section>
           </>
         )}

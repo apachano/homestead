@@ -35,6 +35,7 @@ export interface AppStack {
   readonly marketplace_version?: string;
   readonly marketplace_latest_version?: string;
   readonly marketplace_upgrade_available?: boolean;
+  readonly require_sso?: boolean;
 }
 
 /** Imported external Compose project surfaced alongside Homestead apps. */

@@ -55,6 +55,7 @@ func RenderAutheliaConfig(serverName string) string {
 	b.WriteString("authentication_backend:\n")
 	b.WriteString("  file:\n")
 	b.WriteString("    path: /config/users_database.yml\n")
+	b.WriteString("    watch: true\n")
 	b.WriteString("    password:\n")
 	b.WriteString("      algorithm: argon2id\n")
 	b.WriteString("session:\n")

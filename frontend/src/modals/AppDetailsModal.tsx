@@ -42,7 +42,11 @@ interface AppDetailsModalProps {
   readonly onDeleteContainer?: (container: ContainerTelemetry) => void;
   readonly onUpdateContainer?: (container: ContainerTelemetry) => void;
   readonly onImportContainer?: (containerID: string) => void;
-  readonly onSaveConfiguration?: (domain: string, port: number) => Promise<void>;
+  readonly onSaveConfiguration?: (
+    domain: string,
+    port: number,
+    requireSSO?: boolean,
+  ) => Promise<void>;
   readonly onComposeApplied: () => void;
   readonly onStartContainer: (containerID: string) => void;
   readonly onStopContainer: (containerID: string) => void;
