@@ -64,9 +64,19 @@ describe('UsersPage', () => {
     fireEvent.input(screen.getByLabelText('Password (10+ characters)'), {
       target: { value: 'super-secure-password' },
     });
-    fireEvent.input(screen.getByLabelText('Additional groups (optional)'), {
-      target: { value: 'family, media' },
-    });
+
+    // Click an existing group suggestion from Alice.
+    fireEvent.click(screen.getByRole('button', { name: '+ family' }));
+    // Add a new group via Enter.
+    const groupInput = screen.getByLabelText('Additional groups (optional)');
+    fireEvent.input(groupInput, { target: { value: 'media' } });
+    fireEvent.keyDown(groupInput, { key: 'Enter' });
+    // Reject invalid group names inline.
+    fireEvent.input(groupInput, { target: { value: 'bad group!' } });
+    fireEvent.keyDown(groupInput, { key: 'Enter' });
+    expect(screen.getByRole('alert').textContent).toContain('lowercase letters');
+    // Unconverted text left in the input is dropped when Save/Add user is clicked.
+    fireEvent.input(groupInput, { target: { value: 'unconfirmed' } });
     fireEvent.click(screen.getByRole('button', { name: 'Add user' }));
 
     await waitFor(() => {
@@ -79,6 +89,26 @@ describe('UsersPage', () => {
         disabled: false,
       });
     });
+  });
+
+  it('removes group chips and toggles manager access when adding homestead-managers', async () => {
+    render(() => <UsersPage serverName={() => 'cosmos'} onOpenSecurity={vi.fn()} />);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit Alice' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Remove group family' }));
+    expect(screen.queryByRole('button', { name: 'Remove group family' })).toBeNull();
+
+    const managerToggle = screen.getByRole('checkbox', {
+      name: 'Homestead Manager access',
+    }) as HTMLInputElement;
+    fireEvent.click(managerToggle);
+    expect(managerToggle.checked).toBe(false);
+
+    const groupInput = screen.getByLabelText('Additional groups (optional)');
+    fireEvent.input(groupInput, { target: { value: 'homestead-managers' } });
+    fireEvent.keyDown(groupInput, { key: 'Enter' });
+    expect(managerToggle.checked).toBe(true);
+    expect(screen.queryByRole('button', { name: 'Remove group homestead-managers' })).toBeNull();
   });
 
   it('shows external admin portal link when auth_provider is external', async () => {
