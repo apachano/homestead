@@ -3,6 +3,7 @@ package api
 import (
 	"fmt"
 	"net"
+	"net/http"
 	"net/netip"
 	"strings"
 	"sync"
@@ -118,6 +119,35 @@ func requestHostname(host string) string {
 		return addr.WithZone("").Unmap().String()
 	}
 	return strings.ToLower(host)
+}
+
+// effectiveRemoteAddr returns the client address used for LAN enforcement.
+// It honors a single valid X-Real-IP header only when trustLoopbackProxy is enabled
+// and the direct connection originates from loopback (e.g., managed Caddy).
+func effectiveRemoteAddr(remoteAddr string, headers http.Header, trustLoopbackProxy bool) string {
+	if !trustLoopbackProxy {
+		return remoteAddr
+	}
+	peer := requestIP(remoteAddr)
+	if !peer.IsValid() || !peer.IsLoopback() {
+		return remoteAddr
+	}
+	values := headers.Values("X-Real-IP")
+	if len(values) == 0 {
+		return remoteAddr
+	}
+	if len(values) > 1 {
+		return ""
+	}
+	candidate := strings.TrimSpace(values[0])
+	if candidate == "" {
+		return ""
+	}
+	addr, err := netip.ParseAddr(candidate)
+	if err != nil || !addr.IsValid() {
+		return ""
+	}
+	return addr.WithZone("").Unmap().String()
 }
 
 // requestIP parses an IP from a remote address or bare IP string.

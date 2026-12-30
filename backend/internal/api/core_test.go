@@ -2,7 +2,9 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -10,8 +12,35 @@ import (
 	"strings"
 	"testing"
 
+	"homestead/internal/core"
 	"homestead/internal/system"
 )
+
+type fakeCoreProxyManager struct {
+	enableErr  error
+	disableErr error
+	caBytes    []byte
+	caErr      error
+	enabled    int
+	disabled   int
+}
+
+func (f *fakeCoreProxyManager) Enable(context.Context) error {
+	f.enabled++
+	return f.enableErr
+}
+
+func (f *fakeCoreProxyManager) Disable(context.Context) error {
+	f.disabled++
+	return f.disableErr
+}
+
+func (f *fakeCoreProxyManager) ReadRootCA() ([]byte, error) {
+	if f.caErr != nil {
+		return nil, f.caErr
+	}
+	return f.caBytes, nil
+}
 
 func TestCoreEndpointsAndSafeModePatch(t *testing.T) {
 	router, _ := newSettingsTestRouter(t, true)
@@ -165,5 +194,86 @@ func TestCoreStatusDetectsCaddyfileDrift(t *testing.T) {
 	}
 	if !checkDrift() {
 		t.Fatal("expected drift_detected=true after managed Caddyfile was deleted")
+	}
+}
+
+func TestCoreProxyManagerDelegationAndRootCA(t *testing.T) {
+	router, _ := newSettingsTestRouter(t, true)
+
+	// Without a wired CoreProxyManager, CA endpoint reports 404.
+	req := httptest.NewRequest(http.MethodGet, "/api/core/ca.crt", nil)
+	req.Host = "localhost:8080"
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("GET /api/core/ca.crt (nil manager) = %d, want 404", rec.Code)
+	}
+
+	fake := &fakeCoreProxyManager{caErr: core.ErrCANotReady}
+	router.ConfigureCore(fake)
+
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("GET /api/core/ca.crt (not ready) = %d, want 404", rec.Code)
+	}
+
+	fake.caErr = nil
+	fake.caBytes = []byte("-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n")
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/core/ca.crt = %d: %s", rec.Code, rec.Body.String())
+	}
+	if got := rec.Header().Get("Content-Type"); got != "application/x-pem-file" {
+		t.Fatalf("Content-Type = %q, want application/x-pem-file", got)
+	}
+	if got := rec.Header().Get("Cache-Control"); got != "no-store" {
+		t.Fatalf("Cache-Control = %q, want no-store", got)
+	}
+	if !strings.Contains(rec.Header().Get("Content-Disposition"), "homestead-local-ca.crt") {
+		t.Fatalf("unexpected Content-Disposition: %q", rec.Header().Get("Content-Disposition"))
+	}
+	if rec.Body.String() != string(fake.caBytes) {
+		t.Fatalf("unexpected CA body: %q", rec.Body.String())
+	}
+
+	// Unexpected read error returns 500 without leaking internal text.
+	fake.caErr = errors.New("secret filesystem detail")
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusInternalServerError || strings.Contains(rec.Body.String(), "secret") {
+		t.Fatalf("unexpected CA error response: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Enable/Disable delegate to CoreProxyManager and return 502 on runtime failure.
+	enableReq := httptest.NewRequest(http.MethodPost, "/api/core/enable", nil)
+	enableReq.Host = "localhost:8080"
+	enableReq.Header.Set("Content-Type", "application/json")
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, enableReq)
+	if rec.Code != http.StatusOK || fake.enabled != 1 {
+		t.Fatalf("POST /api/core/enable = %d enabled=%d: %s", rec.Code, fake.enabled, rec.Body.String())
+	}
+	fake.enableErr = errors.New("caddy failed")
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, enableReq)
+	if rec.Code != http.StatusBadGateway {
+		t.Fatalf("POST /api/core/enable error = %d, want 502", rec.Code)
+	}
+
+	disableReq := httptest.NewRequest(http.MethodPost, "/api/core/disable", nil)
+	disableReq.Host = "localhost:8080"
+	disableReq.Header.Set("Content-Type", "application/json")
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, disableReq)
+	if rec.Code != http.StatusOK || fake.disabled != 1 {
+		t.Fatalf("POST /api/core/disable = %d disabled=%d: %s", rec.Code, fake.disabled, rec.Body.String())
+	}
+	fake.disableErr = errors.New("stop failed")
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, disableReq)
+	if rec.Code != http.StatusBadGateway {
+		t.Fatalf("POST /api/core/disable error = %d, want 502", rec.Code)
 	}
 }

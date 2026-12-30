@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"homestead/internal/config"
+	"homestead/internal/system"
 )
 
 // fakeLANNetworks returns a deterministic LAN network snapshot for tests.
@@ -192,7 +193,7 @@ func TestRouterSPAFallback(t *testing.T) {
 	router.Static(fstest.MapFS{
 		"index.html": {Data: []byte("<!doctype html><title>Homestead</title>")},
 	})
-	for _, path := range []string{"/marketplace", "/marketplace/nginx-demo", "/settings", "/settings/updates", "/apps/media/compose", "/containers/abc123/logs", "/updates"} {
+	for _, path := range []string{"/marketplace", "/marketplace/nginx-demo", "/settings", "/settings/updates", "/apps/media/compose", "/containers/abc123/logs", "/updates", "/ca"} {
 		request := httptest.NewRequest(http.MethodGet, path, nil)
 		request.Host = "homestead.local"
 		response := httptest.NewRecorder()
@@ -577,5 +578,78 @@ func TestIsAllowedOriginRejectsNonOriginComponents(t *testing.T) {
 func TestNewProxyRejectsNilLANAccess(t *testing.T) {
 	if _, err := NewProxy(":80", nil, nil); err == nil {
 		t.Fatal("NewProxy accepted a nil LAN access checker")
+	}
+}
+
+// TestEffectiveRemoteAddrAndCaddyProxyTrust verifies loopback-only proxy header trust.
+func TestEffectiveRemoteAddrAndCaddyProxyTrust(t *testing.T) {
+	headersWith := func(values ...string) http.Header {
+		h := make(http.Header)
+		for _, v := range values {
+			h.Add("X-Real-IP", v)
+		}
+		return h
+	}
+	if got := effectiveRemoteAddr("127.0.0.1:4000", headersWith("192.168.1.25"), true); got != "192.168.1.25" {
+		t.Fatalf("loopback valid X-Real-IP = %q, want 192.168.1.25", got)
+	}
+	if got := effectiveRemoteAddr("127.0.0.1:4000", headersWith("192.168.1.25"), false); got != "127.0.0.1:4000" {
+		t.Fatalf("untrusted proxy mode should ignore X-Real-IP, got %q", got)
+	}
+	if got := effectiveRemoteAddr("192.168.2.20:4000", headersWith("127.0.0.1"), true); got != "192.168.2.20:4000" {
+		t.Fatalf("non-loopback spoofed X-Real-IP should be ignored, got %q", got)
+	}
+	if got := effectiveRemoteAddr("127.0.0.1:4000", headersWith("not-an-ip"), true); got != "" {
+		t.Fatalf("invalid X-Real-IP should fail closed, got %q", got)
+	}
+	if got := effectiveRemoteAddr("127.0.0.1:4000", headersWith("192.168.1.25", "192.168.1.26"), true); got != "" {
+		t.Fatalf("duplicate X-Real-IP should fail closed, got %q", got)
+	}
+
+	router, state := newMarketplaceTestRouter(t)
+	router.lanAccess = newFakeLANAccess(t)
+	enabled := true
+	if _, err := state.UpdateCoreProxy(system.CoreProxyPatch{Enabled: &enabled}); err != nil {
+		t.Fatal(err)
+	}
+	// Port 443 and X-Forwarded-Proto: https allowed from loopback when core proxy is enabled.
+	req := httptest.NewRequest(http.MethodGet, "/api/system", nil)
+	req.Host = "homestead.local:443"
+	req.RemoteAddr = "127.0.0.1:50000"
+	req.Header.Set("X-Real-IP", "192.168.1.25")
+	req.Header.Set("X-Forwarded-Proto", "https")
+	req.Header.Set("Origin", "https://homestead.local")
+	res := httptest.NewRecorder()
+	if !router.checkRequest(res, req) {
+		t.Fatalf("expected proxied LAN HTTPS request allowed, got %d: %s", res.Code, res.Body.String())
+	}
+
+	// Off-subnet client forwarded via Caddy is rejected with 403.
+	req.Header.Set("X-Real-IP", "192.168.2.20")
+	res = httptest.NewRecorder()
+	if router.checkRequest(res, req) || res.Code != http.StatusForbidden {
+		t.Fatalf("expected off-subnet X-Real-IP rejected with 403, got %d", res.Code)
+	}
+
+	// Non-loopback peer spoofing X-Real-IP and X-Forwarded-Proto is rejected.
+	spoof := httptest.NewRequest(http.MethodGet, "/api/system", nil)
+	spoof.Host = "homestead.local"
+	spoof.RemoteAddr = "192.168.2.20:50000"
+	spoof.Header.Set("X-Real-IP", "127.0.0.1")
+	spoof.Header.Set("X-Forwarded-Proto", "https")
+	spoof.Header.Set("Origin", "https://homestead.local")
+	res = httptest.NewRecorder()
+	if router.checkRequest(res, spoof) || res.Code != http.StatusForbidden {
+		t.Fatalf("expected non-loopback spoof rejected with 403, got %d", res.Code)
+	}
+
+	// When core proxy is disabled, port 443 and X-Forwarded-Proto: https are rejected.
+	disabled := false
+	if _, err := state.UpdateCoreProxy(system.CoreProxyPatch{Enabled: &disabled}); err != nil {
+		t.Fatal(err)
+	}
+	res = httptest.NewRecorder()
+	if router.checkRequest(res, req) || res.Code != http.StatusForbidden {
+		t.Fatalf("expected port 443 rejected when core proxy disabled, got %d", res.Code)
 	}
 }

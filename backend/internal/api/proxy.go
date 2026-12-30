@@ -74,6 +74,11 @@ func (proxy *Proxy) ListenAndServe() error {
 	return proxy.server.ListenAndServe()
 }
 
+// Serve accepts incoming connections on an already-bound listener.
+func (proxy *Proxy) Serve(listener net.Listener) error {
+	return proxy.server.Serve(listener)
+}
+
 // Shutdown gracefully stops the proxy.
 func (proxy *Proxy) Shutdown(ctx context.Context) error {
 	return proxy.server.Shutdown(ctx)

@@ -2,6 +2,7 @@ import { createMemo, createSignal, For, onCleanup, onMount, Show, type JSX } fro
 import { createStore, reconcile } from 'solid-js/store';
 
 import { ThemeProvider, useTheme } from '@/context/ThemeContext';
+import { CATrustPanel } from '@/components/CATrustPanel';
 import { ContainerInventory } from '@/components/ContainerInventory';
 import { HeaderMenu } from '@/components/HeaderMenu';
 import { StatusBadge } from '@/components/StatusBadge';
@@ -812,7 +813,9 @@ function HomesteadApp(): JSX.Element {
               ? 'Marketplace'
               : page() === 'settings'
                 ? 'Settings'
-                : system().server_name || 'homestead'}
+                : page() === 'ca'
+                  ? 'Local HTTPS Certificate'
+                  : system().server_name || 'homestead'}
           </h1>
         </div>
         <nav class={styles.navigation} aria-label="Main navigation">
@@ -874,14 +877,22 @@ function HomesteadApp(): JSX.Element {
           <Show
             when={page() === 'marketplace'}
             fallback={
-              <SettingsPage
-                category={settingsCategory}
-                onCategoryChange={handleSettingsCategoryChange}
-                onSaved={handleSettingsSaved}
-                onResetDismissedBanner={handleResetDismissedUpdate}
-                onOpenUpdates={openUpdatesModal}
-                hasDismissedBanner={() => dismissedUpdateVersion() !== ''}
-              />
+              <Show
+                when={page() === 'ca'}
+                fallback={
+                  <SettingsPage
+                    category={settingsCategory}
+                    onCategoryChange={handleSettingsCategoryChange}
+                    onSaved={handleSettingsSaved}
+                    onResetDismissedBanner={handleResetDismissedUpdate}
+                    onOpenUpdates={openUpdatesModal}
+                    onOpenCA={() => navigate('ca')}
+                    hasDismissedBanner={() => dismissedUpdateVersion() !== ''}
+                  />
+                }
+              >
+                <CATrustPanel standalone />
+              </Show>
             }
           >
             <MarketplacePage

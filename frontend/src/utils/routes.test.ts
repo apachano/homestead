@@ -41,6 +41,9 @@ describe('routes', () => {
       page: 'dashboard',
       openUpdates: true,
     });
+    expect(parseRoute('/ca')).toEqual({
+      page: 'ca',
+    });
   });
 
   it('builds canonical paths round-tripping route state', () => {
@@ -50,6 +53,7 @@ describe('routes', () => {
       '/marketplace/nginx-demo',
     );
     expect(buildRoutePath({ page: 'settings', settingsCategory: 'theme' })).toBe('/settings/theme');
+    expect(buildRoutePath({ page: 'ca' })).toBe('/ca');
     expect(buildRoutePath({ page: 'dashboard', appName: 'media', detailsTab: 'primary' })).toBe(
       '/apps/media',
     );
