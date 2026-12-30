@@ -490,6 +490,9 @@ function HomesteadApp(): JSX.Element {
       try {
         const status = await getAuthStatus();
         setAuthStatus(status);
+        if (status.auth_provider) {
+          setAuthProvider(status.auth_provider);
+        }
         if (!status.require_auth || status.authenticated) {
           ensureAuthenticatedLoops();
         }

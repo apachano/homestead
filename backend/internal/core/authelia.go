@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"homestead/internal/system"
@@ -49,6 +50,8 @@ func RenderAutheliaConfig(serverName string) string {
 func RenderAutheliaComposeYAML(dataDir string) string {
 	return renderTemplate("templates/authelia/docker-compose.yml", map[string]string{
 		"HOMESTEAD_AUTHELIA_DIR": AutheliaDir(dataDir),
+		"HOMESTEAD_UID":          strconv.Itoa(os.Getuid()),
+		"HOMESTEAD_GID":          strconv.Itoa(os.Getgid()),
 	})
 }
 
@@ -100,14 +103,21 @@ func (m *Manager) EnableAuthelia(ctx context.Context) error {
 		return err
 	}
 	dir := AutheliaDir(m.cfg.DataDir)
-	if err := m.runCmd(ctx, dir, "up", "-d"); err != nil {
-		_ = m.runCmd(context.Background(), dir, "down")
-		m.mu.Unlock()
-		return err
+	db, dbErr := readAutheliaUsersLocked(m.cfg.DataDir)
+	startedContainer := false
+	if dbErr == nil && len(db.Users) > 0 {
+		if err := m.runCmd(ctx, dir, "up", "-d"); err != nil {
+			_ = m.runCmd(context.Background(), dir, "down")
+			m.mu.Unlock()
+			return err
+		}
+		startedContainer = true
 	}
 	enabled := true
 	if _, err := m.state.UpdateCoreProxy(system.CoreProxyPatch{AutheliaEnabled: &enabled}); err != nil {
-		_ = m.runCmd(context.Background(), dir, "down")
+		if startedContainer {
+			_ = m.runCmd(context.Background(), dir, "down")
+		}
 		m.mu.Unlock()
 		return fmt.Errorf("persist authelia_enabled state: %w", err)
 	}

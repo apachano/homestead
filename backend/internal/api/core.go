@@ -318,6 +318,10 @@ func (router *Router) handleAutheliaListUsers(w http.ResponseWriter, _ *http.Req
 	}
 	users, err := usersMgr.ListAutheliaUsers()
 	if err != nil {
+		if errors.Is(err, os.ErrPermission) {
+			writeServiceError(w, http.StatusServiceUnavailable, "Authelia user database is not readable; verify core/authelia directory ownership matches Homestead Manager")
+			return
+		}
 		writeInternalError(w, err)
 		return
 	}
@@ -341,8 +345,21 @@ func (router *Router) handleAutheliaPutUser(w http.ResponseWriter, r *http.Reque
 			writeServiceError(w, http.StatusUnprocessableEntity, err.Error())
 			return
 		}
+		if errors.Is(err, os.ErrPermission) {
+			writeServiceError(w, http.StatusServiceUnavailable, "Authelia user database is not writable; verify core/authelia directory ownership matches Homestead Manager")
+			return
+		}
 		writeInternalError(w, err)
 		return
+	}
+	// If Authelia is enabled (e.g. upgraded server that deferred startup until first user),
+	// ensure the container is running now that users_database.yml is non-empty.
+	if router.state.Snapshot().Settings.CoreProxy.AutheliaEnabled {
+		if ctrl, ok := router.coreManager.(autheliaController); ok {
+			if err := ctrl.EnableAuthelia(r.Context()); err != nil {
+				slog.Warn("could not start Authelia after saving user", "username", user.Username, "error", err)
+			}
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]interface{}{"user": user})
 }
@@ -360,6 +377,8 @@ func (router *Router) handleAutheliaDeleteUser(w http.ResponseWriter, r *http.Re
 			writeServiceError(w, http.StatusUnprocessableEntity, err.Error())
 		case errors.Is(err, core.ErrUserNotFound):
 			writeServiceError(w, http.StatusNotFound, err.Error())
+		case errors.Is(err, os.ErrPermission):
+			writeServiceError(w, http.StatusServiceUnavailable, "Authelia user database is not writable; verify core/authelia directory ownership matches Homestead Manager")
 		default:
 			writeInternalError(w, err)
 		}

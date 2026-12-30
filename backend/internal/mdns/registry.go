@@ -47,6 +47,15 @@ func (registry *Registry) SetState(state system.State) {
 	if baseFQDN != "" {
 		next[baseFQDN] = true
 	}
+	coreProxy := state.Settings.CoreProxy
+	normalizedServer := strings.ToLower(serverName)
+	if system.IsValidDNSLabel(normalizedServer) {
+		if coreProxy.AuthProvider == system.AuthProviderExternal && coreProxy.ExternalSSO != nil {
+			if portal := strings.ToLower(strings.TrimSpace(coreProxy.ExternalSSO.PortalDomain)); system.IsValidDNSLabel(portal) {
+				next[portal+"."+normalizedServer+".local."] = true
+			}
+		}
+	}
 	for _, app := range state.Apps {
 		if fqdn := formatLocalFQDN(app.Domain); fqdn != "" {
 			next[fqdn] = true

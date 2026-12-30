@@ -4,6 +4,7 @@ export interface AuthStatus {
   readonly authenticated: boolean;
   readonly require_auth: boolean;
   readonly session_id?: string;
+  readonly auth_provider?: AuthProvider;
 }
 
 /** Non-secret metadata describing an active local admin session. */

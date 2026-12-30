@@ -75,7 +75,7 @@ export function UsersPage(props: UsersPageProps): JSX.Element {
   };
 
   const authProvider = (): string => coreStatus()?.core_proxy.auth_provider ?? 'none';
-  const authPortalURL = (): string => `https://auth.${props.serverName() || 'homestead'}.local`;
+  const authPortalURL = (): string => `https://${props.serverName() || 'homestead'}.local/auth`;
 
   return (
     <section class={styles.page} aria-label="Household users">

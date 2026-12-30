@@ -99,6 +99,9 @@ func TestRegistryRecordsAndLiveUpdates(t *testing.T) {
 	registry := NewRegistry([]net.IP{net.ParseIP("192.168.1.138")})
 	registry.SetState(system.State{
 		ServerName: "cosmos",
+		Settings: system.Settings{
+			CoreProxy: system.CoreProxySettings{AutheliaEnabled: true, AuthProvider: system.AuthProviderAuthelia},
+		},
 		Apps: map[string]system.AppRecord{
 			"jellyfin": {Domain: "media", Port: 8096},
 			"bad":      {Domain: "Invalid_Name", Port: 8080},

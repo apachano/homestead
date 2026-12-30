@@ -2,6 +2,7 @@ package api
 
 import (
 	"errors"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
@@ -40,6 +41,7 @@ type authStatusResponse struct {
 	Authenticated bool   `json:"authenticated"`
 	RequireAuth   bool   `json:"require_auth"`
 	SessionID     string `json:"session_id,omitempty"`
+	AuthProvider  string `json:"auth_provider,omitempty"`
 }
 
 type authPasswordRequest struct {
@@ -187,18 +189,29 @@ func (router *Router) requireAuth(w http.ResponseWriter, r *http.Request) bool {
 
 // handleAuthStatus reports whether local admin auth is initialized and whether the caller holds a valid session.
 func (router *Router) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
-	requireAuth := router.state.Snapshot().Settings.Auth.RequireAuth
+	snap := router.state.Snapshot()
+	requireAuth := snap.Settings.Auth.RequireAuth
+	provider := snap.Settings.CoreProxy.AuthProvider
+	if provider == "" {
+		if snap.Settings.CoreProxy.AutheliaEnabled {
+			provider = system.AuthProviderAuthelia
+		} else {
+			provider = system.AuthProviderNone
+		}
+	}
 	if router.auth == nil {
 		writeJSON(w, http.StatusOK, authStatusResponse{
 			Initialized:   false,
 			Authenticated: true,
 			RequireAuth:   false,
+			AuthProvider:  provider,
 		})
 		return
 	}
 	resp := authStatusResponse{
-		Initialized: router.auth.Initialized(),
-		RequireAuth: requireAuth,
+		Initialized:  router.auth.Initialized(),
+		RequireAuth:  requireAuth,
+		AuthProvider: provider,
 	}
 	if info, err := router.auth.ValidateSession(router.readSessionCookie(r)); err == nil {
 		resp.Authenticated = true
@@ -262,13 +275,19 @@ func (router *Router) handleAuthSetup(w http.ResponseWriter, r *http.Request) {
 			if email == "" {
 				email = strings.ToLower(strings.TrimSpace(req.Username)) + "@" + router.state.Snapshot().ServerName + ".local"
 			}
-			_, _ = usersMgr.PutAutheliaUser(core.UpsertAutheliaUserRequest{
+			if _, putErr := usersMgr.PutAutheliaUser(core.UpsertAutheliaUserRequest{
 				Username:    req.Username,
 				DisplayName: req.DisplayName,
 				Email:       email,
 				Password:    req.Password,
 				Groups:      []string{system.DefaultManagerGroup, "admins"},
-			})
+			}); putErr != nil {
+				slog.Warn("could not seed initial Authelia user during setup", "username", req.Username, "error", putErr)
+			} else if ctrl, hasCtrl := router.coreManager.(autheliaController); hasCtrl && router.state.Snapshot().Settings.CoreProxy.AutheliaEnabled {
+				if err := ctrl.EnableAuthelia(r.Context()); err != nil {
+					slog.Warn("could not start Authelia after setup", "username", req.Username, "error", err)
+				}
+			}
 		}
 	}
 	router.setSessionCookie(w, r, token)

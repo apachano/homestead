@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -14,11 +15,11 @@ import (
 func TestAutheliaRenderFilesAndOptInForwardAuth(t *testing.T) {
 	cfgText := RenderAutheliaConfig("cosmos")
 	for _, want := range []string{
-		"address: tcp://127.0.0.1:9091",
+		"address: tcp://127.0.0.1:9091/auth",
 		"webauthn:",
 		"disable: false",
 		"totp:",
-		"authelia_url: https://auth.cosmos.local",
+		"authelia_url: https://cosmos.local/auth",
 		"algorithm: argon2id",
 	} {
 		if !strings.Contains(cfgText, want) {
@@ -32,6 +33,8 @@ func TestAutheliaRenderFilesAndOptInForwardAuth(t *testing.T) {
 		AutheliaContainerName,
 		"network_mode: host",
 		"no-new-privileges:true",
+		`PUID: "` + strconv.Itoa(os.Getuid()) + `"`,
+		`PGID: "` + strconv.Itoa(os.Getgid()) + `"`,
 		`io.appliance.managed: "true"`,
 		`io.appliance.role: "core-auth"`,
 		`"/var/lib/homestead/core/authelia:/config"`,
@@ -57,8 +60,8 @@ func TestAutheliaRenderFilesAndOptInForwardAuth(t *testing.T) {
 		},
 	}
 	caddyfile := RenderCaddyfile(state, "127.0.0.1:8080")
-	if !strings.Contains(caddyfile, "https://auth.cosmos.local") {
-		t.Fatalf("expected auth.cosmos.local route:\n%s", caddyfile)
+	if !strings.Contains(caddyfile, "handle /auth/*") {
+		t.Fatalf("expected /auth/* route on cosmos.local:\n%s", caddyfile)
 	}
 	if count := strings.Count(caddyfile, "forward_auth 127.0.0.1:9091"); count != 2 {
 		t.Fatalf("expected exactly 2 forward_auth blocks (/api/auth/sso/login + opt-in vault), got %d:\n%s", count, caddyfile)

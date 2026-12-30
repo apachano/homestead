@@ -81,9 +81,25 @@ func RenderCaddyfile(state system.State, apiAddr string) string {
 	// Primary Homestead Manager UI + API.
 	fmt.Fprintf(&b, "https://%s.local {\n", serverName)
 	b.WriteString("\ttls internal\n")
+	if (state.Settings.CoreProxy.AutheliaEnabled || state.Settings.CoreProxy.AuthProvider == system.AuthProviderAuthelia) && ssoPortalDomain == "" {
+		// Serve Authelia on the same single-label .local hostname so browsers and
+		// Linux nss-mdns (mdns4_minimal) resolve it reliably without multi-label .local issues.
+		b.WriteString("\thandle /auth {\n")
+		fmt.Fprintf(&b, "\t\treverse_proxy %s {\n", AutheliaAddr)
+		b.WriteString("\t\t\theader_up X-Real-IP {remote_host}\n")
+		b.WriteString("\t\t\theader_up X-Forwarded-Proto {scheme}\n")
+		b.WriteString("\t\t}\n")
+		b.WriteString("\t}\n")
+		b.WriteString("\thandle /auth/* {\n")
+		fmt.Fprintf(&b, "\t\treverse_proxy %s {\n", AutheliaAddr)
+		b.WriteString("\t\t\theader_up X-Real-IP {remote_host}\n")
+		b.WriteString("\t\t\theader_up X-Forwarded-Proto {scheme}\n")
+		b.WriteString("\t\t}\n")
+		b.WriteString("\t}\n")
+	}
 	if ssoEnabled {
 		b.WriteString("\thandle /api/auth/sso/login {\n")
-		writeForwardAuth(&b, ssoAddr, ssoURI, ssoHeaders)
+		writeForwardAuth(&b, ssoAddr, ssoURI, ssoHeaders, "\t\t")
 		fmt.Fprintf(&b, "\t\treverse_proxy %s {\n", apiTarget)
 		b.WriteString("\t\t\theader_up X-Real-IP {remote_host}\n")
 		b.WriteString("\t\t\theader_up X-Forwarded-Proto {scheme}\n")
@@ -110,8 +126,8 @@ func RenderCaddyfile(state system.State, apiAddr string) string {
 	fmt.Fprintf(&b, "\tredir https://%s.local{uri} 302\n", serverName)
 	b.WriteString("}\n")
 
-	// Managed Authelia SSO portal (when using built-in Authelia).
-	if state.Settings.CoreProxy.AutheliaEnabled && ssoPortalDomain != "" {
+	// External SSO portal subdomain redirect/route (built-in Authelia runs under /auth).
+	if state.Settings.CoreProxy.AuthProvider == system.AuthProviderExternal && ssoPortalDomain != "" {
 		b.WriteString("\n")
 		fmt.Fprintf(&b, "https://%s.%s.local {\n", ssoPortalDomain, serverName)
 		b.WriteString("\ttls internal\n")
@@ -143,7 +159,7 @@ func RenderCaddyfile(state system.State, apiAddr string) string {
 		fmt.Fprintf(&b, "https://%s.local {\n", domain)
 		b.WriteString("\ttls internal\n")
 		if ssoEnabled && app.RequireSSO {
-			writeForwardAuth(&b, ssoAddr, ssoURI, ssoHeaders)
+			writeForwardAuth(&b, ssoAddr, ssoURI, ssoHeaders, "\t")
 		}
 		fmt.Fprintf(&b, "\treverse_proxy %s {\n", target)
 		b.WriteString("\t\theader_up X-Real-IP {remote_host}\n")
@@ -161,7 +177,7 @@ func RenderCaddyfile(state system.State, apiAddr string) string {
 func resolveSSOConfig(core system.CoreProxySettings) (addr, uri string, headers []string, portal string) {
 	defaultHeaders := []string{"Remote-User", "Remote-Groups", "Remote-Name", "Remote-Email"}
 	if core.AutheliaEnabled || core.AuthProvider == system.AuthProviderAuthelia {
-		return AutheliaAddr, "/api/authz/forward-auth", defaultHeaders, "auth"
+		return AutheliaAddr, "/auth/api/authz/forward-auth", defaultHeaders, ""
 	}
 	if core.AuthProvider == system.AuthProviderExternal && core.ExternalSSO != nil && strings.TrimSpace(core.ExternalSSO.ForwardAuthAddr) != "" {
 		addr = strings.TrimSpace(core.ExternalSSO.ForwardAuthAddr)
@@ -179,13 +195,13 @@ func resolveSSOConfig(core system.CoreProxySettings) (addr, uri string, headers 
 	return "", "", nil, ""
 }
 
-func writeForwardAuth(b *strings.Builder, addr, uri string, headers []string) {
-	fmt.Fprintf(b, "\tforward_auth %s {\n", addr)
-	fmt.Fprintf(b, "\t\turi %s\n", uri)
+func writeForwardAuth(b *strings.Builder, addr, uri string, headers []string, indent string) {
+	fmt.Fprintf(b, "%sforward_auth %s {\n", indent, addr)
+	fmt.Fprintf(b, "%s\turi %s\n", indent, uri)
 	if len(headers) > 0 {
-		fmt.Fprintf(b, "\t\tcopy_headers %s\n", strings.Join(headers, " "))
+		fmt.Fprintf(b, "%s\tcopy_headers %s\n", indent, strings.Join(headers, " "))
 	}
-	b.WriteString("\t}\n")
+	fmt.Fprintf(b, "%s}\n", indent)
 }
 
 // RenderComposeYAML renders the embedded Compose template for Caddy with resolved host paths.

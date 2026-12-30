@@ -1,7 +1,7 @@
 # Managed by Homestead Manager — Passkeys, TOTP/2FA, and opt-in SSO for .local apps.
 theme: auto
 server:
-  address: tcp://127.0.0.1:9091
+  address: tcp://127.0.0.1:9091/auth
 log:
   level: info
 totp:
@@ -18,15 +18,17 @@ authentication_backend:
 session:
   cookies:
     - domain: ${HOMESTEAD_DOMAIN}
-      authelia_url: https://auth.${HOMESTEAD_DOMAIN}
+      authelia_url: https://${HOMESTEAD_DOMAIN}/auth
 storage:
   local:
     path: /config/db.sqlite3
 access_control:
   default_policy: deny
   rules:
-    - domain: '*.${HOMESTEAD_DOMAIN}'
-      policy: two_factor
+    - domain:
+        - ${HOMESTEAD_DOMAIN}
+        - '*.${HOMESTEAD_DOMAIN}'
+      policy: one_factor
 notifier:
   filesystem:
     filename: /config/notification.txt
