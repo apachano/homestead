@@ -983,32 +983,29 @@ export function SecurityCorePanel(props: SecurityCorePanelProps): JSX.Element {
                   </section>
                 }
               >
-                <section class={styles.card} aria-label="Break-Glass Recovery Code">
+                <section class={styles.card} aria-label="Recovery Code">
                   <div class={styles.cardHeader}>
                     <div>
-                      <h3>Break-Glass Recovery Code</h3>
+                      <h3>Recovery Code</h3>
                       <p class={styles.hint}>
-                        Argon2id-hashed in a separate 0600 file. Lets you recover Homestead even if
-                        Docker, Caddy, or Rauthy are stopped. Regenerating invalidates the old code
-                        and signs out other sessions.
+                        Store this somewhere safe, you can use it to get back in if you&apos;re ever
+                        locked out.
                       </p>
                     </div>
-                  </div>
-                  <Show when={newRecoveryCode()}>
-                    <div class={sharedStyles.calloutNotice} role="status">
-                      <code aria-label="New recovery code">{newRecoveryCode()}</code>
-                    </div>
-                  </Show>
-                  <div class={styles.actions}>
                     <button
                       type="button"
                       class={sharedStyles.secondaryAction}
                       disabled={busy()}
                       onClick={() => void handleRegenerateRecovery()}
                     >
-                      Regenerate recovery code
+                      Regenerate
                     </button>
-                    <Show when={newRecoveryCode()}>
+                  </div>
+                  <Show when={newRecoveryCode()}>
+                    <div class={sharedStyles.calloutNotice} role="status">
+                      <code aria-label="New recovery code">{newRecoveryCode()}</code>
+                    </div>
+                    <div class={styles.actions}>
                       <button
                         type="button"
                         class={sharedStyles.primaryAction}
@@ -1016,8 +1013,8 @@ export function SecurityCorePanel(props: SecurityCorePanelProps): JSX.Element {
                       >
                         {recoveryCopied() ? 'Copied' : 'Copy code'}
                       </button>
-                    </Show>
-                  </div>
+                    </div>
+                  </Show>
                 </section>
               </Show>
             </>

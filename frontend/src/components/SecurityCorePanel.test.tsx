@@ -83,7 +83,7 @@ describe('SecurityCorePanel', () => {
     const toggle = await screen.findByRole('switch', { name: 'Safe Mode' });
     expect(screen.queryByRole('region', { name: 'Reverse Proxy' })).toBeNull();
     expect(screen.queryByRole('region', { name: 'Household SSO' })).toBeNull();
-    expect(screen.getByRole('region', { name: 'Break-Glass Recovery Code' })).toBeTruthy();
+    expect(screen.getByRole('region', { name: 'Recovery Code' })).toBeTruthy();
 
     fireEvent.click(toggle);
     expect(api.updateSettings).not.toHaveBeenCalled();
