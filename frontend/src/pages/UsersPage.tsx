@@ -70,6 +70,19 @@ export function UsersPage(props: UsersPageProps): JSX.Element {
     );
   });
 
+  const knownGroups = createMemo<string[]>(() => {
+    const seen = new Set<string>();
+    for (const user of users()) {
+      for (const group of user.groups) {
+        const normalized = group.trim().toLowerCase();
+        if (normalized && normalized !== 'homestead-managers' && normalized !== 'admins') {
+          seen.add(normalized);
+        }
+      }
+    }
+    return [...seen].sort((left, right) => left.localeCompare(right));
+  });
+
   const openAddModal = (): void => {
     setEditingUser(undefined);
     setNotice('');
@@ -244,7 +257,12 @@ export function UsersPage(props: UsersPageProps): JSX.Element {
       </Show>
 
       <Show when={modalOpen()}>
-        <UserModal user={editingUser()} onSaved={handleSaved} onClose={() => setModalOpen(false)} />
+        <UserModal
+          user={editingUser()}
+          knownGroups={knownGroups()}
+          onSaved={handleSaved}
+          onClose={() => setModalOpen(false)}
+        />
       </Show>
     </section>
   );
