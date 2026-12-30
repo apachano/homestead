@@ -30,23 +30,31 @@ describe('AuthPage', () => {
       <AuthPage initialized={() => false} onAuthenticated={onAuthenticated} onOpenCA={vi.fn()} />
     ));
 
-    fireEvent.input(screen.getByLabelText('Admin password'), { target: { value: 'short' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Set password & continue' }));
+    fireEvent.input(screen.getByLabelText('Password (also used as local fallback)'), {
+      target: { value: 'short' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Finish setup & continue' }));
     expect(screen.getByRole('alert').textContent).toContain('10 characters');
 
-    fireEvent.input(screen.getByLabelText('Admin password'), {
+    fireEvent.input(screen.getByLabelText('Password (also used as local fallback)'), {
       target: { value: 'correct horse battery' },
     });
     fireEvent.input(screen.getByLabelText('Confirm password'), { target: { value: 'mismatch' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Set password & continue' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Finish setup & continue' }));
     expect(screen.getByRole('alert').textContent).toContain('do not match');
 
     fireEvent.input(screen.getByLabelText('Confirm password'), {
       target: { value: 'correct horse battery' },
     });
-    fireEvent.click(screen.getByRole('button', { name: 'Set password & continue' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Finish setup & continue' }));
     await waitFor(() => {
-      expect(authApi.setupAdminPassword).toHaveBeenCalledWith('correct horse battery');
+      expect(authApi.setupAdminPassword).toHaveBeenCalledWith({
+        password: 'correct horse battery',
+        safe_mode: true,
+        username: 'admin',
+        display_name: '',
+        email: '',
+      });
       expect(onAuthenticated).toHaveBeenCalledWith('sess-1');
     });
   });

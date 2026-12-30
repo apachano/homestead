@@ -16,8 +16,9 @@ import { UpdateModal } from '@/modals/UpdateModal';
 import { AuthPage } from '@/pages/AuthPage';
 import { MarketplacePage } from '@/pages/MarketplacePage';
 import { SettingsPage } from '@/pages/SettingsPage';
-import { getAuthStatus, logoutSession } from '@/services/authClient';
-import type { AuthStatus } from '@/types/authTypes';
+import { UsersPage } from '@/pages/UsersPage';
+import { getAuthStatus, getCoreStatus, logoutSession } from '@/services/authClient';
+import type { AuthProvider, AuthStatus, CoreStatusResponse } from '@/types/authTypes';
 import {
   checkAppUpdates,
   checkContainerUpdates,
@@ -105,6 +106,7 @@ function HomesteadApp(): JSX.Element {
   const initialRoute = parseRoute(window.location.pathname);
   const { mode, setMode, applyServerDefault } = useTheme();
   const [authStatus, setAuthStatus] = createSignal<AuthStatus | undefined>(undefined);
+  const [authProvider, setAuthProvider] = createSignal<AuthProvider>('none');
   const [authError, setAuthError] = createSignal('');
   const [system, setSystem] = createSignal<SystemState>({
     server_name: 'homestead',
@@ -382,10 +384,26 @@ function HomesteadApp(): JSX.Element {
     }
   };
 
+  const syncCoreStatus = (coreStatus: CoreStatusResponse): void => {
+    const provider =
+      coreStatus.core_proxy.auth_provider ??
+      (coreStatus.core_proxy.authelia_enabled ? 'authelia' : 'none');
+    setAuthProvider(provider);
+  };
+
+  const loadCorePreferences = async (): Promise<void> => {
+    try {
+      syncCoreStatus(await getCoreStatus());
+    } catch {
+      // Keep UI usable when /api/core/status is unavailable on older backends or test mocks.
+    }
+  };
+
   const startDashboardLoops = (): (() => void) => {
     void refresh();
     void refreshUpdates();
     void loadSettingsPreferences();
+    void loadCorePreferences();
     void loadMarketplace();
     const interval = window.setInterval(() => void refresh(), 2000);
     const updateInterval = window.setInterval(() => void refreshUpdates(), 30000);
@@ -881,6 +899,7 @@ function HomesteadApp(): JSX.Element {
       fallback={
         <AuthPage
           initialized={() => authStatus()?.initialized ?? false}
+          authProvider={authProvider}
           onAuthenticated={handleAuthenticated}
           onOpenCA={() => navigate('ca')}
         />
@@ -903,11 +922,13 @@ function HomesteadApp(): JSX.Element {
               <h1>
                 {page() === 'marketplace'
                   ? 'Marketplace'
-                  : page() === 'settings'
-                    ? 'Settings'
-                    : page() === 'ca'
-                      ? 'Local HTTPS Certificate'
-                      : system().server_name || 'homestead'}
+                  : page() === 'users'
+                    ? 'Users'
+                    : page() === 'settings'
+                      ? 'Settings'
+                      : page() === 'ca'
+                        ? 'Local HTTPS Certificate'
+                        : system().server_name || 'homestead'}
               </h1>
             </div>
             <nav class={styles.navigation} aria-label="Main navigation">
@@ -927,6 +948,16 @@ function HomesteadApp(): JSX.Element {
               >
                 Marketplace
               </button>
+              <Show when={authProvider() !== 'none'}>
+                <button
+                  type="button"
+                  class={page() === 'users' ? styles.navButtonActive : styles.navButton}
+                  aria-current={page() === 'users' ? 'page' : undefined}
+                  onClick={() => navigate('users')}
+                >
+                  Users
+                </button>
+              </Show>
             </nav>
             <div class={styles.headerActions}>
               <HeaderMenu
@@ -979,15 +1010,31 @@ function HomesteadApp(): JSX.Element {
                   <Show
                     when={page() === 'ca'}
                     fallback={
-                      <SettingsPage
-                        category={settingsCategory}
-                        onCategoryChange={handleSettingsCategoryChange}
-                        onSaved={handleSettingsSaved}
-                        onResetDismissedBanner={handleResetDismissedUpdate}
-                        onOpenUpdates={openUpdatesModal}
-                        onOpenCA={() => navigate('ca')}
-                        hasDismissedBanner={() => dismissedUpdateVersion() !== ''}
-                      />
+                      <Show
+                        when={page() === 'users'}
+                        fallback={
+                          <SettingsPage
+                            category={settingsCategory}
+                            onCategoryChange={handleSettingsCategoryChange}
+                            onSaved={handleSettingsSaved}
+                            onResetDismissedBanner={handleResetDismissedUpdate}
+                            onOpenUpdates={openUpdatesModal}
+                            onOpenCA={() => navigate('ca')}
+                            onOpenUsers={() => navigate('users')}
+                            onCoreChanged={syncCoreStatus}
+                            hasDismissedBanner={() => dismissedUpdateVersion() !== ''}
+                          />
+                        }
+                      >
+                        <UsersPage
+                          serverName={() => system().server_name || 'homestead'}
+                          onOpenSecurity={() => {
+                            setSettingsCategory('security');
+                            setPage('settings');
+                            syncUrl({ page: 'settings', settingsCategory: 'security' });
+                          }}
+                        />
+                      </Show>
                     }
                   >
                     <CATrustPanel standalone />

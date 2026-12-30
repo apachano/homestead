@@ -180,6 +180,8 @@ func (router *Router) routes() {
 	router.mux.HandleFunc("POST /api/core/enable", router.handleCoreEnable)
 	router.mux.HandleFunc("POST /api/core/disable", router.handleCoreDisable)
 	router.mux.HandleFunc("POST /api/core/decouple", router.handleCoreDecouple)
+	router.mux.HandleFunc("POST /api/core/safe-mode/enable", router.handleEnableSafeMode)
+	router.mux.HandleFunc("POST /api/core/modes", router.handleUpdateCoreModes)
 	router.mux.HandleFunc("POST /api/core/authelia/enable", router.handleAutheliaEnable)
 	router.mux.HandleFunc("POST /api/core/authelia/disable", router.handleAutheliaDisable)
 	router.mux.HandleFunc("GET /api/core/authelia/users", router.handleAutheliaListUsers)
@@ -189,6 +191,7 @@ func (router *Router) routes() {
 	router.mux.HandleFunc("GET /api/auth/status", router.handleAuthStatus)
 	router.mux.HandleFunc("POST /api/auth/setup", router.handleAuthSetup)
 	router.mux.HandleFunc("POST /api/auth/login", router.handleAuthLogin)
+	router.mux.HandleFunc("GET /api/auth/sso/login", router.handleAuthSSOLogin)
 	router.mux.HandleFunc("POST /api/auth/logout", router.handleAuthLogout)
 	router.mux.HandleFunc("GET /api/auth/me", router.handleAuthMe)
 	router.mux.HandleFunc("GET /api/auth/sessions", router.handleAuthListSessions)
@@ -278,6 +281,7 @@ func isSPARoute(path string) bool {
 		strings.HasPrefix(path, "/apps/") ||
 		strings.HasPrefix(path, "/containers/") ||
 		path == "/updates" ||
+		path == "/users" ||
 		path == "/ca" ||
 		path == "/login" ||
 		path == "/setup"
@@ -287,7 +291,7 @@ func isSPARoute(path string) bool {
 func (router *Router) checkRequest(w http.ResponseWriter, r *http.Request) bool {
 	host := requestHostname(r.Host)
 	state := router.state.Snapshot()
-	coreProxyEnabled := state.Settings.CoreProxy.Enabled
+	coreProxyEnabled := state.Settings.CoreProxy.TrustsLoopbackProxy()
 	if !router.isAllowedRequestPortWithProxy(r, coreProxyEnabled) {
 		writeServiceError(w, http.StatusForbidden, "host not allowed")
 		return false

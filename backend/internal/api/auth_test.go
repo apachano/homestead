@@ -13,6 +13,7 @@ import (
 
 	"homestead/internal/auth"
 	"homestead/internal/docker"
+	"homestead/internal/system"
 )
 
 type stubContainerListAndDelete struct {
@@ -156,6 +157,69 @@ func TestAuthEndpointsMiddlewareCookiesAndRateLimit(t *testing.T) {
 	}
 	if rec := doReq(http.MethodGet, "/api/apps", "", sessionCookie, nil); rec.Code != http.StatusUnauthorized {
 		t.Fatalf("expected 401 after logout, got %d", rec.Code)
+	}
+}
+
+func TestSSOLoginRequiresLoopbackAndManagerRole(t *testing.T) {
+	router, _ := newSettingsTestRouter(t, true)
+	router.lanAccess = newFakeLANAccess(t)
+	authStore, err := auth.NewStore(filepath.Join(t.TempDir(), "auth.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	router.ConfigureAuth(authStore)
+	enabled := true
+	authelia := true
+	if _, err := router.state.UpdateCoreProxy(system.CoreProxyPatch{Enabled: &enabled, AutheliaEnabled: &authelia}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Non-loopback peer spoofing Remote-User is rejected with 403.
+	spoof := httptest.NewRequest(http.MethodGet, "/api/auth/sso/login", nil)
+	spoof.Host = "homestead.local"
+	spoof.RemoteAddr = "192.168.1.50:40000"
+	spoof.Header.Set("Remote-User", "alice")
+	spoof.Header.Set("Remote-Groups", "homestead-managers")
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, spoof)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("spoofed non-loopback SSO = %d, want 403", rec.Code)
+	}
+
+	// Loopback peer without homestead-managers group is rejected with 403.
+	wrongGroup := httptest.NewRequest(http.MethodGet, "/api/auth/sso/login", nil)
+	wrongGroup.Host = "homestead.local"
+	wrongGroup.RemoteAddr = "127.0.0.1:40000"
+	wrongGroup.Header.Set("X-Real-IP", "192.168.1.25")
+	wrongGroup.Header.Set("Remote-User", "bob")
+	wrongGroup.Header.Set("Remote-Groups", "family")
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, wrongGroup)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("SSO without manager role = %d, want 403", rec.Code)
+	}
+
+	// Valid loopback SSO user in homestead-managers receives session cookie and 302 /.
+	valid := httptest.NewRequest(http.MethodGet, "/api/auth/sso/login", nil)
+	valid.Host = "homestead.local"
+	valid.RemoteAddr = "127.0.0.1:40000"
+	valid.Header.Set("X-Real-IP", "192.168.1.25")
+	valid.Header.Set("X-Forwarded-Proto", "https")
+	valid.Header.Set("Remote-User", "alice")
+	valid.Header.Set("Remote-Groups", "family, homestead-managers")
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, valid)
+	if rec.Code != http.StatusFound || rec.Header().Get("Location") != "/" {
+		t.Fatalf("valid SSO login = %d loc=%q, want 302 /", rec.Code, rec.Header().Get("Location"))
+	}
+	var ssoCookie *http.Cookie
+	for _, c := range rec.Result().Cookies() {
+		if c.Name == auth.SessionCookieName {
+			ssoCookie = c
+		}
+	}
+	if ssoCookie == nil || !ssoCookie.Secure || !ssoCookie.HttpOnly {
+		t.Fatalf("unexpected SSO session cookie: %+v", ssoCookie)
 	}
 }
 

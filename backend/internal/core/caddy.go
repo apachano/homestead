@@ -74,9 +74,22 @@ func RenderCaddyfile(state system.State, apiAddr string) string {
 	b.WriteString("\tauto_https disable_redirects\n")
 	b.WriteString("}\n\n")
 
+	// Resolve SSO provider settings (managed Authelia or user-provided external forward_auth).
+	ssoAddr, ssoURI, ssoHeaders, ssoPortalDomain := resolveSSOConfig(state.Settings.CoreProxy)
+	ssoEnabled := ssoAddr != ""
+
 	// Primary Homestead Manager UI + API.
 	fmt.Fprintf(&b, "https://%s.local {\n", serverName)
 	b.WriteString("\ttls internal\n")
+	if ssoEnabled {
+		b.WriteString("\thandle /api/auth/sso/login {\n")
+		writeForwardAuth(&b, ssoAddr, ssoURI, ssoHeaders)
+		fmt.Fprintf(&b, "\t\treverse_proxy %s {\n", apiTarget)
+		b.WriteString("\t\t\theader_up X-Real-IP {remote_host}\n")
+		b.WriteString("\t\t\theader_up X-Forwarded-Proto {scheme}\n")
+		b.WriteString("\t\t}\n")
+		b.WriteString("\t}\n")
+	}
 	fmt.Fprintf(&b, "\treverse_proxy %s {\n", apiTarget)
 	b.WriteString("\t\theader_up X-Real-IP {remote_host}\n")
 	b.WriteString("\t\theader_up X-Forwarded-Proto {scheme}\n")
@@ -97,18 +110,17 @@ func RenderCaddyfile(state system.State, apiAddr string) string {
 	fmt.Fprintf(&b, "\tredir https://%s.local{uri} 302\n", serverName)
 	b.WriteString("}\n")
 
-	// Opt-in Authelia SSO portal (handles WebAuthn Passkeys, TOTP/2FA, and multi-user sessions).
-	autheliaEnabled := state.Settings.CoreProxy.AutheliaEnabled
-	if autheliaEnabled {
+	// Managed Authelia SSO portal (when using built-in Authelia).
+	if state.Settings.CoreProxy.AutheliaEnabled && ssoPortalDomain != "" {
 		b.WriteString("\n")
-		fmt.Fprintf(&b, "https://auth.%s.local {\n", serverName)
+		fmt.Fprintf(&b, "https://%s.%s.local {\n", ssoPortalDomain, serverName)
 		b.WriteString("\ttls internal\n")
 		fmt.Fprintf(&b, "\treverse_proxy %s {\n", AutheliaAddr)
 		b.WriteString("\t\theader_up X-Real-IP {remote_host}\n")
 		b.WriteString("\t\theader_up X-Forwarded-Proto {scheme}\n")
 		b.WriteString("\t}\n")
 		b.WriteString("}\n\n")
-		fmt.Fprintf(&b, "http://auth.%s.local {\n", serverName)
+		fmt.Fprintf(&b, "http://%s.%s.local {\n", ssoPortalDomain, serverName)
 		b.WriteString("\tredir https://{host}{uri} 302\n")
 		b.WriteString("}\n")
 	}
@@ -130,11 +142,8 @@ func RenderCaddyfile(state system.State, apiAddr string) string {
 		b.WriteString("\n")
 		fmt.Fprintf(&b, "https://%s.local {\n", domain)
 		b.WriteString("\ttls internal\n")
-		if autheliaEnabled && app.RequireSSO {
-			fmt.Fprintf(&b, "\tforward_auth %s {\n", AutheliaAddr)
-			b.WriteString("\t\turi /api/authz/forward-auth\n")
-			b.WriteString("\t\tcopy_headers Remote-User Remote-Groups Remote-Name Remote-Email\n")
-			b.WriteString("\t}\n")
+		if ssoEnabled && app.RequireSSO {
+			writeForwardAuth(&b, ssoAddr, ssoURI, ssoHeaders)
 		}
 		fmt.Fprintf(&b, "\treverse_proxy %s {\n", target)
 		b.WriteString("\t\theader_up X-Real-IP {remote_host}\n")
@@ -147,6 +156,36 @@ func RenderCaddyfile(state system.State, apiAddr string) string {
 	}
 
 	return b.String()
+}
+
+func resolveSSOConfig(core system.CoreProxySettings) (addr, uri string, headers []string, portal string) {
+	defaultHeaders := []string{"Remote-User", "Remote-Groups", "Remote-Name", "Remote-Email"}
+	if core.AutheliaEnabled || core.AuthProvider == system.AuthProviderAuthelia {
+		return AutheliaAddr, "/api/authz/forward-auth", defaultHeaders, "auth"
+	}
+	if core.AuthProvider == system.AuthProviderExternal && core.ExternalSSO != nil && strings.TrimSpace(core.ExternalSSO.ForwardAuthAddr) != "" {
+		addr = strings.TrimSpace(core.ExternalSSO.ForwardAuthAddr)
+		uri = strings.TrimSpace(core.ExternalSSO.ForwardAuthURI)
+		if uri == "" {
+			uri = "/api/authz/forward-auth"
+		}
+		headers = core.ExternalSSO.CopyHeaders
+		if len(headers) == 0 {
+			headers = defaultHeaders
+		}
+		portal = strings.TrimSpace(core.ExternalSSO.PortalDomain)
+		return addr, uri, headers, portal
+	}
+	return "", "", nil, ""
+}
+
+func writeForwardAuth(b *strings.Builder, addr, uri string, headers []string) {
+	fmt.Fprintf(b, "\tforward_auth %s {\n", addr)
+	fmt.Fprintf(b, "\t\turi %s\n", uri)
+	if len(headers) > 0 {
+		fmt.Fprintf(b, "\t\tcopy_headers %s\n", strings.Join(headers, " "))
+	}
+	b.WriteString("\t}\n")
 }
 
 // RenderComposeYAML generates the Manager-owned Compose definition for Caddy.

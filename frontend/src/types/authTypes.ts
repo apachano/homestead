@@ -17,13 +17,53 @@ export interface AuthSession {
   readonly current: boolean;
 }
 
-/** Managed core proxy (Caddy + optional Authelia) ownership and drift state. */
+/** Explicit reverse proxy mode controlling :80/:443 ownership. */
+export type ProxyMode = 'caddy' | 'builtin' | 'external';
+
+/** Explicit household SSO provider mode. */
+export type AuthProvider = 'authelia' | 'external' | 'none';
+
+/** Optional minimal forward_auth configuration for external SSO providers (e.g. Authentik). */
+export interface ExternalSSOConfig {
+  readonly forward_auth_addr?: string;
+  readonly forward_auth_uri?: string;
+  readonly portal_domain?: string;
+  readonly copy_headers?: readonly string[];
+  readonly manager_group?: string;
+  readonly admin_portal_url?: string;
+}
+
+/** Managed core proxy (Caddy + optional Authelia) ownership, provider modes, and drift state. */
 export interface CoreProxyStatus {
   readonly enabled: boolean;
   readonly authelia_enabled?: boolean;
+  readonly proxy_mode?: ProxyMode;
+  readonly auth_provider?: AuthProvider;
+  readonly trust_loopback_proxy?: boolean;
+  readonly external_sso?: ExternalSSOConfig;
   readonly decoupled: boolean;
   readonly decoupled_reason?: string;
   readonly managed_hash?: string;
+}
+
+/** Payload accepted by POST /api/core/modes when Safe Mode is off. */
+export interface UpdateCoreModesRequest {
+  readonly proxy_mode?: ProxyMode;
+  readonly auth_provider?: AuthProvider;
+  readonly trust_loopback_proxy?: boolean;
+  readonly external_sso?: ExternalSSOConfig;
+  readonly clear_external_sso?: boolean;
+}
+
+/** Payload accepted by POST /api/auth/setup (supports Safe Mode ON/OFF first-run choices). */
+export interface SetupAdminRequest {
+  readonly password: string;
+  readonly username?: string;
+  readonly display_name?: string;
+  readonly email?: string;
+  readonly safe_mode?: boolean;
+  readonly proxy_mode?: ProxyMode;
+  readonly auth_provider?: AuthProvider;
 }
 
 /** Combined Safe Mode, core proxy, auth bootstrap, and drift payload from /api/core/*. */

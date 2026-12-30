@@ -60,8 +60,11 @@ func TestAutheliaRenderFilesAndOptInForwardAuth(t *testing.T) {
 	if !strings.Contains(caddyfile, "https://auth.cosmos.local") {
 		t.Fatalf("expected auth.cosmos.local route:\n%s", caddyfile)
 	}
-	if count := strings.Count(caddyfile, "forward_auth 127.0.0.1:9091"); count != 1 {
-		t.Fatalf("expected exactly 1 forward_auth block (opt-in only), got %d:\n%s", count, caddyfile)
+	if count := strings.Count(caddyfile, "forward_auth 127.0.0.1:9091"); count != 2 {
+		t.Fatalf("expected exactly 2 forward_auth blocks (/api/auth/sso/login + opt-in vault), got %d:\n%s", count, caddyfile)
+	}
+	if !strings.Contains(caddyfile, "handle /api/auth/sso/login") {
+		t.Fatalf("expected Manager SSO login forward_auth handler:\n%s", caddyfile)
 	}
 
 	// WriteAutheliaFiles creates 0600 secrets once and preserves them on subsequent runs.

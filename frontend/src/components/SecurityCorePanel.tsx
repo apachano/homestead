@@ -5,70 +5,71 @@ import { updateSettings } from '@/services/apiClient';
 import {
   changeAdminPassword,
   decoupleCoreProxy,
-  deleteAutheliaUser,
   disableAuthelia,
   disableCoreProxy,
   enableAuthelia,
   enableCoreProxy,
+  enableSafeMode,
   getCoreStatus,
-  listAutheliaUsers,
   listSessions,
   revokeOtherSessions,
   revokeSession,
-  saveAutheliaUser,
+  updateCoreModes,
 } from '@/services/authClient';
 import { sharedStyles } from '@/styles/sharedStyles';
-import type { AuthSession, AutheliaUser, CoreStatusResponse } from '@/types/authTypes';
+import type { AuthProvider, AuthSession, CoreStatusResponse, ProxyMode } from '@/types/authTypes';
 import { getErrorMessage } from '@/utils/errors';
 import styles from './SecurityCorePanel.module.css';
 
 interface SecurityCorePanelProps {
   readonly onOpenCA?: (() => void) | undefined;
+  readonly onOpenUsers?: (() => void) | undefined;
+  readonly onCoreChanged?: ((status: CoreStatusResponse) => void) | undefined;
 }
 
 /**
- * Manages Safe Mode, Caddy/Authelia core services, password rotation, active sessions, and CA trust.
- * @param props - Optional navigation callback to open the standalone /ca page.
- * @returns The Security & Core settings panel element.
+ * Manages Safe Mode (with guided enable modal), proxy_mode / auth_provider modes,
+ * external proxy/SSO settings, break-glass password rotation, active sessions, and CA trust.
  */
 export function SecurityCorePanel(props: SecurityCorePanelProps): JSX.Element {
   const [coreStatus, setCoreStatus] = createSignal<CoreStatusResponse | undefined>(undefined);
   const [sessions, setSessions] = createSignal<AuthSession[]>([]);
-  const [autheliaUsers, setAutheliaUsers] = createSignal<AutheliaUser[]>([]);
-  const [showAddUser, setShowAddUser] = createSignal(false);
-  const [newUsername, setNewUsername] = createSignal('');
-  const [newDisplayName, setNewDisplayName] = createSignal('');
-  const [newEmail, setNewEmail] = createSignal('');
-  const [newUserPassword, setNewUserPassword] = createSignal('');
-  const [newUserAdmin, setNewUserAdmin] = createSignal(false);
   const [loading, setLoading] = createSignal(true);
   const [busy, setBusy] = createSignal(false);
   const [confirmDisableSafeMode, setConfirmDisableSafeMode] = createSignal(false);
+  const [showEnableSafeModeModal, setShowEnableSafeModeModal] = createSignal(false);
   const [error, setError] = createSignal('');
   const [notice, setNotice] = createSignal('');
+
+  const [extAddr, setExtAddr] = createSignal('');
+  const [extURI, setExtURI] = createSignal('/api/authz/forward-auth');
+  const [extPortalURL, setExtPortalURL] = createSignal('');
+  const [extManagerGroup, setExtManagerGroup] = createSignal('homestead-managers');
 
   const [currentPassword, setCurrentPassword] = createSignal('');
   const [newPassword, setNewPassword] = createSignal('');
   const [confirmNewPassword, setConfirmNewPassword] = createSignal('');
 
+  const syncStatus = (next: CoreStatusResponse): void => {
+    setCoreStatus(next);
+    setExtAddr(next.core_proxy.external_sso?.forward_auth_addr ?? '');
+    setExtURI(next.core_proxy.external_sso?.forward_auth_uri ?? '/api/authz/forward-auth');
+    setExtPortalURL(next.core_proxy.external_sso?.admin_portal_url ?? '');
+    setExtManagerGroup(next.core_proxy.external_sso?.manager_group ?? 'homestead-managers');
+    props.onCoreChanged?.(next);
+  };
+
   const refreshAll = async (): Promise<void> => {
     setError('');
     try {
-      const nextCore = await getCoreStatus();
-      setCoreStatus(nextCore);
+      syncStatus(await getCoreStatus());
     } catch (caughtError) {
       setError(getErrorMessage(caughtError, 'Could not load core service status'));
     }
     try {
-      const nextSessions = await listSessions();
-      setSessions(nextSessions);
+      setSessions(await listSessions());
     } catch {
       // Sessions endpoint may be unavailable when auth store is unconfigured.
-    }
-    try {
-      setAutheliaUsers(await listAutheliaUsers());
-    } catch {
-      // Authelia user manager may be unavailable in tests or older backends.
     } finally {
       setLoading(false);
     }
@@ -86,7 +87,7 @@ export function SecurityCorePanel(props: SecurityCorePanelProps): JSX.Element {
     setError('');
     setNotice('');
     try {
-      setCoreStatus(await action());
+      syncStatus(await action());
       setNotice(successMessage);
     } catch (caughtError) {
       setError(getErrorMessage(caughtError, 'Operation failed'));
@@ -95,21 +96,36 @@ export function SecurityCorePanel(props: SecurityCorePanelProps): JSX.Element {
     }
   };
 
-  const applySafeMode = async (enabled: boolean): Promise<void> => {
+  const disableSafeMode = async (): Promise<void> => {
     setBusy(true);
     setError('');
     setNotice('');
     try {
-      await updateSettings({ safe_mode: enabled });
-      setCoreStatus(await getCoreStatus());
+      await updateSettings({ safe_mode: false });
+      syncStatus(await getCoreStatus());
       setConfirmDisableSafeMode(false);
-      setNotice(
-        enabled
-          ? 'Safe Mode enabled. Core proxy and auth containers are protected.'
-          : 'Safe Mode turned off. Core containers and manual overrides are unlocked.',
-      );
+      setNotice('Safe Mode turned off. Core services can now be switched or uninstalled.');
     } catch (caughtError) {
-      setError(getErrorMessage(caughtError, 'Could not update Safe Mode'));
+      setError(getErrorMessage(caughtError, 'Could not turn off Safe Mode'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const confirmEnableSafeMode = async (): Promise<void> => {
+    const status = coreStatus();
+    if (!status) return;
+    const replacingExternal =
+      status.core_proxy.proxy_mode === 'external' || status.core_proxy.auth_provider === 'external';
+    setBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      syncStatus(await enableSafeMode(replacingExternal));
+      setShowEnableSafeModeModal(false);
+      setNotice('Safe Mode enabled with managed Caddy and Authelia.');
+    } catch (caughtError) {
+      setError(getErrorMessage(caughtError, 'Could not enable Safe Mode'));
     } finally {
       setBusy(false);
     }
@@ -121,8 +137,35 @@ export function SecurityCorePanel(props: SecurityCorePanelProps): JSX.Element {
       setNotice('');
       return;
     }
-    setConfirmDisableSafeMode(false);
-    void applySafeMode(true);
+    const status = coreStatus();
+    if (
+      status &&
+      (status.core_proxy.proxy_mode !== 'caddy' ||
+        status.core_proxy.auth_provider !== 'authelia' ||
+        status.core_proxy.decoupled)
+    ) {
+      setShowEnableSafeModeModal(true);
+      setNotice('');
+      return;
+    }
+    void confirmEnableSafeMode();
+  };
+
+  const handleSaveExternalSSO = async (event: SubmitEvent): Promise<void> => {
+    event.preventDefault();
+    await runCoreAction(
+      () =>
+        updateCoreModes({
+          auth_provider: 'external',
+          external_sso: {
+            forward_auth_addr: extAddr().trim(),
+            forward_auth_uri: extURI().trim() || '/api/authz/forward-auth',
+            admin_portal_url: extPortalURL().trim(),
+            manager_group: extManagerGroup().trim() || 'homestead-managers',
+          },
+        }),
+      'External SSO settings saved.',
+    );
   };
 
   const handleChangePassword = async (event: SubmitEvent): Promise<void> => {
@@ -144,7 +187,7 @@ export function SecurityCorePanel(props: SecurityCorePanelProps): JSX.Element {
       setNewPassword('');
       setConfirmNewPassword('');
       setSessions(await listSessions());
-      setNotice('Admin password updated and other sessions signed out.');
+      setNotice('Break-glass password updated and other sessions signed out.');
     } catch (caughtError) {
       setError(getErrorMessage(caughtError, 'Could not update password'));
     } finally {
@@ -180,60 +223,29 @@ export function SecurityCorePanel(props: SecurityCorePanelProps): JSX.Element {
     }
   };
 
-  const handleAddAutheliaUser = async (event: SubmitEvent): Promise<void> => {
-    event.preventDefault();
-    setError('');
-    setNotice('');
-    setBusy(true);
-    try {
-      await saveAutheliaUser({
-        username: newUsername().trim().toLowerCase(),
-        display_name: newDisplayName().trim(),
-        email: newEmail().trim(),
-        password: newUserPassword(),
-        groups: newUserAdmin() ? ['admins'] : [],
-      });
-      setNewUsername('');
-      setNewDisplayName('');
-      setNewEmail('');
-      setNewUserPassword('');
-      setNewUserAdmin(false);
-      setShowAddUser(false);
-      setAutheliaUsers(await listAutheliaUsers());
-      setNotice('Household user saved. Authelia reloads users automatically.');
-    } catch (caughtError) {
-      setError(getErrorMessage(caughtError, 'Could not save Authelia user'));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleRemoveAutheliaUser = async (username: string): Promise<void> => {
-    setBusy(true);
-    setError('');
-    setNotice('');
-    try {
-      await deleteAutheliaUser(username);
-      setAutheliaUsers(await listAutheliaUsers());
-      setNotice(`Removed user ${username}.`);
-    } catch (caughtError) {
-      setError(getErrorMessage(caughtError, 'Could not remove Authelia user'));
-    } finally {
-      setBusy(false);
-    }
-  };
-
   const proxyBadgeClass = (status: CoreStatusResponse): string | undefined => {
     if (status.core_proxy.decoupled || status.drift_detected) return styles.statusWarning;
-    if (status.core_proxy.enabled) return styles.statusActive;
+    if (status.core_proxy.proxy_mode === 'caddy' || status.core_proxy.enabled) {
+      return styles.statusActive;
+    }
     return styles.statusBadge;
   };
 
   const proxyBadgeLabel = (status: CoreStatusResponse): string => {
     if (status.core_proxy.decoupled) return 'Decoupled';
     if (status.drift_detected) return 'Drift detected';
-    if (status.core_proxy.enabled) return 'Enabled';
-    return 'Disabled';
+    const mode = status.core_proxy.proxy_mode ?? (status.core_proxy.enabled ? 'caddy' : 'builtin');
+    if (mode === 'caddy') return 'Managed Caddy';
+    if (mode === 'external') return 'External';
+    return 'Built-in HTTP';
+  };
+
+  const authBadgeLabel = (status: CoreStatusResponse): string => {
+    const provider =
+      status.core_proxy.auth_provider ?? (status.core_proxy.authelia_enabled ? 'authelia' : 'none');
+    if (provider === 'authelia') return 'Managed Authelia';
+    if (provider === 'external') return 'External SSO';
+    return 'None';
   };
 
   return (
@@ -257,147 +269,342 @@ export function SecurityCorePanel(props: SecurityCorePanelProps): JSX.Element {
           </div>
         }
       >
-        {(status) => (
-          <>
-            <section class={styles.card} aria-label="Safe Mode">
-              <div class={styles.cardHeader}>
-                <div>
-                  <h3>Safe Mode</h3>
-                  <p class={styles.hint}>
-                    Protects managed core containers (Caddy and Authelia) from accidental deletion
-                    or conflicting overrides.
-                  </p>
+        {(status) => {
+          const isExternalProxy = (): boolean => status().core_proxy.proxy_mode === 'external';
+          const isExternalSSO = (): boolean => status().core_proxy.auth_provider === 'external';
+          const isAuthelia = (): boolean =>
+            (status().core_proxy.auth_provider ??
+              (status().core_proxy.authelia_enabled ? 'authelia' : 'none')) === 'authelia';
+          const replacingExternal = (): boolean => isExternalProxy() || isExternalSSO();
+
+          return (
+            <>
+              <section class={styles.card} aria-label="Safe Mode">
+                <div class={styles.cardHeader}>
+                  <div>
+                    <h3>Safe Mode</h3>
+                    <p class={styles.hint}>
+                      Locks managed Caddy HTTPS and Authelia on and protects both containers from
+                      accidental deletion.
+                    </p>
+                  </div>
+                  <label class={styles.switchControl}>
+                    <input
+                      type="checkbox"
+                      role="switch"
+                      aria-label="Safe Mode"
+                      class={styles.switchInput}
+                      checked={status().safe_mode}
+                      disabled={busy()}
+                      onChange={(event) => handleSafeModeToggle(event.currentTarget.checked)}
+                    />
+                    <span class={styles.switchTrack} aria-hidden="true">
+                      <span class={styles.switchThumb} />
+                    </span>
+                  </label>
                 </div>
-                <label class={styles.switchControl}>
-                  <input
-                    type="checkbox"
-                    role="switch"
-                    aria-label="Safe Mode"
-                    class={styles.switchInput}
-                    checked={status().safe_mode}
-                    disabled={busy()}
-                    onChange={(event) => handleSafeModeToggle(event.currentTarget.checked)}
-                  />
-                  <span class={styles.switchTrack} aria-hidden="true">
-                    <span class={styles.switchThumb} />
-                  </span>
-                </label>
-              </div>
-              <Show when={confirmDisableSafeMode()}>
-                <div class={sharedStyles.calloutNotice} role="alert">
-                  <p>
-                    Turning off <b>Safe Mode</b> allows manual deletion or replacement of managed
-                    core containers (Caddy and Authelia). Existing app containers and data volumes
-                    will <b>not</b> be deleted.
-                  </p>
-                  <div class={styles.actions}>
+
+                <Show when={confirmDisableSafeMode()}>
+                  <div class={sharedStyles.calloutNotice} role="alert">
+                    <p>
+                      Turning off <b>Safe Mode</b> unlocks switching or uninstalling Caddy and
+                      Authelia. Existing app containers and data volumes will <b>not</b> be deleted.
+                    </p>
+                    <div class={styles.actions}>
+                      <button
+                        type="button"
+                        class={sharedStyles.dangerAction}
+                        disabled={busy()}
+                        onClick={() => void disableSafeMode()}
+                      >
+                        Turn off Safe Mode
+                      </button>
+                      <button
+                        type="button"
+                        class={sharedStyles.secondaryAction}
+                        disabled={busy()}
+                        onClick={() => setConfirmDisableSafeMode(false)}
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  </div>
+                </Show>
+
+                <Show when={showEnableSafeModeModal()}>
+                  <div
+                    class={sharedStyles.calloutNotice}
+                    role="dialog"
+                    aria-label="Enable Safe Mode"
+                  >
+                    <p>
+                      <strong>Enable Safe Mode with managed defaults</strong>
+                    </p>
+                    <p class={styles.hint}>
+                      Homestead will automatically switch reverse proxy to <b>Managed Caddy</b> and
+                      SSO to <b>Managed Authelia</b>, starting any stopped default container.
+                    </p>
+                    <Show when={replacingExternal()}>
+                      <p class={styles.hint}>
+                        <b>Warning:</b> You currently have an <b>external</b> provider configured.
+                        Continuing will replace those external settings with Homestead-managed
+                        Caddy/Authelia (no app data or volumes are deleted).
+                      </p>
+                    </Show>
+                    <div class={styles.actions}>
+                      <button
+                        type="button"
+                        class={sharedStyles.primaryAction}
+                        disabled={busy()}
+                        onClick={() => void confirmEnableSafeMode()}
+                      >
+                        {replacingExternal()
+                          ? 'Replace external & enable Safe Mode'
+                          : 'Start defaults & enable Safe Mode'}
+                      </button>
+                      <button
+                        type="button"
+                        class={sharedStyles.secondaryAction}
+                        disabled={busy()}
+                        onClick={() => setShowEnableSafeModeModal(false)}
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  </div>
+                </Show>
+              </section>
+
+              <section class={styles.card} aria-label="Reverse Proxy">
+                <div class={styles.cardHeader}>
+                  <div>
+                    <h3>Reverse Proxy</h3>
+                    <p class={styles.hint}>
+                      Controls who owns ports 80/443 for <code>.local</code> routing.
+                    </p>
+                  </div>
+                  <span class={proxyBadgeClass(status())}>{proxyBadgeLabel(status())}</span>
+                </div>
+
+                <Show when={status().drift_detected || status().core_proxy.decoupled}>
+                  <div class={sharedStyles.calloutNotice} role="status">
+                    {status().core_proxy.decoupled
+                      ? `Caddy is decoupled (${status().core_proxy.decoupled_reason || 'manual'}).`
+                      : 'Manual edits were detected in Caddyfile. Homestead will not overwrite them.'}
+                  </div>
+                </Show>
+
+                <Show when={!status().safe_mode}>
+                  <div class={styles.field}>
+                    <label for="sec-proxy-mode">Proxy mode</label>
+                    <select
+                      id="sec-proxy-mode"
+                      value={status().core_proxy.proxy_mode ?? 'builtin'}
+                      disabled={busy()}
+                      onChange={(event) =>
+                        void runCoreAction(
+                          () =>
+                            updateCoreModes({
+                              proxy_mode: event.currentTarget.value as ProxyMode,
+                            }),
+                          'Proxy mode updated.',
+                        )
+                      }
+                    >
+                      <option value="caddy">Managed Caddy (HTTPS)</option>
+                      <option value="builtin">Built-in HTTP proxy (:80)</option>
+                      <option value="external">External proxy (Traefik / NPM)</option>
+                    </select>
+                  </div>
+                </Show>
+
+                <Show when={isExternalProxy() && !status().safe_mode}>
+                  <label class={styles.hint}>
+                    <input
+                      type="checkbox"
+                      checked={status().core_proxy.trust_loopback_proxy === true}
+                      disabled={busy()}
+                      onChange={(event) =>
+                        void runCoreAction(
+                          () =>
+                            updateCoreModes({
+                              trust_loopback_proxy: event.currentTarget.checked,
+                            }),
+                          'Loopback proxy trust updated.',
+                        )
+                      }
+                    />{' '}
+                    Trust loopback proxy headers (<code>X-Real-IP</code>,{' '}
+                    <code>X-Forwarded-Proto</code>, <code>Remote-User</code>)
+                  </label>
+                </Show>
+
+                <div class={styles.actions}>
+                  <Show
+                    when={status().core_proxy.enabled && !status().core_proxy.decoupled}
+                    fallback={
+                      <Show
+                        when={!status().safe_mode && status().core_proxy.proxy_mode === 'caddy'}
+                      >
+                        <button
+                          type="button"
+                          class={sharedStyles.primaryAction}
+                          disabled={busy()}
+                          onClick={() =>
+                            void runCoreAction(enableCoreProxy, 'Managed Caddy proxy enabled.')
+                          }
+                        >
+                          Enable Caddy
+                        </button>
+                      </Show>
+                    }
+                  >
                     <button
                       type="button"
-                      class={sharedStyles.dangerAction}
-                      disabled={busy()}
-                      onClick={() => void applySafeMode(false)}
+                      class={sharedStyles.secondaryAction}
+                      disabled={busy() || status().safe_mode}
+                      onClick={() =>
+                        void runCoreAction(
+                          disableCoreProxy,
+                          'Caddy stopped. Data volumes and CA certificate were preserved.',
+                        )
+                      }
                     >
-                      Turn off Safe Mode
+                      Disable Caddy
                     </button>
                     <button
                       type="button"
                       class={sharedStyles.secondaryAction}
-                      disabled={busy()}
-                      onClick={() => setConfirmDisableSafeMode(false)}
-                    >
-                      Cancel
-                    </button>
-                  </div>
-                </div>
-              </Show>
-            </section>
-
-            <section class={styles.card} aria-label="Core Proxy (Caddy)">
-              <div class={styles.cardHeader}>
-                <div>
-                  <h3>Core Reverse Proxy (Caddy)</h3>
-                  <p class={styles.hint}>
-                    Terminates local HTTPS on ports 80/443 for isolated <code>.local</code> app
-                    domains using a file-based Caddyfile.
-                  </p>
-                </div>
-                <span class={proxyBadgeClass(status())}>{proxyBadgeLabel(status())}</span>
-              </div>
-              <Show when={status().drift_detected || status().core_proxy.decoupled}>
-                <div class={sharedStyles.calloutNotice} role="status">
-                  {status().core_proxy.decoupled
-                    ? `Caddy is decoupled (${status().core_proxy.decoupled_reason || 'manual'}). Re-enable to restore automatic management.`
-                    : 'Manual edits were detected in Caddyfile. Homestead will not overwrite them.'}
-                </div>
-              </Show>
-              <div class={styles.actions}>
-                <Show
-                  when={status().core_proxy.enabled && !status().core_proxy.decoupled}
-                  fallback={
-                    <button
-                      type="button"
-                      class={sharedStyles.primaryAction}
-                      disabled={busy()}
+                      disabled={busy() || status().safe_mode}
                       onClick={() =>
-                        void runCoreAction(enableCoreProxy, 'Managed Caddy proxy enabled.')
+                        void runCoreAction(
+                          () => decoupleCoreProxy('manual'),
+                          'Caddy decoupled for manual control with zero data loss.',
+                        )
                       }
                     >
-                      Enable Caddy
+                      Decouple
                     </button>
-                  }
-                >
-                  <button
-                    type="button"
-                    class={sharedStyles.secondaryAction}
-                    disabled={busy()}
-                    onClick={() =>
-                      void runCoreAction(
-                        disableCoreProxy,
-                        'Caddy stopped. Data volumes and CA certificate were preserved.',
-                      )
-                    }
-                  >
-                    Disable Caddy
-                  </button>
-                  <button
-                    type="button"
-                    class={sharedStyles.secondaryAction}
-                    disabled={busy()}
-                    onClick={() =>
-                      void runCoreAction(
-                        () => decoupleCoreProxy('manual'),
-                        'Caddy decoupled for manual control with zero data loss.',
-                      )
-                    }
-                  >
-                    Decouple
-                  </button>
-                </Show>
-              </div>
-            </section>
-
-            <section class={styles.card} aria-label="Authelia SSO">
-              <div class={styles.cardHeader}>
-                <div>
-                  <h3>Authelia (Passkeys, 2FA &amp; SSO)</h3>
-                  <p class={styles.hint}>
-                    Optional managed container for WebAuthn Passkeys, TOTP/2FA, and multi-user SSO.
-                    Applied opt-in per <code>.local</code> app so mobile clients keep working.
-                    Manager&apos;s local admin login always remains independent.
-                  </p>
+                  </Show>
                 </div>
-                <span
-                  class={
-                    status().core_proxy.authelia_enabled ? styles.statusActive : styles.statusBadge
-                  }
-                >
-                  {status().core_proxy.authelia_enabled ? 'Enabled' : 'Disabled'}
-                </span>
-              </div>
-              <div class={styles.actions}>
-                <Show
-                  when={status().core_proxy.authelia_enabled}
-                  fallback={
+              </section>
+
+              <section class={styles.card} aria-label="Household SSO">
+                <div class={styles.cardHeader}>
+                  <div>
+                    <h3>Household SSO</h3>
+                    <p class={styles.hint}>
+                      Provides Passkeys, 2FA, and opt-in app protection. Manager&apos;s break-glass
+                      password always stays independent.
+                    </p>
+                  </div>
+                  <span class={isAuthelia() ? styles.statusActive : styles.statusBadge}>
+                    {authBadgeLabel(status())}
+                  </span>
+                </div>
+
+                <Show when={!status().safe_mode}>
+                  <div class={styles.field}>
+                    <label for="sec-auth-provider">Auth provider</label>
+                    <select
+                      id="sec-auth-provider"
+                      value={status().core_proxy.auth_provider ?? 'none'}
+                      disabled={busy()}
+                      onChange={(event) =>
+                        void runCoreAction(
+                          () =>
+                            updateCoreModes({
+                              auth_provider: event.currentTarget.value as AuthProvider,
+                            }),
+                          'Auth provider updated.',
+                        )
+                      }
+                    >
+                      <option value="authelia">Managed Authelia (Passkeys &amp; 2FA)</option>
+                      <option value="external">External SSO (forward_auth)</option>
+                      <option value="none">None (local admin only)</option>
+                    </select>
+                  </div>
+                </Show>
+
+                <Show when={isExternalSSO() && !status().safe_mode}>
+                  <form
+                    class={styles.formGrid}
+                    onSubmit={(event) => void handleSaveExternalSSO(event)}
+                  >
+                    <div class={styles.field}>
+                      <label for="ext-sso-addr">Forward-auth address</label>
+                      <input
+                        id="ext-sso-addr"
+                        placeholder="127.0.0.1:9000"
+                        value={extAddr()}
+                        disabled={busy()}
+                        onInput={(event) => setExtAddr(event.currentTarget.value)}
+                      />
+                    </div>
+                    <div class={styles.field}>
+                      <label for="ext-sso-uri">Verify URI</label>
+                      <input
+                        id="ext-sso-uri"
+                        placeholder="/outpost.goauthentik.io/auth/caddy"
+                        value={extURI()}
+                        disabled={busy()}
+                        onInput={(event) => setExtURI(event.currentTarget.value)}
+                      />
+                    </div>
+                    <div class={styles.field}>
+                      <label for="ext-sso-portal">Admin portal URL (optional)</label>
+                      <input
+                        id="ext-sso-portal"
+                        placeholder="https://auth.example.com/if/admin/"
+                        value={extPortalURL()}
+                        disabled={busy()}
+                        onInput={(event) => setExtPortalURL(event.currentTarget.value)}
+                      />
+                    </div>
+                    <div class={styles.field}>
+                      <label for="ext-sso-group">Manager group name</label>
+                      <input
+                        id="ext-sso-group"
+                        value={extManagerGroup()}
+                        disabled={busy()}
+                        onInput={(event) => setExtManagerGroup(event.currentTarget.value)}
+                      />
+                    </div>
+                    <div class={styles.actions}>
+                      <button type="submit" class={sharedStyles.primaryAction} disabled={busy()}>
+                        Save external SSO
+                      </button>
+                    </div>
+                  </form>
+                </Show>
+
+                <div class={styles.actions}>
+                  <Show when={isAuthelia()}>
+                    <button
+                      type="button"
+                      class={sharedStyles.secondaryAction}
+                      disabled={busy() || status().safe_mode}
+                      onClick={() =>
+                        void runCoreAction(
+                          disableAuthelia,
+                          'Authelia stopped. Users and secrets were preserved.',
+                        )
+                      }
+                    >
+                      Disable Authelia
+                    </button>
+                    <Show when={props.onOpenUsers}>
+                      <button
+                        type="button"
+                        class={sharedStyles.primaryAction}
+                        onClick={props.onOpenUsers}
+                      >
+                        Manage users →
+                      </button>
+                    </Show>
+                  </Show>
+                  <Show when={!isAuthelia() && !status().safe_mode && !isExternalSSO()}>
                     <button
                       type="button"
                       class={sharedStyles.primaryAction}
@@ -408,140 +615,21 @@ export function SecurityCorePanel(props: SecurityCorePanelProps): JSX.Element {
                     >
                       Enable Authelia
                     </button>
-                  }
-                >
-                  <button
-                    type="button"
-                    class={sharedStyles.secondaryAction}
-                    disabled={busy()}
-                    onClick={() =>
-                      void runCoreAction(
-                        disableAuthelia,
-                        'Authelia stopped. Users and secrets were preserved.',
-                      )
-                    }
-                  >
-                    Disable Authelia
-                  </button>
-                </Show>
-                <button
-                  type="button"
-                  class={sharedStyles.secondaryAction}
-                  disabled={busy()}
-                  onClick={() => setShowAddUser((open) => !open)}
-                >
-                  {showAddUser() ? 'Cancel' : '+ Add user'}
-                </button>
-              </div>
-              <p class={styles.hint}>
-                Authelia provides an end-user portal (login, Passkeys, TOTP/2FA) rather than an
-                admin dashboard. Manage household users here; changes hot-reload automatically.
-              </p>
-              <Show when={showAddUser()}>
-                <form
-                  class={styles.formGrid}
-                  onSubmit={(event) => void handleAddAutheliaUser(event)}
-                >
-                  <div class={styles.field}>
-                    <label for="authelia-username">Username</label>
-                    <input
-                      id="authelia-username"
-                      placeholder="alice"
-                      value={newUsername()}
-                      disabled={busy()}
-                      onInput={(event) => setNewUsername(event.currentTarget.value)}
-                    />
-                  </div>
-                  <div class={styles.field}>
-                    <label for="authelia-display-name">Display name</label>
-                    <input
-                      id="authelia-display-name"
-                      placeholder="Alice"
-                      value={newDisplayName()}
-                      disabled={busy()}
-                      onInput={(event) => setNewDisplayName(event.currentTarget.value)}
-                    />
-                  </div>
-                  <div class={styles.field}>
-                    <label for="authelia-email">Email</label>
-                    <input
-                      id="authelia-email"
-                      type="email"
-                      placeholder="alice@homestead.local"
-                      value={newEmail()}
-                      disabled={busy()}
-                      onInput={(event) => setNewEmail(event.currentTarget.value)}
-                    />
-                  </div>
-                  <div class={styles.field}>
-                    <label for="authelia-password">Password (10+ characters)</label>
-                    <input
-                      id="authelia-password"
-                      type="password"
-                      autocomplete="new-password"
-                      value={newUserPassword()}
-                      disabled={busy()}
-                      onInput={(event) => setNewUserPassword(event.currentTarget.value)}
-                    />
-                  </div>
-                  <label>
-                    <input
-                      type="checkbox"
-                      checked={newUserAdmin()}
-                      disabled={busy()}
-                      onChange={(event) => setNewUserAdmin(event.currentTarget.checked)}
-                    />{' '}
-                    Add to <code>admins</code> group
-                  </label>
-                  <div class={styles.actions}>
-                    <button type="submit" class={sharedStyles.primaryAction} disabled={busy()}>
-                      Save user
-                    </button>
-                  </div>
-                </form>
-              </Show>
-              <Show
-                when={autheliaUsers().length > 0}
-                fallback={<p class={styles.hint}>No household users configured yet.</p>}
-              >
-                <ul class={styles.sessionList}>
-                  <For each={autheliaUsers()}>
-                    {(user) => (
-                      <li class={styles.sessionItem}>
-                        <div class={styles.sessionMeta}>
-                          <span class={styles.sessionTitle}>
-                            {user.display_name || user.username} ({user.username})
-                            <Show when={user.groups.includes('admins')}>
-                              <span class={styles.statusActive}>Admin</span>
-                            </Show>
-                          </span>
-                          <span class={styles.sessionSub}>{user.email}</span>
-                        </div>
-                        <button
-                          type="button"
-                          class={sharedStyles.secondaryAction}
-                          disabled={busy()}
-                          onClick={() => void handleRemoveAutheliaUser(user.username)}
-                        >
-                          Remove
-                        </button>
-                      </li>
-                    )}
-                  </For>
-                </ul>
-              </Show>
-            </section>
-          </>
-        )}
+                  </Show>
+                </div>
+              </section>
+            </>
+          );
+        }}
       </Show>
 
       <section class={styles.card} aria-label="Change Admin Password">
         <div class={styles.cardHeader}>
           <div>
-            <h3>Change Local Admin Password</h3>
+            <h3>Local Break-Glass Password</h3>
             <p class={styles.hint}>
-              Stored as an Argon2id hash in a separate 0600 file. Changing it signs out all other
-              devices.
+              Stored as an Argon2id hash in a separate 0600 file. Lets you recover Homestead even if
+              Authelia or Docker is stopped.
             </p>
           </div>
         </div>

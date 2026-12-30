@@ -61,11 +61,31 @@ func TestCoreEndpointsAndSafeModePatch(t *testing.T) {
 		t.Fatalf("unexpected initial core status: %+v", status)
 	}
 
-	// Decouple with empty body defaults reason to "manual".
+	// Safe Mode ON blocks decoupling and disabling core services directly.
 	decoupleReq := httptest.NewRequest(http.MethodPost, "/api/core/decouple", nil)
 	decoupleReq.Host = "localhost:8080"
 	decoupleReq.Header.Set("Content-Type", "application/json")
 	decoupleRec := httptest.NewRecorder()
+	router.ServeHTTP(decoupleRec, decoupleReq)
+	if decoupleRec.Code != http.StatusForbidden {
+		t.Fatalf("POST /api/core/decouple with Safe Mode ON = %d, want 403", decoupleRec.Code)
+	}
+
+	// Turn off Safe Mode before decoupling/disabling.
+	safeOffReq := httptest.NewRequest(http.MethodPatch, "/api/settings", bytes.NewBufferString(`{"safe_mode":false}`))
+	safeOffReq.Host = "localhost:8080"
+	safeOffReq.Header.Set("Content-Type", "application/json")
+	safeOffRec := httptest.NewRecorder()
+	router.ServeHTTP(safeOffRec, safeOffReq)
+	if safeOffRec.Code != http.StatusOK {
+		t.Fatalf("PATCH safe_mode=false = %d: %s", safeOffRec.Code, safeOffRec.Body.String())
+	}
+
+	// Decouple with empty body defaults reason to "manual".
+	decoupleReq = httptest.NewRequest(http.MethodPost, "/api/core/decouple", nil)
+	decoupleReq.Host = "localhost:8080"
+	decoupleReq.Header.Set("Content-Type", "application/json")
+	decoupleRec = httptest.NewRecorder()
 	router.ServeHTTP(decoupleRec, decoupleReq)
 	if decoupleRec.Code != http.StatusOK {
 		t.Fatalf("POST /api/core/decouple = %d: %s", decoupleRec.Code, decoupleRec.Body.String())
@@ -247,6 +267,15 @@ func TestCoreProxyManagerDelegationAndRootCA(t *testing.T) {
 	}
 
 	// Enable/Disable delegate to CoreProxyManager and return 502 on runtime failure.
+	safeOffReq := httptest.NewRequest(http.MethodPatch, "/api/settings", bytes.NewBufferString(`{"safe_mode":false}`))
+	safeOffReq.Host = "localhost:8080"
+	safeOffReq.Header.Set("Content-Type", "application/json")
+	safeOffRec := httptest.NewRecorder()
+	router.ServeHTTP(safeOffRec, safeOffReq)
+	if safeOffRec.Code != http.StatusOK {
+		t.Fatalf("PATCH safe_mode=false = %d: %s", safeOffRec.Code, safeOffRec.Body.String())
+	}
+
 	enableReq := httptest.NewRequest(http.MethodPost, "/api/core/enable", nil)
 	enableReq.Host = "localhost:8080"
 	enableReq.Header.Set("Content-Type", "application/json")
@@ -275,5 +304,48 @@ func TestCoreProxyManagerDelegationAndRootCA(t *testing.T) {
 	router.ServeHTTP(rec, disableReq)
 	if rec.Code != http.StatusBadGateway {
 		t.Fatalf("POST /api/core/disable error = %d, want 502", rec.Code)
+	}
+}
+
+func TestCoreModesAndGuidedSafeModeEnable(t *testing.T) {
+	router, _ := newSettingsTestRouter(t, true)
+	sendJSON := func(method, path, body string) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(method, path, bytes.NewBufferString(body))
+		req.Host = "localhost:8080"
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// Safe Mode ON rejects switching modes away from defaults.
+	if rec := sendJSON(http.MethodPost, "/api/core/modes", `{"proxy_mode":"external"}`); rec.Code != http.StatusForbidden {
+		t.Fatalf("modes change with Safe Mode ON = %d, want 403", rec.Code)
+	}
+
+	// Turn Safe Mode OFF and configure external proxy + external SSO.
+	if rec := sendJSON(http.MethodPatch, "/api/settings", `{"safe_mode":false}`); rec.Code != http.StatusOK {
+		t.Fatalf("safe_mode=false = %d: %s", rec.Code, rec.Body.String())
+	}
+	if rec := sendJSON(http.MethodPost, "/api/core/modes", `{"proxy_mode":"external","auth_provider":"external","trust_loopback_proxy":true,"external_sso":{"forward_auth_addr":"127.0.0.1:9000","manager_group":"homestead-managers"}}`); rec.Code != http.StatusOK {
+		t.Fatalf("modes external = %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// PATCH safe_mode=true fails with 422 while modes aren't Caddy+Authelia.
+	if rec := sendJSON(http.MethodPatch, "/api/settings", `{"safe_mode":true}`); rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("PATCH safe_mode=true while external = %d, want 422", rec.Code)
+	}
+
+	// Guided enable requires confirm_replace_external when either is external.
+	if rec := sendJSON(http.MethodPost, "/api/core/safe-mode/enable", `{}`); rec.Code != http.StatusConflict {
+		t.Fatalf("safe-mode/enable without confirm = %d, want 409", rec.Code)
+	}
+	if rec := sendJSON(http.MethodPost, "/api/core/safe-mode/enable", `{"confirm_replace_external":true}`); rec.Code != http.StatusOK {
+		t.Fatalf("safe-mode/enable with confirm = %d: %s", rec.Code, rec.Body.String())
+	}
+	after := router.state.Snapshot().Settings
+	if !after.SafeMode || after.CoreProxy.ProxyMode != system.ProxyModeCaddy || after.CoreProxy.AuthProvider != system.AuthProviderAuthelia {
+		t.Fatalf("unexpected state after guided enable: %+v", after)
 	}
 }
