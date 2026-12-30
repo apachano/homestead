@@ -179,3 +179,48 @@
   outline: 2px solid var(--color-primary);
   outline-offset: 2px;
 }
+
+.optionGroup {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: var(--space-sm);
+}
+
+.optionButton {
+  display: grid;
+  gap: 2px;
+  text-align: left;
+  padding: var(--space-sm) var(--space-md);
+  border-radius: var(--space-sm);
+  border: 1px solid var(--color-border);
+  background: var(--color-surface);
+  color: var(--color-text);
+  cursor: pointer;
+}
+
+.optionButton:hover:not(:disabled),
+.optionButton:focus-visible {
+  border-color: var(--color-primary);
+  outline: none;
+}
+
+.optionButton:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.optionButtonActive {
+  composes: optionButton;
+  border-color: var(--color-primary);
+  box-shadow: 0 0 0 1px var(--color-primary);
+}
+
+.optionTitle {
+  font-size: 0.9rem;
+  font-weight: 600;
+}
+
+.optionDesc {
+  color: var(--color-muted);
+  font-size: 0.78rem;
+}

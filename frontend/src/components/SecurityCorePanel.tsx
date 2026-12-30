@@ -223,23 +223,6 @@ export function SecurityCorePanel(props: SecurityCorePanelProps): JSX.Element {
     }
   };
 
-  const proxyBadgeClass = (status: CoreStatusResponse): string | undefined => {
-    if (status.core_proxy.decoupled || status.drift_detected) return styles.statusWarning;
-    if (status.core_proxy.proxy_mode === 'caddy' || status.core_proxy.enabled) {
-      return styles.statusActive;
-    }
-    return styles.statusBadge;
-  };
-
-  const proxyBadgeLabel = (status: CoreStatusResponse): string => {
-    if (status.core_proxy.decoupled) return 'Decoupled';
-    if (status.drift_detected) return 'Drift detected';
-    const mode = status.core_proxy.proxy_mode ?? (status.core_proxy.enabled ? 'caddy' : 'builtin');
-    if (mode === 'caddy') return 'Managed Caddy';
-    if (mode === 'external') return 'External';
-    return 'Built-in HTTP';
-  };
-
   const authBadgeLabel = (status: CoreStatusResponse): string => {
     const provider =
       status.core_proxy.auth_provider ?? (status.core_proxy.authelia_enabled ? 'authelia' : 'none');
@@ -375,119 +358,139 @@ export function SecurityCorePanel(props: SecurityCorePanelProps): JSX.Element {
                 </Show>
               </section>
 
-              <section class={styles.card} aria-label="Reverse Proxy">
-                <div class={styles.cardHeader}>
-                  <div>
-                    <h3>Reverse Proxy</h3>
-                    <p class={styles.hint}>
-                      Controls who owns ports 80/443 for <code>.local</code> routing.
-                    </p>
+              <Show
+                when={
+                  !status().safe_mode || status().drift_detected || status().core_proxy.decoupled
+                }
+              >
+                <section class={styles.card} aria-label="Reverse Proxy">
+                  <div class={styles.cardHeader}>
+                    <div>
+                      <h3>Reverse Proxy</h3>
+                      <p class={styles.hint}>
+                        Controls who owns ports 80/443 for <code>.local</code> routing.
+                      </p>
+                    </div>
                   </div>
-                  <span class={proxyBadgeClass(status())}>{proxyBadgeLabel(status())}</span>
-                </div>
 
-                <Show when={status().drift_detected || status().core_proxy.decoupled}>
-                  <div class={sharedStyles.calloutNotice} role="status">
-                    {status().core_proxy.decoupled
-                      ? `Caddy is decoupled (${status().core_proxy.decoupled_reason || 'manual'}).`
-                      : 'Manual edits were detected in Caddyfile. Homestead will not overwrite them.'}
-                  </div>
-                </Show>
+                  <Show when={status().drift_detected || status().core_proxy.decoupled}>
+                    <div class={sharedStyles.calloutNotice} role="status">
+                      {status().core_proxy.decoupled
+                        ? `Caddy is decoupled (${status().core_proxy.decoupled_reason || 'manual'}).`
+                        : 'Manual edits were detected in Caddyfile. Homestead will not overwrite them.'}
+                    </div>
+                  </Show>
 
-                <Show when={!status().safe_mode}>
-                  <div class={styles.field}>
-                    <label for="sec-proxy-mode">Proxy mode</label>
-                    <select
-                      id="sec-proxy-mode"
-                      value={status().core_proxy.proxy_mode ?? 'builtin'}
-                      disabled={busy()}
-                      onChange={(event) =>
-                        void runCoreAction(
-                          () =>
-                            updateCoreModes({
-                              proxy_mode: event.currentTarget.value as ProxyMode,
-                            }),
-                          'Proxy mode updated.',
-                        )
-                      }
+                  <Show when={!status().safe_mode}>
+                    <div
+                      class={styles.optionGroup}
+                      role="radiogroup"
+                      aria-label="Reverse proxy mode"
                     >
-                      <option value="caddy">Managed Caddy (HTTPS)</option>
-                      <option value="builtin">Built-in HTTP proxy (:80)</option>
-                      <option value="external">External proxy (Traefik / NPM)</option>
-                    </select>
-                  </div>
-                </Show>
+                      {(
+                        [
+                          { id: 'caddy', title: 'Managed Caddy', desc: 'HTTPS + local CA' },
+                          { id: 'builtin', title: 'Built-in HTTP', desc: 'Go :80 fallback' },
+                          { id: 'external', title: 'External', desc: 'Traefik / NPM' },
+                        ] as const
+                      ).map((option) => {
+                        const active = (): boolean =>
+                          (status().core_proxy.proxy_mode ??
+                            (status().core_proxy.enabled ? 'caddy' : 'builtin')) === option.id;
+                        return (
+                          <button
+                            type="button"
+                            role="radio"
+                            aria-checked={active()}
+                            class={active() ? styles.optionButtonActive : styles.optionButton}
+                            disabled={busy()}
+                            onClick={() => {
+                              if (active()) return;
+                              void runCoreAction(
+                                () => updateCoreModes({ proxy_mode: option.id as ProxyMode }),
+                                'Proxy mode updated.',
+                              );
+                            }}
+                          >
+                            <span class={styles.optionTitle}>{option.title}</span>
+                            <span class={styles.optionDesc}>{option.desc}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </Show>
 
-                <Show when={isExternalProxy() && !status().safe_mode}>
-                  <label class={styles.hint}>
-                    <input
-                      type="checkbox"
-                      checked={status().core_proxy.trust_loopback_proxy === true}
-                      disabled={busy()}
-                      onChange={(event) =>
-                        void runCoreAction(
-                          () =>
-                            updateCoreModes({
-                              trust_loopback_proxy: event.currentTarget.checked,
-                            }),
-                          'Loopback proxy trust updated.',
-                        )
-                      }
-                    />{' '}
-                    Trust loopback proxy headers (<code>X-Real-IP</code>,{' '}
-                    <code>X-Forwarded-Proto</code>, <code>Remote-User</code>)
-                  </label>
-                </Show>
+                  <Show when={isExternalProxy() && !status().safe_mode}>
+                    <label class={styles.hint}>
+                      <input
+                        type="checkbox"
+                        checked={status().core_proxy.trust_loopback_proxy === true}
+                        disabled={busy()}
+                        onChange={(event) =>
+                          void runCoreAction(
+                            () =>
+                              updateCoreModes({
+                                trust_loopback_proxy: event.currentTarget.checked,
+                              }),
+                            'Loopback proxy trust updated.',
+                          )
+                        }
+                      />{' '}
+                      Trust loopback proxy headers (<code>X-Real-IP</code>,{' '}
+                      <code>X-Forwarded-Proto</code>, <code>Remote-User</code>)
+                    </label>
+                  </Show>
 
-                <div class={styles.actions}>
-                  <Show
-                    when={status().core_proxy.enabled && !status().core_proxy.decoupled}
-                    fallback={
+                  <Show when={!status().safe_mode}>
+                    <div class={styles.actions}>
                       <Show
-                        when={!status().safe_mode && status().core_proxy.proxy_mode === 'caddy'}
+                        when={status().core_proxy.enabled && !status().core_proxy.decoupled}
+                        fallback={
+                          <Show when={status().core_proxy.proxy_mode === 'caddy'}>
+                            <button
+                              type="button"
+                              class={sharedStyles.primaryAction}
+                              disabled={busy()}
+                              onClick={() =>
+                                void runCoreAction(enableCoreProxy, 'Managed Caddy proxy enabled.')
+                              }
+                            >
+                              Enable Caddy
+                            </button>
+                          </Show>
+                        }
                       >
                         <button
                           type="button"
-                          class={sharedStyles.primaryAction}
+                          class={sharedStyles.secondaryAction}
                           disabled={busy()}
                           onClick={() =>
-                            void runCoreAction(enableCoreProxy, 'Managed Caddy proxy enabled.')
+                            void runCoreAction(
+                              disableCoreProxy,
+                              'Caddy stopped. Data volumes and CA certificate were preserved.',
+                            )
                           }
                         >
-                          Enable Caddy
+                          Disable Caddy
+                        </button>
+                        <button
+                          type="button"
+                          class={sharedStyles.secondaryAction}
+                          disabled={busy()}
+                          onClick={() =>
+                            void runCoreAction(
+                              () => decoupleCoreProxy('manual'),
+                              'Caddy decoupled for manual control with zero data loss.',
+                            )
+                          }
+                        >
+                          Decouple
                         </button>
                       </Show>
-                    }
-                  >
-                    <button
-                      type="button"
-                      class={sharedStyles.secondaryAction}
-                      disabled={busy() || status().safe_mode}
-                      onClick={() =>
-                        void runCoreAction(
-                          disableCoreProxy,
-                          'Caddy stopped. Data volumes and CA certificate were preserved.',
-                        )
-                      }
-                    >
-                      Disable Caddy
-                    </button>
-                    <button
-                      type="button"
-                      class={sharedStyles.secondaryAction}
-                      disabled={busy() || status().safe_mode}
-                      onClick={() =>
-                        void runCoreAction(
-                          () => decoupleCoreProxy('manual'),
-                          'Caddy decoupled for manual control with zero data loss.',
-                        )
-                      }
-                    >
-                      Decouple
-                    </button>
+                    </div>
                   </Show>
-                </div>
-              </section>
+                </section>
+              </Show>
 
               <section class={styles.card} aria-label="Household SSO">
                 <div class={styles.cardHeader}>

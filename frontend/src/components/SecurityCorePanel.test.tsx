@@ -75,9 +75,7 @@ describe('SecurityCorePanel', () => {
   it('requires confirmation before turning off Safe Mode and locks core controls while on', async () => {
     render(() => <SecurityCorePanel />);
     const toggle = await screen.findByRole('switch', { name: 'Safe Mode' });
-    expect(
-      (screen.getByRole('button', { name: 'Disable Caddy' }) as HTMLButtonElement).disabled,
-    ).toBe(true);
+    expect(screen.queryByRole('region', { name: 'Reverse Proxy' })).toBeNull();
     expect(
       (screen.getByRole('button', { name: 'Disable Authelia' }) as HTMLButtonElement).disabled,
     ).toBe(true);
@@ -115,6 +113,36 @@ describe('SecurityCorePanel', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Replace external & enable Safe Mode' }));
     await waitFor(() => {
       expect(authApi.enableSafeMode).toHaveBeenCalledWith(true);
+    });
+  });
+
+  it('shows proxy mode selector buttons when Safe Mode is off and calls updateCoreModes', async () => {
+    const offState = {
+      ...baseCore,
+      safe_mode: false,
+      core_proxy: {
+        enabled: true,
+        authelia_enabled: true,
+        proxy_mode: 'caddy',
+        auth_provider: 'authelia',
+        decoupled: false,
+      },
+    };
+    authApi.getCoreStatus.mockResolvedValue(offState);
+    authApi.updateCoreModes.mockResolvedValue({
+      ...offState,
+      core_proxy: { ...offState.core_proxy, enabled: false, proxy_mode: 'builtin' },
+    });
+
+    render(() => <SecurityCorePanel />);
+    const caddyRadio = await screen.findByRole('radio', { name: /Managed Caddy/ });
+    const builtinRadio = screen.getByRole('radio', { name: /Built-in HTTP/ });
+    expect(caddyRadio.getAttribute('aria-checked')).toBe('true');
+    expect(builtinRadio.getAttribute('aria-checked')).toBe('false');
+
+    fireEvent.click(builtinRadio);
+    await waitFor(() => {
+      expect(authApi.updateCoreModes).toHaveBeenCalledWith({ proxy_mode: 'builtin' });
     });
   });
 });
