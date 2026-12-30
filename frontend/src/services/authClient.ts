@@ -1,5 +1,11 @@
 import { HomesteadApiError } from '@/services/apiClient';
-import type { AuthSession, AuthStatus, CoreStatusResponse } from '@/types/authTypes';
+import type {
+  AuthSession,
+  AuthStatus,
+  AutheliaUser,
+  CoreStatusResponse,
+  UpsertAutheliaUserRequest,
+} from '@/types/authTypes';
 import { isRecord } from '@/utils/typeGuards';
 
 /** Sends a JSON request and parses errors into HomesteadApiError. */
@@ -122,4 +128,24 @@ export async function enableAuthelia(): Promise<CoreStatusResponse> {
 export async function disableAuthelia(): Promise<CoreStatusResponse> {
   const response = await sendAuthJSON('POST', '/api/core/authelia/disable');
   return (await response.json()) as CoreStatusResponse;
+}
+
+/** Lists configured Authelia household users without password hashes. */
+export async function listAutheliaUsers(): Promise<AutheliaUser[]> {
+  const response = await fetch('/api/core/authelia/users', { credentials: 'same-origin' });
+  if (!response.ok) throw new Error('Could not load Authelia users');
+  const data = (await response.json()) as { readonly users: AutheliaUser[] };
+  return data.users;
+}
+
+/** Creates or updates an Authelia household user account. */
+export async function saveAutheliaUser(request: UpsertAutheliaUserRequest): Promise<AutheliaUser> {
+  const response = await sendAuthJSON('POST', '/api/core/authelia/users', request);
+  const data = (await response.json()) as { readonly user: AutheliaUser };
+  return data.user;
+}
+
+/** Removes an Authelia household user account by username. */
+export async function deleteAutheliaUser(username: string): Promise<void> {
+  await sendAuthJSON('DELETE', `/api/core/authelia/users/${encodeURIComponent(username)}`);
 }

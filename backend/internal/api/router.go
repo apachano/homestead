@@ -182,6 +182,9 @@ func (router *Router) routes() {
 	router.mux.HandleFunc("POST /api/core/decouple", router.handleCoreDecouple)
 	router.mux.HandleFunc("POST /api/core/authelia/enable", router.handleAutheliaEnable)
 	router.mux.HandleFunc("POST /api/core/authelia/disable", router.handleAutheliaDisable)
+	router.mux.HandleFunc("GET /api/core/authelia/users", router.handleAutheliaListUsers)
+	router.mux.HandleFunc("POST /api/core/authelia/users", router.handleAutheliaPutUser)
+	router.mux.HandleFunc("DELETE /api/core/authelia/users/{username}", router.handleAutheliaDeleteUser)
 	router.mux.HandleFunc("GET /api/core/ca.crt", router.handleCoreRootCA)
 	router.mux.HandleFunc("GET /api/auth/status", router.handleAuthStatus)
 	router.mux.HandleFunc("POST /api/auth/setup", router.handleAuthSetup)
@@ -504,6 +507,7 @@ type appResponse struct {
 	MarketplaceVersion          string `json:"marketplace_version,omitempty"`
 	MarketplaceLatestVersion    string `json:"marketplace_latest_version,omitempty"`
 	MarketplaceUpgradeAvailable bool   `json:"marketplace_upgrade_available,omitempty"`
+	RequireSSO                  bool   `json:"require_sso,omitempty"`
 }
 
 // handleApps returns summaries for all persisted application stacks.
@@ -523,6 +527,7 @@ func (router *Router) handleApps(w http.ResponseWriter, r *http.Request) {
 			Source:              source,
 			MarketplaceID:       app.MarketplaceID,
 			MarketplaceVersion:  app.MarketplaceVersion,
+			RequireSSO:          app.RequireSSO,
 		}
 		if source == "marketplace" && app.MarketplaceID != "" {
 			if entry, found := router.catalog.Find(app.MarketplaceID); found {
@@ -969,10 +974,11 @@ func (router *Router) handleDelete(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusAccepted, map[string]string{"status": "deleting"})
 }
 
-// updateDomainRequest contains an app's requested local domain and port.
+// updateDomainRequest contains an app's requested local domain, port, and optional SSO toggle.
 type updateDomainRequest struct {
-	Domain string `json:"domain"`
-	Port   int    `json:"port"`
+	Domain     string `json:"domain"`
+	Port       int    `json:"port"`
+	RequireSSO *bool  `json:"require_sso"`
 }
 
 // handleUpdateDomain validates and persists an app's route metadata.
@@ -981,9 +987,16 @@ func (router *Router) handleUpdateDomain(w http.ResponseWriter, r *http.Request)
 	if err != nil {
 		return
 	}
-	if err := router.manager.UpdateDomain(r.PathValue("name"), request.Domain, request.Port); err != nil {
+	name := r.PathValue("name")
+	if err := router.manager.UpdateDomain(name, request.Domain, request.Port); err != nil {
 		writeManagerError(w, err)
 		return
+	}
+	if request.RequireSSO != nil {
+		if err := router.manager.UpdateAppSSO(name, *request.RequireSSO); err != nil {
+			writeManagerError(w, err)
+			return
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "updated"})
 }

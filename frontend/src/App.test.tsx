@@ -43,6 +43,7 @@ const authApi = vi.hoisted(() => ({
   logoutSession: vi.fn(),
   getCoreStatus: vi.fn(),
   listSessions: vi.fn(),
+  listAutheliaUsers: vi.fn(),
 }));
 
 vi.mock('@/services/apiClient', () => api);
@@ -66,6 +67,7 @@ describe('application lifecycle controls', () => {
       drift_detected: false,
     });
     authApi.listSessions.mockResolvedValue([]);
+    authApi.listAutheliaUsers.mockResolvedValue([]);
     api.getSystem.mockResolvedValue({
       server_name: 'home',
       is_configured: true,

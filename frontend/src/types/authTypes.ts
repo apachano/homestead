@@ -36,3 +36,22 @@ export interface CoreStatusResponse {
   };
   readonly drift_detected: boolean;
 }
+
+/** Non-secret Authelia household user account managed via users_database.yml. */
+export interface AutheliaUser {
+  readonly username: string;
+  readonly display_name: string;
+  readonly email: string;
+  readonly groups: readonly string[];
+  readonly disabled: boolean;
+}
+
+/** Request payload to create or update an Authelia user account. */
+export interface UpsertAutheliaUserRequest {
+  readonly username: string;
+  readonly display_name: string;
+  readonly email: string;
+  readonly password?: string;
+  readonly groups: readonly string[];
+  readonly disabled?: boolean;
+}

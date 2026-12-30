@@ -623,11 +623,19 @@ function HomesteadApp(): JSX.Element {
     }
   };
 
-  /** Saves routing settings for the app currently shown in the details dialog. */
-  const saveSelectedAppConfiguration = async (domain: string, port: number): Promise<void> => {
+  /** Saves routing settings and optional Authelia SSO toggle for the selected app. */
+  const saveSelectedAppConfiguration = async (
+    domain: string,
+    port: number,
+    requireSSO?: boolean,
+  ): Promise<void> => {
     const app = selectedApp();
     if (!app) throw new Error('Application is no longer available');
-    await updateDomain(app.app_name, domain, port);
+    if (requireSSO === undefined) {
+      await updateDomain(app.app_name, domain, port);
+    } else {
+      await updateDomain(app.app_name, domain, port, requireSSO);
+    }
     await refresh();
   };
 

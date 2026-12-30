@@ -8,14 +8,17 @@ const api = vi.hoisted(() => ({
 const authApi = vi.hoisted(() => ({
   changeAdminPassword: vi.fn(),
   decoupleCoreProxy: vi.fn(),
+  deleteAutheliaUser: vi.fn(),
   disableAuthelia: vi.fn(),
   disableCoreProxy: vi.fn(),
   enableAuthelia: vi.fn(),
   enableCoreProxy: vi.fn(),
   getCoreStatus: vi.fn(),
+  listAutheliaUsers: vi.fn(),
   listSessions: vi.fn(),
   revokeOtherSessions: vi.fn(),
   revokeSession: vi.fn(),
+  saveAutheliaUser: vi.fn(),
 }));
 
 vi.mock('@/services/apiClient', () => api);
@@ -40,6 +43,7 @@ const baseCore = {
 describe('SecurityCorePanel', () => {
   beforeEach(() => {
     authApi.getCoreStatus.mockResolvedValue(baseCore);
+    authApi.listAutheliaUsers.mockResolvedValue([]);
     authApi.listSessions.mockResolvedValue([
       {
         id: 'sess-current',
@@ -101,6 +105,36 @@ describe('SecurityCorePanel', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Revoke' }));
     await waitFor(() => {
       expect(authApi.revokeSession).toHaveBeenCalledWith('sess-other');
+    });
+    await screen.findByText('Session revoked.');
+
+    // Add household user via inline Authelia form.
+    authApi.saveAutheliaUser.mockResolvedValue({
+      username: 'alice',
+      display_name: 'Alice',
+      email: 'alice@homestead.local',
+      groups: ['admins'],
+      disabled: false,
+    });
+    fireEvent.click(screen.getByRole('button', { name: '+ Add user' }));
+    fireEvent.input(screen.getByLabelText('Username'), { target: { value: 'alice' } });
+    fireEvent.input(screen.getByLabelText('Display name'), { target: { value: 'Alice' } });
+    fireEvent.input(screen.getByLabelText('Email'), {
+      target: { value: 'alice@homestead.local' },
+    });
+    fireEvent.input(screen.getByLabelText('Password (10+ characters)'), {
+      target: { value: 'correct horse battery' },
+    });
+    fireEvent.click(screen.getByRole('checkbox'));
+    fireEvent.click(screen.getByRole('button', { name: 'Save user' }));
+    await waitFor(() => {
+      expect(authApi.saveAutheliaUser).toHaveBeenCalledWith({
+        username: 'alice',
+        display_name: 'Alice',
+        email: 'alice@homestead.local',
+        password: 'correct horse battery',
+        groups: ['admins'],
+      });
     });
   });
 });

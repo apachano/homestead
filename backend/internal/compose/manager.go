@@ -758,6 +758,23 @@ func (manager *Manager) UpdateDomain(name, domain string, port int) error {
 	return manager.state.PutApp(name, app)
 }
 
+// UpdateAppSSO toggles opt-in Authelia forward_auth protection for a managed app route.
+func (manager *Manager) UpdateAppSSO(name string, requireSSO bool) error {
+	lock := manager.lock(name)
+	if !lock.TryLock() {
+		return ErrConflict
+	}
+	defer lock.Unlock()
+	manager.routeMux.Lock()
+	defer manager.routeMux.Unlock()
+	app, exists := manager.app(name)
+	if !exists {
+		return ErrNotFound
+	}
+	app.RequireSSO = requireSSO
+	return manager.state.PutApp(name, app)
+}
+
 // Logs returns a bounded tail of an application's Compose logs.
 func (manager *Manager) Logs(ctx context.Context, name string, timestamps ...bool) (string, bool, error) {
 	if !system.IsValidDNSLabel(name) {

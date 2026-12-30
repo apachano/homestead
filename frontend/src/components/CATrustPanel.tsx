@@ -59,12 +59,12 @@ const PLATFORM_GUIDES: readonly PlatformGuide[] = [
     id: 'linux',
     label: 'Linux',
     steps: [
-      'Copy homestead-local-ca.crt into your distribution CA anchors directory.',
-      'Refresh the system trust store using the command below.',
-      'For Firefox or Chrome profiles using NSS, import the certificate in browser certificate settings.',
+      'Copy homestead-local-ca.crt into your distribution CA anchors directory and refresh the system trust store (note: GNOME’s double-click certificate viewer leaves Import greyed out for root CAs).',
+      'For Chrome, Chromium, Brave, or Edge on Linux, also import it into your NSS database using the second command below.',
+      'For Firefox, import homestead-local-ca.crt under Settings → Privacy & Security → View Certificates → Authorities.',
     ],
     command:
-      'sudo cp ~/Downloads/homestead-local-ca.crt /usr/local/share/ca-certificates/ && sudo update-ca-certificates',
+      'sudo cp ~/Downloads/homestead-local-ca.crt /usr/local/share/ca-certificates/ && sudo update-ca-certificates\ncertutil -d sql:$HOME/.pki/nssdb -A -t "C,," -n "Homestead Local CA" -i ~/Downloads/homestead-local-ca.crt',
   },
 ];
 
