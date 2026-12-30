@@ -341,6 +341,9 @@ func (manager *Manager) List(ctx context.Context) ([]Container, error) {
 		canUpdate, updateReason, updateScope := updateEligibility(
 			entry.projectName, entry.appName, entry.raw.Image, hasCompose, state,
 		)
+		canUpdate, updateReason, updateScope = applyCoreUpdateProtection(
+			canUpdate, updateReason, updateScope, entry.labels, state.Settings.SafeMode,
+		)
 		cached := manager.cachedUpdate(entry.raw.ID)
 		checkedAt := ""
 		if !cached.checkedAt.IsZero() {
@@ -400,6 +403,9 @@ func (manager *Manager) Stop(ctx context.Context, id string) error {
 		return err
 	}
 	if labels["com.docker.compose.project"] == "homestead" {
+		return ErrProtectedContainer
+	}
+	if manager.state.Snapshot().Settings.SafeMode && isCoreApplianceRole(labels) {
 		return ErrProtectedContainer
 	}
 	if _, err := manager.run(ctx, commandRequest{
@@ -1062,13 +1068,26 @@ func dockerCommandError(action string, err error) error {
 	return fmt.Errorf("%w: %s: %w", ErrDockerUnavailable, action, err)
 }
 
+// isCoreApplianceRole reports whether labels mark a bundled core-proxy or core-auth service.
+func isCoreApplianceRole(labels map[string]string) bool {
+	role := labels["io.appliance.role"]
+	return role == "core-proxy" || role == "core-auth"
+}
+
 // applyCoreDeleteProtection marks bundled core-proxy/core-auth containers non-deletable while Safe Mode is on.
 func applyCoreDeleteProtection(canDelete bool, reason string, labels map[string]string, safeMode bool) (bool, string) {
-	role := labels["io.appliance.role"]
-	if safeMode && (role == "core-proxy" || role == "core-auth") {
+	if safeMode && isCoreApplianceRole(labels) {
 		return false, "Protected by Safe Mode; turn off Safe Mode in Settings -> Security & Core to remove it"
 	}
 	return canDelete, reason
+}
+
+// applyCoreUpdateProtection marks bundled core-proxy/core-auth containers non-updatable while Safe Mode is on.
+func applyCoreUpdateProtection(canUpdate bool, reason, scope string, labels map[string]string, safeMode bool) (bool, string, string) {
+	if safeMode && isCoreApplianceRole(labels) {
+		return false, "Managed by Safe Mode — updates are controlled by Homestead", updateScopeNone
+	}
+	return canUpdate, reason, scope
 }
 
 // managedAppName resolves a Compose project or bundled appliance label to a managed Homestead entry.

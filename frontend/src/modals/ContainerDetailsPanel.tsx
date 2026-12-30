@@ -88,6 +88,12 @@ export function ContainerDetailsPanel(props: ContainerDetailsPanelProps): JSX.El
     props.container().origin === 'homestead' &&
     !props.container().app_name &&
     props.container().project_name === 'homestead';
+  const isSafeModeManaged = (): boolean =>
+    props.container().origin === 'homestead' &&
+    !props.container().app_name &&
+    (details()?.delete_disabled_reason || props.container().delete_disabled_reason || '').includes(
+      'Safe Mode',
+    );
   const stopIsProtected = (): boolean => isActive() && isProtected();
   const canToggle = (): boolean =>
     props.container().status !== 'restarting' && props.container().status !== 'removing';
@@ -197,20 +203,22 @@ export function ContainerDetailsPanel(props: ContainerDetailsPanelProps): JSX.El
       <div class={styles.lifecycle}>
         <h3>Container actions</h3>
         <div class={styles.actions}>
-          <button
-            type="button"
-            class={sharedStyles.secondaryAction}
-            aria-label={`${isActive() ? 'Stop' : 'Start'} ${props.container().name}`}
-            title={
-              stopIsProtected()
-                ? 'Homestead infrastructure containers cannot be stopped'
-                : undefined
-            }
-            disabled={isBusy() || !props.dockerReachable() || !canToggle() || stopIsProtected()}
-            onClick={handleToggle}
-          >
-            {toggleLabel()}
-          </button>
+          <Show when={!(isActive() && isSafeModeManaged())}>
+            <button
+              type="button"
+              class={sharedStyles.secondaryAction}
+              aria-label={`${isActive() ? 'Stop' : 'Start'} ${props.container().name}`}
+              title={
+                stopIsProtected()
+                  ? 'Homestead infrastructure containers cannot be stopped'
+                  : undefined
+              }
+              disabled={isBusy() || !props.dockerReachable() || !canToggle() || stopIsProtected()}
+              onClick={handleToggle}
+            >
+              {toggleLabel()}
+            </button>
+          </Show>
           <button
             type="button"
             class={sharedStyles.secondaryAction}
@@ -223,7 +231,7 @@ export function ContainerDetailsPanel(props: ContainerDetailsPanelProps): JSX.El
           >
             {operation() === 'restarting' ? 'Restarting...' : 'Restart'}
           </button>
-          <Show when={props.onUpdate}>
+          <Show when={props.onUpdate && !isSafeModeManaged()}>
             <button
               type="button"
               class={
@@ -267,6 +275,12 @@ export function ContainerDetailsPanel(props: ContainerDetailsPanelProps): JSX.El
             {operation() === 'deleting' ? 'Deleting...' : 'Delete'}
           </button>
         </div>
+        <Show when={isSafeModeManaged()}>
+          <p class={styles.mutedMessage}>
+            Managed by Safe Mode — turn off Safe Mode in Settings → Security &amp; Core to stop,
+            update, or remove this app.
+          </p>
+        </Show>
         <Show when={props.actionError?.()}>
           <div class={sharedStyles.calloutDanger} role="alert">
             {props.actionError?.()}

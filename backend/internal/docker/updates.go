@@ -671,7 +671,8 @@ func (manager *Manager) UpdateContainer(ctx context.Context, id string) error {
 	state := manager.state.Snapshot()
 	appName, _ := manager.managedAppName(projectName, labels, state)
 	files, workingDir, sourceErr := importSource(labels)
-	canUpdate, reason, _ := updateEligibility(projectName, appName, image, sourceErr == nil, state)
+	canUpdate, reason, scope := updateEligibility(projectName, appName, image, sourceErr == nil, state)
+	canUpdate, reason, _ = applyCoreUpdateProtection(canUpdate, reason, scope, labels, state.Settings.SafeMode)
 	if !canUpdate {
 		return fmt.Errorf("%w: %s", ErrUpdateNotAllowed, reason)
 	}
