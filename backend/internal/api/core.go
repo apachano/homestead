@@ -100,12 +100,12 @@ type updateCoreModesRequest struct {
 	PreviousAuthAction  string                    `json:"previous_auth_action"`
 }
 
-// buildCoreStatusResponse snapshots persisted Safe Mode, core proxy, and auth bootstrap fields.
+// buildCoreStatusResponse snapshots persisted Safe Mode, redacted core proxy, and auth bootstrap fields.
 func (router *Router) buildCoreStatusResponse() coreStatusResponse {
 	state := router.state.Snapshot()
 	return coreStatusResponse{
 		SafeMode:      state.Settings.SafeMode,
-		CoreProxy:     state.Settings.CoreProxy,
+		CoreProxy:     state.Settings.CoreProxy.Redacted(),
 		Auth:          state.Settings.Auth,
 		DriftDetected: router.detectCoreDrift(state.Settings.CoreProxy),
 	}
@@ -415,12 +415,18 @@ func (router *Router) reconcileCoreModes(ctx context.Context, prev, next system.
 		}
 		if authErr != nil {
 			// Roll back the proxy transition so containers remain aligned with prev.
+			rbCtx, rbCancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer rbCancel()
 			switch proxyChangedTo {
 			case system.ProxyModeCaddy:
-				_ = router.coreManager.Disable(context.Background())
+				if rbErr := router.coreManager.Disable(rbCtx); rbErr != nil {
+					slog.Warn("could not roll back Caddy enable after SSO failure", "error", rbErr)
+				}
 			case system.ProxyModeBuiltin, system.ProxyModeExternal:
 				if prev.ProxyMode == system.ProxyModeCaddy {
-					_ = router.coreManager.Enable(context.Background())
+					if rbErr := router.coreManager.Enable(rbCtx); rbErr != nil {
+						slog.Warn("could not roll back Caddy disable after SSO failure", "error", rbErr)
+					}
 				}
 			}
 			return authErr

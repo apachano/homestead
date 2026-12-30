@@ -18,6 +18,14 @@ Start the restricted Docker socket proxy:
 make deploy
 ```
 
+> **Trust boundary:** `docker-socket-proxy` binds unauthenticated on
+> `127.0.0.1:2375` with `POST`, `CONTAINERS`, `IMAGES`, `NETWORKS`, and
+> `VOLUMES` enabled so Homestead Manager can manage Compose stacks without
+> mounting `/var/run/docker.sock`. Only run trusted local services/users on the
+> host (or restrict local TCP access to `127.0.0.1:2375` via host firewall UID
+> rules), because any local process reaching `:2375` bypasses Homestead's
+> Compose policy checks.
+
 Install as a system service (Debian versioned release layout + self-updater):
 
 ```bash

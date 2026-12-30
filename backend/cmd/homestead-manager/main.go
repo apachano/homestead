@@ -211,7 +211,12 @@ func main() {
 		defer proxyMu.Unlock()
 		return activeProxy != nil
 	}
+	var caddyStartupFailed bool
 	recovery := newRecoveryManager(cfg.APIAddr, router, stateStore, isGoProxyActive, startGoProxy)
+	recovery.isCaddyActive = func() bool {
+		snap := system.NormalizeCoreProxy(stateStore.Snapshot().Settings.CoreProxy)
+		return snap.ProxyMode == system.ProxyModeCaddy && snap.Enabled && !snap.Decoupled && !caddyStartupFailed
+	}
 
 	// Reconcile persisted proxy ownership at startup: start Caddy when enabled and not decoupled,
 	// or bind the built-in Go proxy synchronously otherwise. External mode skips :80 entirely and
@@ -222,6 +227,7 @@ func main() {
 		enableErr := coreManager.Enable(enableCtx)
 		enableCancel()
 		if enableErr != nil {
+			caddyStartupFailed = true
 			slog.Warn("could not start managed Caddy proxy at startup; falling back to built-in proxy", "error", enableErr)
 			if proxyErr := startGoProxy(); proxyErr != nil {
 				slog.Warn("could not bind built-in proxy after Caddy startup failure; enabling LAN recovery listener", "error", proxyErr)

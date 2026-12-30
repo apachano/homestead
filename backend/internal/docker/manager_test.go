@@ -984,7 +984,11 @@ func TestApplianceManagedLabelAndSafeModeDeleteProtection(t *testing.T) {
 func TestStopProtectsCoreApplianceWhenSafeModeOn(t *testing.T) {
 	runner := &fakeCommandRunner{output: func(_ context.Context, request commandRequest) ([]byte, error) {
 		if request.arguments[0] == "inspect" {
-			return []byte(`{"com.docker.compose.project":"rauthy","io.appliance.managed":"true","io.appliance.role":"core-auth"}`), nil
+			labelsJSON := `{"com.docker.compose.project":"rauthy","io.appliance.managed":"true","io.appliance.role":"core-auth"}`
+			if strings.Contains(strings.Join(request.arguments, " "), ".State.Running") {
+				return []byte(labelsJSON + "\ntrue\nfalse\n"), nil
+			}
+			return []byte(labelsJSON), nil
 		}
 		return nil, nil
 	}}
@@ -992,8 +996,14 @@ func TestStopProtectsCoreApplianceWhenSafeModeOn(t *testing.T) {
 	if err := manager.Stop(context.Background(), "a1b2c3d4e5f6"); !errors.Is(err, ErrProtectedContainer) {
 		t.Fatalf("Stop error with Safe Mode on = %v, want ErrProtectedContainer", err)
 	}
-	if len(runner.calls) != 1 {
-		t.Fatalf("Docker commands with Safe Mode on = %v, want inspect only", runner.calls)
+	if err := manager.Restart(context.Background(), "a1b2c3d4e5f6"); !errors.Is(err, ErrProtectedContainer) {
+		t.Fatalf("Restart error with Safe Mode on = %v, want ErrProtectedContainer", err)
+	}
+	if _, err := manager.Delete(context.Background(), "a1b2c3d4e5f6"); !errors.Is(err, ErrProtectedContainer) {
+		t.Fatalf("Delete error with Safe Mode on = %v, want ErrProtectedContainer", err)
+	}
+	if len(runner.calls) != 3 {
+		t.Fatalf("Docker commands with Safe Mode on = %v, want 3 inspects only", runner.calls)
 	}
 	safeOff := false
 	if _, err := manager.state.UpdateSettings(system.SettingsPatch{SafeMode: &safeOff}); err != nil {
@@ -1002,7 +1012,7 @@ func TestStopProtectsCoreApplianceWhenSafeModeOn(t *testing.T) {
 	if err := manager.Stop(context.Background(), "a1b2c3d4e5f6"); err != nil {
 		t.Fatalf("Stop error with Safe Mode off = %v, want nil", err)
 	}
-	if len(runner.calls) != 3 || runner.calls[2][0] != "stop" {
+	if len(runner.calls) != 5 || runner.calls[4][0] != "stop" {
 		t.Fatalf("expected inspect+stop with Safe Mode off, got %v", runner.calls)
 	}
 }

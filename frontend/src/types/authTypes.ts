@@ -29,6 +29,8 @@ export interface ExternalSSOConfig {
   readonly issuer_url?: string;
   readonly client_id?: string;
   readonly client_secret?: string;
+  readonly has_client_secret?: boolean;
+  readonly allow_insecure?: boolean;
   readonly forward_auth_addr?: string;
   readonly forward_auth_uri?: string;
   readonly copy_headers?: readonly string[];

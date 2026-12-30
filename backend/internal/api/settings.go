@@ -48,12 +48,21 @@ type settingsRuntime struct {
 	ContainerNextCheckAt   *time.Time `json:"container_next_check_at,omitempty"`
 }
 
+// publicSettings exposes only editable preference fields on /api/settings (omitting core_proxy and auth secrets).
+type publicSettings struct {
+	ManagerUpdateCheckInterval   string `json:"manager_update_check_interval"`
+	ContainerUpdateCheckInterval string `json:"container_update_check_interval"`
+	ShowUpdateBanners            bool   `json:"show_update_banners"`
+	DefaultTheme                 string `json:"default_theme"`
+	SafeMode                     bool   `json:"safe_mode"`
+}
+
 // settingsResponse is the JSON payload returned by GET and PATCH /api/settings.
 type settingsResponse struct {
 	ServerName    string          `json:"server_name"`
 	IsConfigured  bool            `json:"is_configured"`
 	UpdateChannel string          `json:"update_channel"`
-	Settings      system.Settings `json:"settings"`
+	Settings      publicSettings  `json:"settings"`
 	Runtime       settingsRuntime `json:"runtime"`
 }
 
@@ -179,11 +188,18 @@ func (router *Router) buildSettingsResponse(ctx context.Context) settingsRespons
 		containerLastCheckedAt, containerNextCheckAt = reader.UpdateCheckSchedule()
 	}
 
+	normalized := system.NormalizeSettings(state.Settings)
 	return settingsResponse{
 		ServerName:    state.ServerName,
 		IsConfigured:  state.IsConfigured,
 		UpdateChannel: router.activeUpdateChannel(),
-		Settings:      system.NormalizeSettings(state.Settings),
+		Settings: publicSettings{
+			ManagerUpdateCheckInterval:   normalized.ManagerUpdateCheckInterval,
+			ContainerUpdateCheckInterval: normalized.ContainerUpdateCheckInterval,
+			ShowUpdateBanners:            normalized.ShowUpdateBanners,
+			DefaultTheme:                 normalized.DefaultTheme,
+			SafeMode:                     normalized.SafeMode,
+		},
 		Runtime: settingsRuntime{
 			Version:                info.Version,
 			Commit:                 info.Commit,

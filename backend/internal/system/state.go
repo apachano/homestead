@@ -135,6 +135,9 @@ func ValidateExternalSSOConfig(cfg *ExternalSSOConfig) error {
 		if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
 			return fmt.Errorf("%w: issuer_url must use http:// or https://", ErrInvalidInput)
 		}
+		if parsed.Scheme == "http" && !cfg.AllowInsecure {
+			return fmt.Errorf("%w: issuer_url must use https:// unless allow_insecure is enabled", ErrInvalidInput)
+		}
 	}
 	if portalURL := strings.TrimSpace(cfg.AdminPortalURL); portalURL != "" {
 		if containsControlOrCaddyToken(portalURL) || strings.ContainsAny(portalURL, " \t") {
@@ -153,11 +156,34 @@ type ExternalSSOConfig struct {
 	IssuerURL       string   `json:"issuer_url,omitempty"`
 	ClientID        string   `json:"client_id,omitempty"`
 	ClientSecret    string   `json:"client_secret,omitempty"`
+	HasClientSecret bool     `json:"has_client_secret,omitempty"`
+	AllowInsecure   bool     `json:"allow_insecure,omitempty"`
 	ForwardAuthAddr string   `json:"forward_auth_addr,omitempty"`
 	ForwardAuthURI  string   `json:"forward_auth_uri,omitempty"`
 	CopyHeaders     []string `json:"copy_headers,omitempty"`
 	ManagerGroup    string   `json:"manager_group,omitempty"`
 	AdminPortalURL  string   `json:"admin_portal_url,omitempty"`
+}
+
+// Redacted returns a copy of cfg with ClientSecret cleared and HasClientSecret derived.
+func (cfg ExternalSSOConfig) Redacted() ExternalSSOConfig {
+	out := cfg
+	out.HasClientSecret = strings.TrimSpace(cfg.ClientSecret) != ""
+	out.ClientSecret = ""
+	if len(cfg.CopyHeaders) > 0 {
+		out.CopyHeaders = append([]string(nil), cfg.CopyHeaders...)
+	}
+	return out
+}
+
+// Redacted returns a copy of CoreProxySettings safe to serialize in HTTP API responses.
+func (settings CoreProxySettings) Redacted() CoreProxySettings {
+	out := settings
+	if settings.ExternalSSO != nil {
+		redacted := settings.ExternalSSO.Redacted()
+		out.ExternalSSO = &redacted
+	}
+	return out
 }
 
 // CoreProxySettings records ownership, generic target metadata, provider modes, and drift state.
@@ -668,6 +694,10 @@ func (store *StateStore) UpdateCoreProxy(patch CoreProxyPatch) (CoreProxySetting
 		cfg.IssuerURL = strings.TrimSpace(cfg.IssuerURL)
 		cfg.ClientID = strings.TrimSpace(cfg.ClientID)
 		cfg.ClientSecret = strings.TrimSpace(cfg.ClientSecret)
+		if cfg.ClientSecret == "" && prev.ExternalSSO != nil {
+			cfg.ClientSecret = strings.TrimSpace(prev.ExternalSSO.ClientSecret)
+		}
+		cfg.HasClientSecret = false
 		cfg.ForwardAuthAddr = strings.TrimSpace(cfg.ForwardAuthAddr)
 		cfg.ForwardAuthURI = strings.TrimSpace(cfg.ForwardAuthURI)
 		cfg.ManagerGroup = strings.TrimSpace(cfg.ManagerGroup)

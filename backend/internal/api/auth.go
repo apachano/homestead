@@ -66,8 +66,9 @@ type changePasswordRequest struct {
 }
 
 type authSessionResponse struct {
-	Session      auth.SessionInfo `json:"session"`
-	RecoveryCode string           `json:"recovery_code,omitempty"`
+	Session           auth.SessionInfo `json:"session"`
+	RecoveryCode      string           `json:"recovery_code,omitempty"`
+	SSOBootstrapError string           `json:"sso_bootstrap_error,omitempty"`
 }
 
 type recoveryCodeResponse struct {
@@ -92,7 +93,7 @@ func isPublicAPIPath(method, path string) bool {
 	if (path == "/api/auth/setup" || path == "/api/auth/login" || path == "/api/auth/logout") && method == http.MethodPost {
 		return true
 	}
-	if (path == "/api/auth/sso/login" || path == "/api/auth/oidc/login" || path == "/api/auth/oidc/callback") && method == http.MethodGet {
+	if (path == "/api/auth/oidc/login" || path == "/api/auth/oidc/callback") && method == http.MethodGet {
 		return true
 	}
 	return false
@@ -249,11 +250,23 @@ func (router *Router) handleAuthSetup(w http.ResponseWriter, r *http.Request) {
 	if req.SafeMode != nil {
 		targetSafeMode = *req.SafeMode
 		if !targetSafeMode {
-			if req.ProxyMode == system.ProxyModeCaddy || req.ProxyMode == system.ProxyModeBuiltin || req.ProxyMode == system.ProxyModeExternal {
-				targetProxy = req.ProxyMode
+			if req.ProxyMode != "" {
+				switch req.ProxyMode {
+				case system.ProxyModeCaddy, system.ProxyModeBuiltin, system.ProxyModeExternal:
+					targetProxy = req.ProxyMode
+				default:
+					writeServiceError(w, http.StatusUnprocessableEntity, "proxy_mode must be caddy, builtin, or external")
+					return
+				}
 			}
-			if req.AuthProvider == system.AuthProviderRauthy || req.AuthProvider == system.AuthProviderExternal || req.AuthProvider == system.AuthProviderNone {
-				targetProvider = req.AuthProvider
+			if req.AuthProvider != "" {
+				switch req.AuthProvider {
+				case system.AuthProviderRauthy, system.AuthProviderExternal, system.AuthProviderNone:
+					targetProvider = req.AuthProvider
+				default:
+					writeServiceError(w, http.StatusUnprocessableEntity, "auth_provider must be rauthy, external, or none")
+					return
+				}
 			}
 		} else {
 			targetProxy = system.ProxyModeCaddy
@@ -264,6 +277,12 @@ func (router *Router) handleAuthSetup(w http.ResponseWriter, r *http.Request) {
 	if len(req.Password) < auth.MinPasswordLength || len(req.Password) > auth.MaxPasswordBytes {
 		writeServiceError(w, http.StatusUnprocessableEntity, auth.ErrWeakPassword.Error())
 		return
+	}
+	if targetProvider == system.AuthProviderRauthy {
+		if _, emailErr := core.ValidateBootstrapEmail(req.Email); emailErr != nil {
+			writeServiceError(w, http.StatusUnprocessableEntity, emailErr.Error())
+			return
+		}
 	}
 
 	var token string
@@ -317,87 +336,21 @@ func (router *Router) handleAuthSetup(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	var ssoBootstrapError string
 	if targetProvider == system.AuthProviderRauthy {
 		if ctrl, hasCtrl := router.coreManager.(ssoController); hasCtrl {
 			bootstrapHash, hashErr := auth.HashPassword(req.Password)
 			if hashErr != nil {
 				slog.Warn("could not hash Rauthy bootstrap password", "error", hashErr)
+				ssoBootstrapError = "could not prepare SSO bootstrap credentials; check server logs"
 			} else if err := ctrl.EnableSSO(lifecycleCtx, req.Email, bootstrapHash); err != nil {
 				slog.Warn("could not start Rauthy after setup", "error", err)
+				ssoBootstrapError = "Rauthy failed to start during setup; sign in with your recovery code and retry in Settings -> Security & Core"
 			}
 		}
 	}
 	router.setSessionCookie(w, r, token)
-	writeJSON(w, http.StatusOK, authSessionResponse{Session: info, RecoveryCode: recoveryCode})
-}
-
-// handleAuthSSOLogin accepts a loopback-trusted forward_auth identity (Remote-User / Remote-Groups / Remote-Roles)
-// from Rauthy or an external SSO provider and mints a normal Homestead Manager session cookie.
-func (router *Router) handleAuthSSOLogin(w http.ResponseWriter, r *http.Request) {
-	if router.auth == nil {
-		writeServiceError(w, http.StatusServiceUnavailable, "authentication store is not configured")
-		return
-	}
-	creator, ok := router.auth.(ssoSessionCreator)
-	if !ok {
-		writeServiceError(w, http.StatusServiceUnavailable, "SSO session creation is not supported")
-		return
-	}
-	coreSettings := router.state.Snapshot().Settings.CoreProxy
-	if !coreSettings.TrustsLoopbackProxy() || !requestIP(r.RemoteAddr).IsLoopback() {
-		writeServiceError(w, http.StatusForbidden, "SSO login requires a trusted loopback reverse proxy")
-		return
-	}
-	if coreSettings.AuthProvider == system.AuthProviderNone {
-		writeServiceError(w, http.StatusForbidden, "SSO provider is disabled")
-		return
-	}
-	remoteUser := strings.TrimSpace(r.Header.Get("Remote-User"))
-	if remoteUser == "" {
-		writeServiceError(w, http.StatusUnauthorized, "missing verified SSO identity")
-		return
-	}
-	requiredGroup := system.DefaultManagerGroup
-	if coreSettings.AuthProvider == system.AuthProviderExternal && coreSettings.ExternalSSO != nil && strings.TrimSpace(coreSettings.ExternalSSO.ManagerGroup) != "" {
-		requiredGroup = strings.TrimSpace(coreSettings.ExternalSSO.ManagerGroup)
-	}
-	authorized := hasSSOGroup(r.Header.Get("Remote-Groups"), requiredGroup) ||
-		hasSSOGroup(r.Header.Get("Remote-Groups"), "admins") ||
-		(coreSettings.AuthProvider == system.AuthProviderRauthy && hasSSOGroup(r.Header.Get("Remote-Roles"), "rauthy_admin"))
-	if !authorized {
-		if manifest, err := core.LoadCoreManifest(system.AuthProviderRauthy); err == nil && manifest.Provides.SSO != nil && coreSettings.AuthProvider == system.AuthProviderRauthy {
-			for _, role := range manifest.Provides.SSO.ManagerRoles {
-				if hasSSOGroup(r.Header.Get("Remote-Roles"), role) {
-					authorized = true
-					break
-				}
-			}
-		}
-	}
-	if !authorized {
-		writeServiceError(w, http.StatusForbidden, "user does not have Homestead Manager access")
-		return
-	}
-	token, _, err := creator.CreateSSOSession(remoteUser, router.clientIPForRequest(r), r.UserAgent())
-	if err != nil {
-		writeInternalError(w, err)
-		return
-	}
-	router.setSessionCookie(w, r, token)
-	http.Redirect(w, r, "/", http.StatusFound)
-}
-
-func hasSSOGroup(header, target string) bool {
-	want := strings.ToLower(strings.TrimSpace(target))
-	if want == "" {
-		return false
-	}
-	for _, item := range strings.Split(header, ",") {
-		if strings.ToLower(strings.TrimSpace(item)) == want {
-			return true
-		}
-	}
-	return false
+	writeJSON(w, http.StatusOK, authSessionResponse{Session: info, RecoveryCode: recoveryCode, SSOBootstrapError: ssoBootstrapError})
 }
 
 // handleAuthLogin verifies the local admin password or break-glass recovery code and issues a session cookie.

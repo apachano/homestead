@@ -40,6 +40,11 @@ func NewProxy(address string, state *system.StateStore, access *LANAccess, apiAd
 		return nil, fmt.Errorf("parse admin proxy target: %w", err)
 	}
 	adminProxy := httputil.NewSingleHostReverseProxy(target)
+	origAdminDirector := adminProxy.Director
+	adminProxy.Director = func(out *http.Request) {
+		origAdminDirector(out)
+		stripUntrustedProxyHeaders(out)
+	}
 	adminProxy.ErrorHandler = func(w http.ResponseWriter, _ *http.Request, _ error) {
 		writeServiceError(w, http.StatusBadGateway, "Homestead Manager API is unavailable")
 	}
@@ -191,8 +196,31 @@ func (proxy *Proxy) forwardToRoute(w http.ResponseWriter, r *http.Request, appNa
 		return
 	}
 	proxyHandler := httputil.NewSingleHostReverseProxy(target)
+	origDirector := proxyHandler.Director
+	proxyHandler.Director = func(out *http.Request) {
+		origDirector(out)
+		stripUntrustedProxyHeaders(out)
+	}
 	proxyHandler.ErrorHandler = func(w http.ResponseWriter, _ *http.Request, _ error) {
 		writeServiceError(w, http.StatusBadGateway, "app "+appName+" is unavailable")
 	}
 	proxyHandler.ServeHTTP(w, r)
+}
+
+// stripUntrustedProxyHeaders removes spoofable upstream identity/proxy headers on the plain-HTTP
+// fallback proxy and pins X-Real-IP and X-Forwarded-Proto to the actual socket peer.
+func stripUntrustedProxyHeaders(r *http.Request) {
+	for key := range r.Header {
+		if strings.HasPrefix(strings.ToLower(key), "remote-") {
+			r.Header.Del(key)
+		}
+	}
+	r.Header.Del("X-Forwarded-Proto")
+	r.Header.Del("X-Forwarded-Host")
+	r.Header.Del("X-Forwarded-For")
+	r.Header.Del("X-Real-IP")
+	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil && host != "" {
+		r.Header.Set("X-Real-IP", host)
+	}
+	r.Header.Set("X-Forwarded-Proto", "http")
 }

@@ -9,9 +9,11 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/mail"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -19,6 +21,43 @@ import (
 	"homestead/internal/config"
 	"homestead/internal/system"
 )
+
+const coreRollbackTimeout = 30 * time.Second
+
+var argon2idPHCPattern = regexp.MustCompile(`^\$argon2id\$v=\d+\$m=\d+,t=\d+,p=\d+\$[A-Za-z0-9+/=]+\$[A-Za-z0-9+/=]+$`)
+
+// ValidateBootstrapEmail checks that an optional Rauthy bootstrap email is safe to emit into TOML.
+func ValidateBootstrapEmail(raw string) (string, error) {
+	email := strings.TrimSpace(raw)
+	if email == "" {
+		return "admin@localhost", nil
+	}
+	if len(email) > 254 || strings.ContainsAny(email, "'\"\\\r\n\t") {
+		return "", fmt.Errorf("%w: invalid bootstrap email address", system.ErrInvalidInput)
+	}
+	for _, r := range email {
+		if r < 0x20 || r == 0x7f {
+			return "", fmt.Errorf("%w: invalid bootstrap email address", system.ErrInvalidInput)
+		}
+	}
+	parsed, err := mail.ParseAddress(email)
+	if err != nil || parsed.Address != email {
+		return "", fmt.Errorf("%w: invalid bootstrap email address", system.ErrInvalidInput)
+	}
+	return email, nil
+}
+
+// ValidateBootstrapPasswordHash ensures an Argon2id PHC string is safe to emit into single-quoted TOML.
+func ValidateBootstrapPasswordHash(raw string) (string, error) {
+	hash := strings.TrimSpace(raw)
+	if hash == "" {
+		return "", nil
+	}
+	if !argon2idPHCPattern.MatchString(hash) {
+		return "", fmt.Errorf("%w: invalid bootstrap password hash format", system.ErrInvalidInput)
+	}
+	return hash, nil
+}
 
 // ErrCANotReady indicates Caddy has not generated its local root CA certificate yet.
 var ErrCANotReady = errors.New("local root CA certificate is not available yet")
@@ -147,7 +186,9 @@ func (m *Manager) Enable(ctx context.Context) error {
 	}
 	dir := CaddyDir(m.cfg.DataDir)
 	rollback := func() {
-		if downErr := m.runCmd(context.Background(), dir, "down"); downErr != nil {
+		rbCtx, rbCancel := context.WithTimeout(context.Background(), coreRollbackTimeout)
+		defer rbCancel()
+		if downErr := m.runCmd(rbCtx, dir, "down"); downErr != nil {
 			slog.Warn("could not stop Caddy during enable rollback", "error", downErr)
 		}
 		m.rollbackGoProxy()
@@ -228,14 +269,18 @@ func (m *Manager) DisableWithAction(ctx context.Context, restartBuiltin, removeC
 		Enabled: &enabled,
 	}); err != nil {
 		if stoppedCaddy {
-			if upErr := m.runCmd(context.Background(), dir, "up", "-d"); upErr != nil {
+			rbCtx, rbCancel := context.WithTimeout(context.Background(), coreRollbackTimeout)
+			defer rbCancel()
+			if upErr := m.runCmd(rbCtx, dir, "up", "-d"); upErr != nil {
 				slog.Error("could not restart Caddy after disable state save failure; falling back to built-in proxy", "error", upErr)
 				m.rollbackGoProxy()
 				return fmt.Errorf("persist disabled core proxy state (%w) and restart Caddy (%v)", err, upErr)
 			}
-			if probeErr := m.probe(context.Background()); probeErr != nil {
+			if probeErr := m.probe(rbCtx); probeErr != nil {
 				slog.Error("Caddy failed readiness after disable state save failure; falling back to built-in proxy", "error", probeErr)
-				_ = m.runCmd(context.Background(), dir, "down")
+				if downErr := m.runCmd(rbCtx, dir, "down"); downErr != nil {
+					slog.Warn("could not stop failed Caddy rollback", "error", downErr)
+				}
 				m.rollbackGoProxy()
 				return fmt.Errorf("persist disabled core proxy state (%w) and verify Caddy (%v)", err, probeErr)
 			}
@@ -272,23 +317,39 @@ func (m *Manager) EnableSSO(ctx context.Context, bootstrapEmail, bootstrapPasswo
 		m.mu.Unlock()
 		return fmt.Errorf("create SSO data dir %s: %w", dataSubdir, err)
 	}
-	email := strings.TrimSpace(bootstrapEmail)
-	if email == "" {
-		email = "admin@localhost"
+	email, err := ValidateBootstrapEmail(bootstrapEmail)
+	if err != nil {
+		m.mu.Unlock()
+		return err
+	}
+	trimmedHash, err := ValidateBootstrapPasswordHash(bootstrapPasswordHash)
+	if err != nil {
+		m.mu.Unlock()
+		return err
 	}
 	pwLine := ""
-	if trimmedHash := strings.TrimSpace(bootstrapPasswordHash); trimmedHash != "" {
+	if trimmedHash != "" {
 		pwLine = "password_argon2id = '" + trimmedHash + "'"
 	}
-	if _, err := PrepareCoreApp(dir, manifest, snap.ServerName, map[string]string{
+	// Preserve an already-provisioned config.toml during restart reconciliation so custom
+	// bootstrap emails and password settings are never overwritten with empty defaults.
+	var skipExisting map[string]bool
+	if strings.TrimSpace(bootstrapEmail) == "" && trimmedHash == "" {
+		skipExisting = map[string]bool{"config.toml": true}
+	}
+	if _, err := prepareCoreApp(dir, manifest, snap.ServerName, map[string]string{
 		"HOMESTEAD_BOOTSTRAP_EMAIL":         email,
 		"HOMESTEAD_BOOTSTRAP_PASSWORD_LINE": pwLine,
-	}); err != nil {
+	}, skipExisting); err != nil {
 		m.mu.Unlock()
 		return err
 	}
 	if err := m.runCmd(ctx, dir, "up", "-d"); err != nil {
-		_ = m.runCmd(context.Background(), dir, "down")
+		rbCtx, rbCancel := context.WithTimeout(context.Background(), coreRollbackTimeout)
+		if downErr := m.runCmd(rbCtx, dir, "down"); downErr != nil {
+			slog.Warn("could not stop SSO container during enable rollback", "error", downErr)
+		}
+		rbCancel()
 		m.mu.Unlock()
 		return err
 	}
@@ -298,7 +359,11 @@ func (m *Manager) EnableSSO(ctx context.Context, bootstrapEmail, bootstrapPasswo
 		SSOEnabled: &enabled,
 		SSOAppID:   &appID,
 	}); err != nil {
-		_ = m.runCmd(context.Background(), dir, "down")
+		rbCtx, rbCancel := context.WithTimeout(context.Background(), coreRollbackTimeout)
+		if downErr := m.runCmd(rbCtx, dir, "down"); downErr != nil {
+			slog.Warn("could not stop SSO container after state save failure", "error", downErr)
+		}
+		rbCancel()
 		m.mu.Unlock()
 		return fmt.Errorf("persist sso_enabled state: %w", err)
 	}
@@ -329,7 +394,10 @@ func (m *Manager) DisableSSO(ctx context.Context, removeContainer bool) error {
 	enabled := false
 	if _, err := m.state.UpdateCoreProxy(system.CoreProxyPatch{SSOEnabled: &enabled}); err != nil {
 		if stopped {
-			if upErr := m.runCmd(context.Background(), dir, "up", "-d"); upErr != nil {
+			rbCtx, rbCancel := context.WithTimeout(context.Background(), coreRollbackTimeout)
+			upErr := m.runCmd(rbCtx, dir, "up", "-d")
+			rbCancel()
+			if upErr != nil {
 				m.mu.Unlock()
 				return fmt.Errorf("persist sso_enabled=false (%w) and restart SSO (%v)", err, upErr)
 			}

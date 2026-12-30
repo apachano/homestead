@@ -138,15 +138,6 @@ func RenderCaddyfile(state system.State, apiAddr string) string {
 		target := net.JoinHostPort("127.0.0.1", strconv.Itoa(route.Port))
 		writeSubpathHandle(&b, route.Path, target, ssoEnabled && route.RequireSSO, ssoAddr, ssoURI, ssoHeaders)
 	}
-	if ssoEnabled {
-		b.WriteString("\thandle /api/auth/sso/login {\n")
-		writeForwardAuth(&b, ssoAddr, ssoURI, ssoHeaders, "\t\t")
-		fmt.Fprintf(&b, "\t\treverse_proxy %s {\n", apiTarget)
-		b.WriteString("\t\t\theader_up X-Real-IP {remote_host}\n")
-		b.WriteString("\t\t\theader_up X-Forwarded-Proto {scheme}\n")
-		b.WriteString("\t\t}\n")
-		b.WriteString("\t}\n")
-	}
 	fmt.Fprintf(&b, "\treverse_proxy %s {\n", apiTarget)
 	b.WriteString("\t\theader_up X-Real-IP {remote_host}\n")
 	b.WriteString("\t\theader_up X-Forwarded-Proto {scheme}\n")

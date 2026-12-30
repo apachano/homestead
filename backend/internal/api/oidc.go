@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -49,6 +50,7 @@ type oidcDiscovery struct {
 
 type oidcTokenResponse struct {
 	AccessToken string `json:"access_token"`
+	IDToken     string `json:"id_token"`
 	Error       string `json:"error"`
 }
 
@@ -60,8 +62,37 @@ type oidcUserinfo struct {
 	Roles             []string `json:"roles"`
 }
 
+// isBlockedOIDCHost reports whether host resolves to loopback, link-local, or unspecified addresses.
+func isBlockedOIDCHost(host string) bool {
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		return ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified()
+	}
+	return false
+}
+
+// validateExternalOIDCEndpoint verifies scheme, host, SSRF guard, and same-origin match against issuer.
+func validateExternalOIDCEndpoint(rawURL string, issuer *url.URL, allowInsecure bool) error {
+	parsed, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || parsed.Host == "" {
+		return fmt.Errorf("invalid OIDC endpoint URL")
+	}
+	if parsed.Scheme != "https" && !(parsed.Scheme == "http" && allowInsecure) {
+		return fmt.Errorf("OIDC endpoint must use https://")
+	}
+	if !strings.EqualFold(parsed.Scheme, issuer.Scheme) || !strings.EqualFold(parsed.Host, issuer.Host) {
+		return fmt.Errorf("OIDC endpoint origin must match issuer_url")
+	}
+	if isBlockedOIDCHost(parsed.Hostname()) && !allowInsecure {
+		return fmt.Errorf("OIDC endpoint host is blocked")
+	}
+	return nil
+}
+
 // oidcHTTPClient returns an HTTP client that trusts system CAs plus Caddy's local root CA when present.
-func (router *Router) oidcHTTPClient() *http.Client {
+func (router *Router) oidcHTTPClient(allowInsecure bool) *http.Client {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	if router.coreManager != nil {
 		if caPEM, err := router.coreManager.ReadRootCA(); err == nil && len(caPEM) > 0 {
@@ -73,7 +104,22 @@ func (router *Router) oidcHTTPClient() *http.Client {
 			transport.TLSClientConfig = &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}
 		}
 	}
-	return &http.Client{Timeout: 10 * time.Second, Transport: transport}
+	return &http.Client{
+		Timeout:   10 * time.Second,
+		Transport: transport,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 5 {
+				return fmt.Errorf("too many OIDC redirects")
+			}
+			if req.URL.Scheme != "https" && !(req.URL.Scheme == "http" && allowInsecure) {
+				return fmt.Errorf("blocked insecure OIDC redirect")
+			}
+			if isBlockedOIDCHost(req.URL.Hostname()) && !allowInsecure {
+				return fmt.Errorf("blocked OIDC redirect to internal host")
+			}
+			return nil
+		},
+	}
 }
 
 // resolveOIDCConfig resolves standard OIDC settings from either the bundled Rauthy manifest
@@ -122,11 +168,21 @@ func (router *Router) resolveOIDCConfig(ctx context.Context) (oidcRuntimeConfig,
 			return oidcRuntimeConfig{}, fmt.Errorf("external OIDC issuer_url and client_id are not configured")
 		}
 		issuer := strings.TrimRight(strings.TrimSpace(ext.IssuerURL), "/")
+		parsedIssuer, parseErr := url.Parse(issuer)
+		if parseErr != nil || parsedIssuer.Host == "" {
+			return oidcRuntimeConfig{}, fmt.Errorf("external OIDC issuer_url is invalid")
+		}
+		if parsedIssuer.Scheme != "https" && !(parsedIssuer.Scheme == "http" && ext.AllowInsecure) {
+			return oidcRuntimeConfig{}, fmt.Errorf("external OIDC issuer_url must use https:// unless allow_insecure is enabled")
+		}
+		if isBlockedOIDCHost(parsedIssuer.Hostname()) && !ext.AllowInsecure {
+			return oidcRuntimeConfig{}, fmt.Errorf("external OIDC issuer_url cannot target loopback or link-local addresses")
+		}
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, issuer+"/.well-known/openid-configuration", nil)
 		if err != nil {
 			return oidcRuntimeConfig{}, err
 		}
-		resp, err := router.oidcHTTPClient().Do(req)
+		resp, err := router.oidcHTTPClient(ext.AllowInsecure).Do(req)
 		if err != nil {
 			return oidcRuntimeConfig{}, fmt.Errorf("fetch OIDC discovery: %w", err)
 		}
@@ -141,6 +197,11 @@ func (router *Router) resolveOIDCConfig(ctx context.Context) (oidcRuntimeConfig,
 		if disc.AuthorizationEndpoint == "" || disc.TokenEndpoint == "" || disc.UserinfoEndpoint == "" {
 			return oidcRuntimeConfig{}, fmt.Errorf("OIDC discovery document is missing required endpoints")
 		}
+		for _, ep := range []string{disc.AuthorizationEndpoint, disc.TokenEndpoint, disc.UserinfoEndpoint} {
+			if err := validateExternalOIDCEndpoint(ep, parsedIssuer, ext.AllowInsecure); err != nil {
+				return oidcRuntimeConfig{}, err
+			}
+		}
 		group := strings.TrimSpace(ext.ManagerGroup)
 		if group == "" {
 			group = system.DefaultManagerGroup
@@ -152,7 +213,7 @@ func (router *Router) resolveOIDCConfig(ctx context.Context) (oidcRuntimeConfig,
 			userinfoURL:   disc.UserinfoEndpoint,
 			clientID:      strings.TrimSpace(ext.ClientID),
 			clientSecret:  strings.TrimSpace(ext.ClientSecret),
-			managerGroups: []string{group, "admins"},
+			managerGroups: []string{group},
 		}, nil
 
 	default:
@@ -206,11 +267,16 @@ func (router *Router) handleAuthOIDCLogin(w http.ResponseWriter, r *http.Request
 		writeInternalError(w, err)
 		return
 	}
+	nonce, err := randomURLToken(24)
+	if err != nil {
+		writeInternalError(w, err)
+		return
+	}
 	sum := sha256.Sum256([]byte(verifier))
 	challenge := base64.RawURLEncoding.EncodeToString(sum[:])
 	callbackURL := router.oidcCallbackURL(r)
 
-	cookieVal := stateVal + "|" + verifier + "|" + base64.RawURLEncoding.EncodeToString([]byte(callbackURL))
+	cookieVal := stateVal + "|" + verifier + "|" + nonce + "|" + base64.RawURLEncoding.EncodeToString([]byte(callbackURL))
 	cookie := &http.Cookie{
 		Name:     oidcCookieName,
 		Value:    cookieVal,
@@ -233,6 +299,7 @@ func (router *Router) handleAuthOIDCLogin(w http.ResponseWriter, r *http.Request
 	q.Set("redirect_uri", callbackURL)
 	q.Set("scope", oidcScopes)
 	q.Set("state", stateVal)
+	q.Set("nonce", nonce)
 	q.Set("code_challenge", challenge)
 	q.Set("code_challenge_method", "S256")
 	authURL.RawQuery = q.Encode()
@@ -278,13 +345,14 @@ func (router *Router) handleAuthOIDCCallback(w http.ResponseWriter, r *http.Requ
 		writeServiceError(w, http.StatusBadRequest, "missing OIDC session state cookie; please try signing in again")
 		return
 	}
-	parts := strings.SplitN(c.Value, "|", 3)
-	if len(parts) != 3 || subtle.ConstantTimeCompare([]byte(parts[0]), []byte(gotState)) != 1 {
+	parts := strings.SplitN(c.Value, "|", 4)
+	if len(parts) != 4 || subtle.ConstantTimeCompare([]byte(parts[0]), []byte(gotState)) != 1 {
 		writeServiceError(w, http.StatusUnauthorized, "invalid OIDC state parameter")
 		return
 	}
 	verifier := parts[1]
-	callbackBytes, err := base64.RawURLEncoding.DecodeString(parts[2])
+	expectedNonce := parts[2]
+	callbackBytes, err := base64.RawURLEncoding.DecodeString(parts[3])
 	if err != nil {
 		writeServiceError(w, http.StatusBadRequest, "invalid OIDC callback state")
 		return
@@ -296,6 +364,8 @@ func (router *Router) handleAuthOIDCCallback(w http.ResponseWriter, r *http.Requ
 		writeServiceError(w, http.StatusBadGateway, err.Error())
 		return
 	}
+	coreSettings := system.NormalizeCoreProxy(router.state.Snapshot().Settings.CoreProxy)
+	allowInsecure := coreSettings.AuthProvider == system.AuthProviderExternal && coreSettings.ExternalSSO != nil && coreSettings.ExternalSSO.AllowInsecure
 
 	form := url.Values{}
 	form.Set("grant_type", "authorization_code")
@@ -312,7 +382,7 @@ func (router *Router) handleAuthOIDCCallback(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	tokenReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	tokenResp, err := router.oidcHTTPClient().Do(tokenReq)
+	tokenResp, err := router.oidcHTTPClient(allowInsecure).Do(tokenReq)
 	if err != nil {
 		slog.Warn("OIDC token exchange failed", "error", err)
 		writeServiceError(w, http.StatusBadGateway, "could not exchange authorization code with SSO provider")
@@ -328,6 +398,14 @@ func (router *Router) handleAuthOIDCCallback(w http.ResponseWriter, r *http.Requ
 		writeServiceError(w, http.StatusUnauthorized, "SSO token exchange was rejected")
 		return
 	}
+	// Validate ID token nonce/issuer/audience/expiration when returned (userinfo fetched over the
+	// validated TLS channel remains authoritative for identity and group claims).
+	if tok.IDToken != "" {
+		if err := validateIDTokenClaims(tok.IDToken, cfg.issuerURL, cfg.clientID, expectedNonce); err != nil {
+			writeServiceError(w, http.StatusUnauthorized, err.Error())
+			return
+		}
+	}
 
 	userReq, err := http.NewRequestWithContext(r.Context(), http.MethodGet, cfg.userinfoURL, nil)
 	if err != nil {
@@ -335,7 +413,7 @@ func (router *Router) handleAuthOIDCCallback(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	userReq.Header.Set("Authorization", "Bearer "+tok.AccessToken)
-	userResp, err := router.oidcHTTPClient().Do(userReq)
+	userResp, err := router.oidcHTTPClient(allowInsecure).Do(userReq)
 	if err != nil {
 		slog.Warn("OIDC userinfo request failed", "error", err)
 		writeServiceError(w, http.StatusBadGateway, "could not fetch user identity from SSO provider")
@@ -369,6 +447,53 @@ func (router *Router) handleAuthOIDCCallback(w http.ResponseWriter, r *http.Requ
 	}
 	router.setSessionCookie(w, r, token)
 	http.Redirect(w, r, "/", http.StatusFound)
+}
+
+// validateIDTokenClaims checks issuer, audience, expiry, and nonce on a JWT id_token payload
+// returned directly from the validated token_endpoint.
+func validateIDTokenClaims(rawJWT, expectedIssuer, expectedAudience, expectedNonce string) error {
+	segments := strings.Split(rawJWT, ".")
+	if len(segments) != 3 {
+		return fmt.Errorf("invalid OIDC id_token format")
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(segments[1])
+	if err != nil {
+		return fmt.Errorf("invalid OIDC id_token encoding")
+	}
+	var claims struct {
+		Iss   string `json:"iss"`
+		Aud   any    `json:"aud"`
+		Exp   int64  `json:"exp"`
+		Nonce string `json:"nonce"`
+	}
+	if err := json.Unmarshal(payload, &claims); err != nil {
+		return fmt.Errorf("invalid OIDC id_token payload")
+	}
+	if strings.TrimRight(claims.Iss, "/") != strings.TrimRight(expectedIssuer, "/") {
+		return fmt.Errorf("OIDC id_token issuer mismatch")
+	}
+	audMatch := false
+	switch aud := claims.Aud.(type) {
+	case string:
+		audMatch = aud == expectedAudience
+	case []any:
+		for _, item := range aud {
+			if s, ok := item.(string); ok && s == expectedAudience {
+				audMatch = true
+				break
+			}
+		}
+	}
+	if !audMatch {
+		return fmt.Errorf("OIDC id_token audience mismatch")
+	}
+	if claims.Exp <= time.Now().Unix() {
+		return fmt.Errorf("OIDC id_token has expired")
+	}
+	if subtle.ConstantTimeCompare([]byte(claims.Nonce), []byte(expectedNonce)) != 1 {
+		return fmt.Errorf("OIDC id_token nonce mismatch")
+	}
+	return nil
 }
 
 func hasAnyClaim(actual, allowed []string) bool {

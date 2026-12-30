@@ -80,6 +80,8 @@ export function SecurityCorePanel(props: SecurityCorePanelProps): JSX.Element {
   const [extIssuerURL, setExtIssuerURL] = createSignal('');
   const [extClientID, setExtClientID] = createSignal('');
   const [extClientSecret, setExtClientSecret] = createSignal('');
+  const [extHasClientSecret, setExtHasClientSecret] = createSignal(false);
+  const [extAllowInsecure, setExtAllowInsecure] = createSignal(false);
   const [extAddr, setExtAddr] = createSignal('');
   const [extURI, setExtURI] = createSignal('/api/authz/forward-auth');
   const [extPortalURL, setExtPortalURL] = createSignal('');
@@ -93,7 +95,10 @@ export function SecurityCorePanel(props: SecurityCorePanelProps): JSX.Element {
     setCoreStatus(next);
     setExtIssuerURL(next.core_proxy.external_sso?.issuer_url ?? '');
     setExtClientID(next.core_proxy.external_sso?.client_id ?? '');
-    setExtClientSecret(next.core_proxy.external_sso?.client_secret ?? '');
+    // Write-only: API redacts client_secret and exposes has_client_secret instead.
+    setExtClientSecret('');
+    setExtHasClientSecret(next.core_proxy.external_sso?.has_client_secret === true);
+    setExtAllowInsecure(next.core_proxy.external_sso?.allow_insecure === true);
     setExtAddr(next.core_proxy.external_sso?.forward_auth_addr ?? '');
     setExtURI(next.core_proxy.external_sso?.forward_auth_uri ?? '/api/authz/forward-auth');
     setExtPortalURL(next.core_proxy.external_sso?.admin_portal_url ?? '');
@@ -268,6 +273,7 @@ export function SecurityCorePanel(props: SecurityCorePanelProps): JSX.Element {
 
   const handleSaveExternalSSO = async (event: SubmitEvent): Promise<void> => {
     event.preventDefault();
+    const secret = extClientSecret().trim();
     await runCoreAction(
       () =>
         updateCoreModes({
@@ -275,7 +281,8 @@ export function SecurityCorePanel(props: SecurityCorePanelProps): JSX.Element {
           external_sso: {
             issuer_url: extIssuerURL().trim(),
             client_id: extClientID().trim(),
-            client_secret: extClientSecret().trim(),
+            ...(secret ? { client_secret: secret } : {}),
+            allow_insecure: extAllowInsecure(),
             forward_auth_addr: extAddr().trim(),
             forward_auth_uri: extURI().trim() || '/api/authz/forward-auth',
             admin_portal_url: extPortalURL().trim(),
@@ -850,12 +857,25 @@ export function SecurityCorePanel(props: SecurityCorePanelProps): JSX.Element {
                         <input
                           id="ext-oidc-client-secret"
                           type="password"
-                          autocomplete="off"
+                          autocomplete="new-password"
+                          placeholder={
+                            extHasClientSecret() ? 'Configured — leave blank to keep' : ''
+                          }
                           value={extClientSecret()}
                           disabled={busy()}
                           onInput={(event) => setExtClientSecret(event.currentTarget.value)}
                         />
                       </div>
+                      <label class={styles.checkboxRow}>
+                        <input
+                          id="ext-oidc-allow-insecure"
+                          type="checkbox"
+                          checked={extAllowInsecure()}
+                          disabled={busy()}
+                          onChange={(event) => setExtAllowInsecure(event.currentTarget.checked)}
+                        />
+                        <span>Allow insecure HTTP issuer (trusted LAN only)</span>
+                      </label>
                       <div class={styles.field}>
                         <label for="ext-sso-addr">Forward-auth address (optional)</label>
                         <input

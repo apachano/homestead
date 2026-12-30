@@ -428,6 +428,9 @@ func (manager *Manager) Restart(ctx context.Context, id string) error {
 	if labels["com.docker.compose.project"] == "homestead" {
 		return ErrProtectedContainer
 	}
+	if manager.state.Snapshot().Settings.SafeMode && isCoreApplianceRole(labels) {
+		return ErrProtectedContainer
+	}
 	if _, err := manager.run(ctx, commandRequest{
 		timeout: 30 * time.Second, arguments: []string{"restart", "--time", "10", id},
 	}); err != nil {
@@ -672,6 +675,9 @@ func (manager *Manager) Delete(ctx context.Context, id string) (DeleteResult, er
 		defer lock.Unlock()
 	}
 	state := manager.state.Snapshot()
+	if state.Settings.SafeMode && isCoreApplianceRole(info.Labels) {
+		return DeleteResult{}, ErrProtectedContainer
+	}
 	if strings.HasPrefix(projectName, "homestead-") {
 		appName := strings.TrimPrefix(projectName, "homestead-")
 		if _, exists := state.Apps[appName]; exists && manager.isManagedAppContainer(appName, info.Labels) {
