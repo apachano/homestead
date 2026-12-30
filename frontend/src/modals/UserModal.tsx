@@ -8,6 +8,7 @@ import { getErrorMessage } from '@/utils/errors';
 import styles from './UserModal.module.css';
 
 const MANAGER_GROUP = 'homestead-managers';
+// Matches autheliaGroupPattern in backend/internal/core/authelia_users.go.
 const GROUP_NAME_PATTERN = /^[a-z0-9][a-z0-9._-]{0,31}$/;
 
 interface UserModalProps {
@@ -107,7 +108,9 @@ export function UserModal(props: UserModalProps): JSX.Element {
       setError('New password must be at least 10 characters.');
       return;
     }
-    // Intentionally save only confirmed group chips; any unconverted text in groupInput is dropped.
+    // Intentional UX contract: only confirmed group chips are saved. Any unsubmitted draft text
+    // left in groupInput without pressing Enter/Add is deliberately discarded (also stated inline
+    // in the field hint below) so saving never silently commits an unintended or half-typed group.
     const groups = [...selectedGroups()];
     if (isManager()) {
       groups.unshift(MANAGER_GROUP);

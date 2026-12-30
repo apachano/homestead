@@ -21,6 +21,8 @@ var (
 	ErrUserNotFound = errors.New("user not found")
 
 	autheliaUsernamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{1,31}$`)
+	// autheliaGroupPattern matches UserModal's GROUP_NAME_PATTERN so UI and API enforce identical rules.
+	autheliaGroupPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,31}$`)
 )
 
 type autheliaUsersFile struct {
@@ -106,7 +108,10 @@ func (m *Manager) PutAutheliaUser(req UpsertAutheliaUserRequest) (AutheliaUser, 
 	if email == "" || !strings.Contains(email, "@") || len(email) > 120 {
 		return AutheliaUser{}, fmt.Errorf("%w: a valid email address is required", ErrInvalidUser)
 	}
-	groups := normalizeGroups(req.Groups)
+	groups, err := normalizeGroups(req.Groups)
+	if err != nil {
+		return AutheliaUser{}, err
+	}
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -197,17 +202,23 @@ func writeAutheliaUsersLocked(dataDir string, db autheliaUsersFile) error {
 	return writeFileAtomic(autheliaUsersPath(dataDir), payload, 0o600)
 }
 
-func normalizeGroups(input []string) []string {
+func normalizeGroups(input []string) ([]string, error) {
 	seen := make(map[string]bool)
 	out := make([]string, 0, len(input))
 	for _, g := range input {
 		trimmed := strings.ToLower(strings.TrimSpace(g))
-		if trimmed == "" || len(trimmed) > 32 || seen[trimmed] {
+		if trimmed == "" {
+			continue
+		}
+		if !autheliaGroupPattern.MatchString(trimmed) {
+			return nil, fmt.Errorf("%w: group %q must be 1-32 lowercase letters, numbers, dots, underscores, or hyphens", ErrInvalidUser, trimmed)
+		}
+		if seen[trimmed] {
 			continue
 		}
 		seen[trimmed] = true
 		out = append(out, trimmed)
 	}
 	sort.Strings(out)
-	return out
+	return out, nil
 }

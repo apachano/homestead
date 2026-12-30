@@ -35,6 +35,18 @@ func TestAutheliaUserManagement(t *testing.T) {
 	}); !errors.Is(err, ErrInvalidUser) {
 		t.Fatalf("expected ErrInvalidUser for short password, got %v", err)
 	}
+	if _, err := m.PutAutheliaUser(UpsertAutheliaUserRequest{
+		Username: "alice", Email: "alice@homestead.local", Password: "valid-password-123",
+		Groups: []string{"bad group!"},
+	}); !errors.Is(err, ErrInvalidUser) {
+		t.Fatalf("expected ErrInvalidUser for invalid group name, got %v", err)
+	}
+	if _, err := m.PutAutheliaUser(UpsertAutheliaUserRequest{
+		Username: "alice", Email: "alice@homestead.local", Password: "valid-password-123",
+		Groups: []string{strings.Repeat("g", 33)},
+	}); !errors.Is(err, ErrInvalidUser) {
+		t.Fatalf("expected ErrInvalidUser for >32 char group name, got %v", err)
+	}
 
 	// Valid create writes 0600 YAML with Argon2id hash and never exposes hash in List/Put.
 	user, err := m.PutAutheliaUser(UpsertAutheliaUserRequest{
