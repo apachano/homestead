@@ -238,11 +238,84 @@ type State struct {
 	ImportedProjects map[string]ImportedProject `json:"imported_projects"`
 }
 
+// pendingChange stores the latest queued change notification awaiting delivery.
+type pendingChange struct {
+	seq      uint64
+	snap     State
+	callback func(State)
+}
+
 // StateStore provides synchronized, atomic state persistence.
 type StateStore struct {
-	path  string
-	mutex sync.RWMutex
-	state State
+	path                string
+	mutex               sync.RWMutex
+	notifyMu            sync.Mutex
+	notifying           bool
+	pendingNotify       *pendingChange
+	lastQueuedVersion   uint64
+	lastNotifiedVersion uint64
+	state               State
+	version             uint64
+	onChange            func(State)
+}
+
+// SetOnChange registers a callback invoked serially with the exact mutation
+// snapshot after every successful state mutation (outside the store lock).
+func (store *StateStore) SetOnChange(fn func(State)) {
+	store.mutex.Lock()
+	store.onChange = fn
+	store.mutex.Unlock()
+}
+
+// snapshotLocked clones the current state; callers must hold store.mutex.
+func (store *StateStore) snapshotLocked() State {
+	result := State{
+		SchemaVersion:    store.state.SchemaVersion,
+		ServerName:       store.state.ServerName,
+		IsConfigured:     store.state.IsConfigured,
+		UpdateChannel:    store.state.UpdateChannel,
+		Settings:         store.state.Settings,
+		Apps:             make(map[string]AppRecord, len(store.state.Apps)),
+		ImportedProjects: make(map[string]ImportedProject, len(store.state.ImportedProjects)),
+	}
+	for name, app := range store.state.Apps {
+		result.Apps[name] = app
+	}
+	for projectName, project := range store.state.ImportedProjects {
+		result.ImportedProjects[projectName] = project
+	}
+	return result
+}
+
+// notifyChange delivers captured snapshots serially in monotonic mutation order without
+// holding store.mutex or notifyMu while running the callback, making reentrant mutations
+// inside callbacks deadlock-free.
+func (store *StateStore) notifyChange(seq uint64, snap State, callback func(State)) {
+	if callback == nil {
+		return
+	}
+	store.notifyMu.Lock()
+	if seq <= store.lastQueuedVersion {
+		store.notifyMu.Unlock()
+		return
+	}
+	store.lastQueuedVersion = seq
+	store.pendingNotify = &pendingChange{seq: seq, snap: snap, callback: callback}
+	if store.notifying {
+		store.notifyMu.Unlock()
+		return
+	}
+	store.notifying = true
+	for store.pendingNotify != nil {
+		next := store.pendingNotify
+		store.pendingNotify = nil
+		store.lastNotifiedVersion = next.seq
+		store.notifyMu.Unlock()
+		next.callback(next.snap)
+		store.notifyMu.Lock()
+	}
+	store.notifying = false
+	store.notifyMu.Unlock()
 }
 
 // NewStateStore loads state or creates the default state.
@@ -309,22 +382,7 @@ func NewStateStore(path string) (*StateStore, error) {
 func (store *StateStore) Snapshot() State {
 	store.mutex.RLock()
 	defer store.mutex.RUnlock()
-	result := State{
-		SchemaVersion:    store.state.SchemaVersion,
-		ServerName:       store.state.ServerName,
-		IsConfigured:     store.state.IsConfigured,
-		UpdateChannel:    store.state.UpdateChannel,
-		Settings:         store.state.Settings,
-		Apps:             make(map[string]AppRecord, len(store.state.Apps)),
-		ImportedProjects: make(map[string]ImportedProject, len(store.state.ImportedProjects)),
-	}
-	for name, app := range store.state.Apps {
-		result.Apps[name] = app
-	}
-	for projectName, project := range store.state.ImportedProjects {
-		result.ImportedProjects[projectName] = project
-	}
-	return result
+	return store.snapshotLocked()
 }
 
 // UpdateSettings validates and atomically persists partial settings updates, reverting on failure.
@@ -333,7 +391,6 @@ func (store *StateStore) UpdateSettings(patch SettingsPatch) (State, error) {
 		return State{}, err
 	}
 	store.mutex.Lock()
-	defer store.mutex.Unlock()
 	prevName := store.state.ServerName
 	prevConfigured := store.state.IsConfigured
 	prevChannel := store.state.UpdateChannel
@@ -371,15 +428,16 @@ func (store *StateStore) UpdateSettings(patch SettingsPatch) (State, error) {
 		store.state.UpdateChannel = prevChannel
 		store.state.Settings = prevSettings
 		store.state.SchemaVersion = prevSchema
+		store.mutex.Unlock()
 		return State{}, err
 	}
-	return State{
-		SchemaVersion: store.state.SchemaVersion,
-		ServerName:    store.state.ServerName,
-		IsConfigured:  store.state.IsConfigured,
-		UpdateChannel: store.state.UpdateChannel,
-		Settings:      store.state.Settings,
-	}, nil
+	store.version++
+	seq := store.version
+	snap := store.snapshotLocked()
+	cb := store.onChange
+	store.mutex.Unlock()
+	store.notifyChange(seq, snap, cb)
+	return snap, nil
 }
 
 // UpdateCoreProxy atomically updates core proxy ownership state, reverting on save failure.
@@ -426,7 +484,6 @@ func (store *StateStore) SetUpdateChannel(channel string) error {
 // PutApp persists an application record.
 func (store *StateStore) PutApp(name string, app AppRecord) error {
 	store.mutex.Lock()
-	defer store.mutex.Unlock()
 	previous, existed := store.state.Apps[name]
 	store.state.Apps[name] = app
 	if err := store.saveLocked(store.state); err != nil {
@@ -435,24 +492,38 @@ func (store *StateStore) PutApp(name string, app AppRecord) error {
 		} else {
 			delete(store.state.Apps, name)
 		}
+		store.mutex.Unlock()
 		return err
 	}
+	store.version++
+	seq := store.version
+	snap := store.snapshotLocked()
+	cb := store.onChange
+	store.mutex.Unlock()
+	store.notifyChange(seq, snap, cb)
 	return nil
 }
 
 // DeleteApp removes an application record.
 func (store *StateStore) DeleteApp(name string) error {
 	store.mutex.Lock()
-	defer store.mutex.Unlock()
 	previous, exists := store.state.Apps[name]
 	if !exists {
+		store.mutex.Unlock()
 		return ErrNotFound
 	}
 	delete(store.state.Apps, name)
 	if err := store.saveLocked(store.state); err != nil {
 		store.state.Apps[name] = previous
+		store.mutex.Unlock()
 		return err
 	}
+	store.version++
+	seq := store.version
+	snap := store.snapshotLocked()
+	cb := store.onChange
+	store.mutex.Unlock()
+	store.notifyChange(seq, snap, cb)
 	return nil
 }
 

@@ -19,6 +19,7 @@ import (
 	"homestead/internal/compose"
 	"homestead/internal/config"
 	"homestead/internal/docker"
+	"homestead/internal/mdns"
 	"homestead/internal/system"
 	"homestead/internal/updater"
 )
@@ -56,6 +57,17 @@ func main() {
 
 	manager := compose.NewManager(cfg, stateStore)
 	manager.RecoverStuckStates()
+	var mdnsServer *mdns.Server
+	if cfg.MDNSEnabled {
+		started, mdnsErr := mdns.Start(cfg.MDNSInterface, stateStore.Snapshot())
+		if mdnsErr != nil {
+			slog.Warn("could not start mDNS responder; continuing without .local broadcasts", "error", mdnsErr)
+		} else {
+			mdnsServer = started
+			stateStore.SetOnChange(mdnsServer.SyncState)
+			slog.Info("mDNS responder started", "interface", mdnsServer.InterfaceName(), "hostnames", mdnsServer.Hostnames())
+		}
+	}
 	lanAccess := api.NewLANAccess(cfg, nil)
 	router, err := api.NewRouter(cfg, stateStore, manager, lanAccess)
 	if err != nil {
@@ -144,6 +156,9 @@ func main() {
 	defer cancel()
 	_ = server.Shutdown(shutdownCtx)
 	_ = proxy.Shutdown(shutdownCtx)
+	if mdnsServer != nil {
+		_ = mdnsServer.Shutdown()
+	}
 	if err := manager.Wait(shutdownCtx); err != nil {
 		slog.Warn("timed out waiting for background compose operations", "error", err)
 	}
