@@ -52,6 +52,9 @@ func ValidateRoute(route Route) error {
 			return fmt.Errorf("%w: route path must be empty, /, or a safe relative path starting with /", ErrInvalidInput)
 		}
 	}
+	if host == "" && NormalizeRoutePath(path) == "" {
+		return fmt.Errorf("%w: route on the server host requires a subpath (e.g. /app) so it does not shadow Homestead Manager", ErrInvalidInput)
+	}
 	if route.Port < 1 || route.Port > 65535 {
 		return fmt.Errorf("%w: route port must be between 1 and 65535", ErrInvalidInput)
 	}

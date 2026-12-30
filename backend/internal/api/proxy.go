@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httputil"
@@ -161,6 +162,10 @@ func matchRoute(state system.State, hostLabel, requestPath string) (string, syst
 				continue
 			}
 			rPath := system.NormalizeRoutePath(route.Path)
+			if rHost == "" && rPath == "" {
+				slog.Warn("skipping app route targeting server host root", "app", name, "port", route.Port)
+				continue
+			}
 			if rPath != "" && requestPath != rPath && !strings.HasPrefix(requestPath, rPath+"/") {
 				continue
 			}
@@ -175,6 +180,11 @@ func matchRoute(state system.State, hostLabel, requestPath string) (string, syst
 }
 
 func (proxy *Proxy) forwardToRoute(w http.ResponseWriter, r *http.Request, appName string, route system.Route) {
+	// Fail closed in plain-HTTP fallback mode because Caddy forward-auth is not running.
+	if route.RequireSSO {
+		writeServiceError(w, http.StatusServiceUnavailable, "app "+appName+" requires SSO; re-enable the Caddy reverse proxy to access it")
+		return
+	}
 	target, err := url.Parse("http://127.0.0.1:" + strconv.Itoa(route.Port))
 	if err != nil {
 		writeServiceError(w, http.StatusBadGateway, "invalid app route")

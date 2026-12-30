@@ -367,6 +367,8 @@ func (router *Router) handleUpdateCoreModes(w http.ResponseWriter, r *http.Reque
 // coreProxyRestorePatch builds a patch restoring a prior CoreProxySettings snapshot.
 func coreProxyRestorePatch(prev system.CoreProxySettings) system.CoreProxyPatch {
 	patch := system.CoreProxyPatch{
+		Enabled:            &prev.Enabled,
+		AutheliaEnabled:    &prev.AutheliaEnabled,
 		ProxyMode:          &prev.ProxyMode,
 		AuthProvider:       &prev.AuthProvider,
 		TrustLoopbackProxy: &prev.TrustLoopbackProxy,

@@ -109,3 +109,22 @@ func TestRenderCaddyfileExplicitAndInternalOnlyRoutes(t *testing.T) {
 		}
 	}
 }
+
+func TestValidateRouteRejectsServerHostRoot(t *testing.T) {
+	for _, bad := range []system.Route{
+		{Host: "", Path: "", Port: 8080, Enabled: true},
+		{Host: "", Path: "/", Port: 8080, Enabled: true},
+	} {
+		if err := system.ValidateRoute(bad); err == nil {
+			t.Fatalf("expected error for server-host root route %+v", bad)
+		}
+	}
+	for _, ok := range []system.Route{
+		{Host: "", Path: "/docs", Port: 8080, Enabled: true},
+		{Host: "docs", Path: "", Port: 8080, Enabled: true},
+	} {
+		if err := system.ValidateRoute(ok); err != nil {
+			t.Fatalf("unexpected error for valid route %+v: %v", ok, err)
+		}
+	}
+}

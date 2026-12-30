@@ -457,3 +457,42 @@ func TestCoreModeSwitchDetachesFromRequestContext(t *testing.T) {
 		t.Fatalf("expected ProxyMode=builtin persisted, got %q", got)
 	}
 }
+
+type statefulDisableProxyManager struct {
+	*fakeCoreProxyManager
+	store *system.StateStore
+}
+
+func (m *statefulDisableProxyManager) DisableWithAction(_ context.Context, _, _ bool) error {
+	m.disabled++
+	disabled := false
+	_, err := m.store.UpdateCoreProxy(system.CoreProxyPatch{Enabled: &disabled})
+	return err
+}
+
+func TestCoreModeRollbackRestoresEnabled(t *testing.T) {
+	router, _ := newSettingsTestRouter(t, false)
+	safeOff := false
+	if _, err := router.state.UpdateSettings(system.SettingsPatch{SafeMode: &safeOff}); err != nil {
+		t.Fatal(err)
+	}
+	fake := &statefulDisableProxyManager{
+		fakeCoreProxyManager: &fakeCoreProxyManager{disableAutheliaErr: errors.New("authelia stop failed")},
+		store:                router.state,
+	}
+	router.ConfigureCore(fake)
+
+	req := httptest.NewRequest(http.MethodPost, "/api/core/modes", bytes.NewBufferString(`{"proxy_mode":"builtin","auth_provider":"none"}`))
+	req.Host = "localhost:8080"
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusBadGateway {
+		t.Fatalf("expected 502 when DisableAuthelia fails, got %d: %s", rec.Code, rec.Body.String())
+	}
+	got := router.state.Snapshot().Settings.CoreProxy
+	if !got.Enabled || got.ProxyMode != system.ProxyModeCaddy || !got.AutheliaEnabled || got.AuthProvider != system.AuthProviderAuthelia {
+		t.Fatalf("expected Enabled, AutheliaEnabled, ProxyMode, and AuthProvider restored after rollback, got %+v", got)
+	}
+}

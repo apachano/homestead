@@ -3,6 +3,7 @@ package core
 
 import (
 	"fmt"
+	"log/slog"
 	"net"
 	"path/filepath"
 	"sort"
@@ -96,9 +97,14 @@ func RenderCaddyfile(state system.State, apiAddr string) string {
 			if host == serverName {
 				host = ""
 			}
+			path := system.NormalizeRoutePath(route.Path)
+			if host == "" && path == "" {
+				slog.Warn("skipping app route targeting server host root", "app", name, "port", route.Port)
+				continue
+			}
 			routesByHost[host] = append(routesByHost[host], system.Route{
 				Host:       host,
-				Path:       system.NormalizeRoutePath(route.Path),
+				Path:       path,
 				Port:       route.Port,
 				RequireSSO: route.RequireSSO,
 				Enabled:    true,
