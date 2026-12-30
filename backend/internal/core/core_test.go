@@ -49,6 +49,9 @@ func TestRenderCaddyfileAndComposeYAML(t *testing.T) {
 		"network_mode: host",
 		"io.appliance.managed: \"true\"",
 		"no-new-privileges:true",
+		`"/var/lib/homestead/core/Caddyfile:/etc/caddy/Caddyfile:ro"`,
+		`"/var/lib/homestead/core/caddy-data:/data"`,
+		`"/var/lib/homestead/core/caddy-config:/config"`,
 	} {
 		if !strings.Contains(composeYAML, want) {
 			t.Fatalf("Compose YAML missing %q:\n%s", want, composeYAML)
@@ -111,15 +114,28 @@ func TestManagerEnableRollbackDriftAndCA(t *testing.T) {
 		t.Fatal("SyncConfig overwrote drifted Caddyfile")
 	}
 
-	// CA reads return ErrCANotReady until present, accept public cert, and reject private key.
+	// CA reads return ErrCANotReady until present, accept public cert from disk or admin API, and reject private key.
+	m.fetchCA = nil
 	if _, err := m.ReadRootCA(); !errors.Is(err, ErrCANotReady) {
 		t.Fatalf("expected ErrCANotReady, got %v", err)
 	}
+	validCert := "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n"
+	m.fetchCA = func() ([]byte, error) { return []byte(validCert), nil }
+	gotAPICA, err := m.ReadRootCA()
+	if err != nil || string(gotAPICA) != validCert {
+		t.Fatalf("ReadRootCA() via admin API fallback = (%q, %v)", gotAPICA, err)
+	}
+	m.fetchCA = func() ([]byte, error) {
+		return []byte("-----BEGIN CERTIFICATE-----\n-----BEGIN PRIVATE KEY-----\n"), nil
+	}
+	if _, err := m.ReadRootCA(); err == nil {
+		t.Fatal("expected ReadRootCA to refuse private key material from admin API")
+	}
+	m.fetchCA = nil
 	caPath := RootCAPath(dataDir)
 	if err := os.MkdirAll(filepath.Dir(caPath), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	validCert := "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n"
 	if err := os.WriteFile(caPath, []byte(validCert), 0o644); err != nil {
 		t.Fatal(err)
 	}

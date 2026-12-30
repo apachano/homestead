@@ -147,8 +147,8 @@ func RenderComposeYAML(dataDir string) string {
 	b.WriteString("      io.appliance.managed: \"true\"\n")
 	b.WriteString("      io.appliance.role: \"core-proxy\"\n")
 	b.WriteString("    volumes:\n")
-	fmt.Fprintf(&b, "      - %q:/etc/caddy/Caddyfile:ro\n", caddyfile)
-	fmt.Fprintf(&b, "      - %q:/data\n", dataVolume)
-	fmt.Fprintf(&b, "      - %q:/config\n", configVolume)
+	fmt.Fprintf(&b, "      - %q\n", caddyfile+":/etc/caddy/Caddyfile:ro")
+	fmt.Fprintf(&b, "      - %q\n", dataVolume+":/data")
+	fmt.Fprintf(&b, "      - %q\n", configVolume+":/config")
 	return b.String()
 }

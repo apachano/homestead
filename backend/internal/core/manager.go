@@ -3,8 +3,10 @@ package core
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
@@ -34,6 +36,7 @@ type Manager struct {
 	mu       sync.Mutex
 	runCmd   CommandRunner
 	probe    ReadinessProbe
+	fetchCA  func() ([]byte, error)
 	onStopGo func(ctx context.Context) error
 	onStart  func() error
 }
@@ -41,8 +44,9 @@ type Manager struct {
 // NewManager creates a core proxy manager wired to config.DockerHost.
 func NewManager(cfg config.Config, state *system.StateStore) *Manager {
 	m := &Manager{
-		cfg:   cfg,
-		state: state,
+		cfg:     cfg,
+		state:   state,
+		fetchCA: defaultFetchRootCA,
 	}
 	m.runCmd = m.defaultRunCommand
 	m.probe = defaultReadinessProbe
@@ -227,19 +231,71 @@ func (m *Manager) SyncConfig(state system.State) {
 }
 
 // ReadRootCA reads Caddy's public root CA certificate (strictly refusing any private key material).
+// It reads from disk when accessible and falls back to Caddy's loopback admin PKI endpoint when
+// caddy-data/caddy is owned by root inside the container.
 func (m *Manager) ReadRootCA() ([]byte, error) {
 	data, err := os.ReadFile(RootCAPath(m.cfg.DataDir))
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, ErrCANotReady
-		}
+	if err == nil {
+		return validateRootCAPEM(data)
+	}
+	if !errors.Is(err, os.ErrNotExist) && !errors.Is(err, os.ErrPermission) {
 		return nil, err
 	}
+	if m.fetchCA == nil {
+		return nil, ErrCANotReady
+	}
+	apiCert, apiErr := m.fetchCA()
+	if apiErr != nil {
+		if errors.Is(apiErr, ErrCANotReady) {
+			return nil, ErrCANotReady
+		}
+		return nil, apiErr
+	}
+	return validateRootCAPEM(apiCert)
+}
+
+// validateRootCAPEM ensures the payload is a public PEM certificate with no private key material.
+func validateRootCAPEM(data []byte) ([]byte, error) {
 	text := string(data)
 	if !strings.Contains(text, "BEGIN CERTIFICATE") || strings.Contains(text, "PRIVATE KEY") {
 		return nil, fmt.Errorf("unexpected root CA file contents")
 	}
 	return data, nil
+}
+
+// defaultFetchRootCA retrieves the public local root CA certificate from Caddy's loopback admin API.
+func defaultFetchRootCA() ([]byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+CaddyAdminAddr+"/pki/ca/local", nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := (&http.Client{Timeout: 3 * time.Second}).Do(req)
+	if err != nil {
+		return nil, ErrCANotReady
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode == http.StatusNotFound {
+		return nil, ErrCANotReady
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("Caddy PKI endpoint returned status %d", resp.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	if err != nil {
+		return nil, fmt.Errorf("read Caddy PKI response: %w", err)
+	}
+	var payload struct {
+		RootCertificate string `json:"root_certificate"`
+	}
+	if err := json.Unmarshal(body, &payload); err != nil {
+		return nil, fmt.Errorf("decode Caddy PKI response: %w", err)
+	}
+	if strings.TrimSpace(payload.RootCertificate) == "" {
+		return nil, ErrCANotReady
+	}
+	return []byte(payload.RootCertificate), nil
 }
 
 // rollbackGoProxy restarts Homestead's built-in Go :80 proxy when registered.
