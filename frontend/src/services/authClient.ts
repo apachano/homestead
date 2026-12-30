@@ -4,6 +4,8 @@ import type {
   AuthStatus,
   AutheliaUser,
   CoreStatusResponse,
+  SetupAdminRequest,
+  UpdateCoreModesRequest,
   UpsertAutheliaUserRequest,
 } from '@/types/authTypes';
 import { isRecord } from '@/utils/typeGuards';
@@ -45,9 +47,13 @@ export async function getAuthStatus(): Promise<AuthStatus> {
   return (await response.json()) as AuthStatus;
 }
 
-/** Sets the initial local admin password once and creates an authenticated session. */
-export async function setupAdminPassword(password: string): Promise<AuthSession> {
-  const response = await sendAuthJSON('POST', '/api/auth/setup', { password });
+/** Sets the initial local admin password (and optional Safe Mode / Authelia manager account) once. */
+export async function setupAdminPassword(
+  passwordOrRequest: string | SetupAdminRequest,
+): Promise<AuthSession> {
+  const body =
+    typeof passwordOrRequest === 'string' ? { password: passwordOrRequest } : passwordOrRequest;
+  const response = await sendAuthJSON('POST', '/api/auth/setup', body);
   const data = (await response.json()) as { readonly session: AuthSession };
   return data.session;
 }
@@ -148,4 +154,20 @@ export async function saveAutheliaUser(request: UpsertAutheliaUserRequest): Prom
 /** Removes an Authelia household user account by username. */
 export async function deleteAutheliaUser(username: string): Promise<void> {
   await sendAuthJSON('DELETE', `/api/core/authelia/users/${encodeURIComponent(username)}`);
+}
+
+/** Atomically enables managed Caddy + Authelia (when needed) and turns Safe Mode ON. */
+export async function enableSafeMode(confirmReplaceExternal = false): Promise<CoreStatusResponse> {
+  const response = await sendAuthJSON('POST', '/api/core/safe-mode/enable', {
+    confirm_replace_external: confirmReplaceExternal,
+  });
+  return (await response.json()) as CoreStatusResponse;
+}
+
+/** Updates proxy_mode, auth_provider, and external SSO settings while Safe Mode is off. */
+export async function updateCoreModes(
+  request: UpdateCoreModesRequest,
+): Promise<CoreStatusResponse> {
+  const response = await sendAuthJSON('POST', '/api/core/modes', request);
+  return (await response.json()) as CoreStatusResponse;
 }

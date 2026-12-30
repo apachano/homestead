@@ -227,6 +227,17 @@ func main() {
 		slog.Error("could not start built-in proxy", "error", err)
 		os.Exit(1)
 	}
+	if coreSnap.AutheliaEnabled && !coreSnap.Decoupled &&
+		(coreSnap.AuthProvider == "" || coreSnap.AuthProvider == system.AuthProviderAuthelia) {
+		autheliaCtx, autheliaCancel := context.WithTimeout(ctx, 2*time.Minute)
+		autheliaErr := coreManager.EnableAuthelia(autheliaCtx)
+		autheliaCancel()
+		if autheliaErr != nil {
+			slog.Warn("could not start managed Authelia SSO service at startup", "error", autheliaErr)
+		} else {
+			slog.Info("managed Authelia SSO service reconciled at startup")
+		}
+	}
 
 	exitCode := 0
 	select {

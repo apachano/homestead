@@ -27,6 +27,11 @@ type autheliaController interface {
 	DisableAuthelia(context.Context) error
 }
 
+// coreConfigSyncer is implemented by core managers that regenerate and reload Caddy config.
+type coreConfigSyncer interface {
+	SyncConfig(system.State)
+}
+
 // autheliaUserManager manages non-root file-based Authelia household user entries.
 type autheliaUserManager interface {
 	ListAutheliaUsers() ([]core.AutheliaUser, error)
@@ -72,6 +77,18 @@ type coreDecoupleRequest struct {
 	Reason string `json:"reason"`
 }
 
+type enableSafeModeRequest struct {
+	ConfirmReplaceExternal bool `json:"confirm_replace_external"`
+}
+
+type updateCoreModesRequest struct {
+	ProxyMode          *string                   `json:"proxy_mode"`
+	AuthProvider       *string                   `json:"auth_provider"`
+	TrustLoopbackProxy *bool                     `json:"trust_loopback_proxy"`
+	ExternalSSO        *system.ExternalSSOConfig `json:"external_sso"`
+	ClearExternalSSO   bool                      `json:"clear_external_sso"`
+}
+
 // buildCoreStatusResponse snapshots persisted Safe Mode, core proxy, and auth bootstrap fields.
 func (router *Router) buildCoreStatusResponse() coreStatusResponse {
 	state := router.state.Snapshot()
@@ -114,6 +131,10 @@ func (router *Router) handleCoreEnable(w http.ResponseWriter, r *http.Request) {
 
 // handleCoreDisable stops the managed Caddy reverse proxy without deleting user containers or volumes.
 func (router *Router) handleCoreDisable(w http.ResponseWriter, r *http.Request) {
+	if router.state.Snapshot().Settings.SafeMode {
+		writeServiceError(w, http.StatusForbidden, "turn off Safe Mode before disabling Caddy")
+		return
+	}
 	if router.coreManager != nil {
 		if err := router.coreManager.Disable(r.Context()); err != nil {
 			writeServiceError(w, http.StatusBadGateway, err.Error())
@@ -174,6 +195,10 @@ func (router *Router) handleAutheliaEnable(w http.ResponseWriter, r *http.Reques
 
 // handleAutheliaDisable stops the managed Authelia container while preserving users and secrets.
 func (router *Router) handleAutheliaDisable(w http.ResponseWriter, r *http.Request) {
+	if router.state.Snapshot().Settings.SafeMode {
+		writeServiceError(w, http.StatusForbidden, "turn off Safe Mode before disabling Authelia")
+		return
+	}
 	controller, ok := router.coreManager.(autheliaController)
 	if !ok {
 		writeServiceError(w, http.StatusServiceUnavailable, "Authelia manager is not configured")
@@ -186,6 +211,189 @@ func (router *Router) handleAutheliaDisable(w http.ResponseWriter, r *http.Reque
 	writeJSON(w, http.StatusOK, router.buildCoreStatusResponse())
 }
 
+// handleEnableSafeMode atomically turns on managed Caddy + Authelia (when needed) and enables Safe Mode.
+// When either proxy or auth is currently "external", it requires confirm_replace_external=true.
+func (router *Router) handleEnableSafeMode(w http.ResponseWriter, r *http.Request) {
+	var req enableSafeModeRequest
+	if r.Body != nil {
+		body, err := io.ReadAll(io.LimitReader(r.Body, 4096))
+		if err != nil {
+			writeServiceError(w, http.StatusBadRequest, "could not read request body")
+			return
+		}
+		if len(strings.TrimSpace(string(body))) > 0 {
+			r.Body = io.NopCloser(strings.NewReader(string(body)))
+			decoded, decErr := decodeJSON[enableSafeModeRequest](w, r)
+			if decErr != nil {
+				return
+			}
+			req = decoded
+		}
+	}
+
+	coreState := system.NormalizeCoreProxy(router.state.Snapshot().Settings.CoreProxy)
+	replacingExternal := coreState.ProxyMode == system.ProxyModeExternal || coreState.AuthProvider == system.AuthProviderExternal
+	if replacingExternal && !req.ConfirmReplaceExternal {
+		writeServiceError(w, http.StatusConflict, "external proxy or SSO provider is configured; confirm replacement before enabling Safe Mode")
+		return
+	}
+
+	if router.coreManager != nil && (coreState.ProxyMode != system.ProxyModeCaddy || coreState.Decoupled) {
+		if err := router.coreManager.Enable(r.Context()); err != nil {
+			writeServiceError(w, http.StatusBadGateway, err.Error())
+			return
+		}
+	}
+	if controller, ok := router.coreManager.(autheliaController); ok && coreState.AuthProvider != system.AuthProviderAuthelia {
+		if err := controller.EnableAuthelia(r.Context()); err != nil {
+			writeServiceError(w, http.StatusBadGateway, err.Error())
+			return
+		}
+	}
+
+	caddyMode := system.ProxyModeCaddy
+	autheliaMode := system.AuthProviderAuthelia
+	decoupled := false
+	empty := ""
+	if _, err := router.state.UpdateCoreProxy(system.CoreProxyPatch{
+		ProxyMode:        &caddyMode,
+		AuthProvider:     &autheliaMode,
+		Decoupled:        &decoupled,
+		DecoupledReason:  &empty,
+		ClearExternalSSO: true,
+	}); err != nil {
+		writeInternalError(w, err)
+		return
+	}
+	safeOn := true
+	if _, err := router.state.UpdateSettings(system.SettingsPatch{SafeMode: &safeOn}); err != nil {
+		writeInternalError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, router.buildCoreStatusResponse())
+}
+
+// handleUpdateCoreModes configures proxy_mode, auth_provider, and external SSO/proxy options,
+// reconciling running Caddy/Authelia containers and reloading Caddy when active.
+// Changes away from defaults require Safe Mode to be turned off first.
+func (router *Router) handleUpdateCoreModes(w http.ResponseWriter, r *http.Request) {
+	req, err := decodeJSON[updateCoreModesRequest](w, r)
+	if err != nil {
+		return
+	}
+	if router.state.Snapshot().Settings.SafeMode {
+		writeServiceError(w, http.StatusForbidden, "turn off Safe Mode before changing proxy or auth provider modes")
+		return
+	}
+	if req.ProxyMode != nil {
+		switch *req.ProxyMode {
+		case system.ProxyModeCaddy, system.ProxyModeBuiltin, system.ProxyModeExternal:
+		default:
+			writeServiceError(w, http.StatusUnprocessableEntity, "proxy_mode must be caddy, builtin, or external")
+			return
+		}
+	}
+	if req.AuthProvider != nil {
+		switch *req.AuthProvider {
+		case system.AuthProviderAuthelia, system.AuthProviderExternal, system.AuthProviderNone:
+		default:
+			writeServiceError(w, http.StatusUnprocessableEntity, "auth_provider must be authelia, external, or none")
+			return
+		}
+	}
+	if err := system.ValidateExternalSSOConfig(req.ExternalSSO); err != nil {
+		writeServiceError(w, http.StatusUnprocessableEntity, err.Error())
+		return
+	}
+	prev := system.NormalizeCoreProxy(router.state.Snapshot().Settings.CoreProxy)
+	patch := system.CoreProxyPatch{
+		ProxyMode:          req.ProxyMode,
+		AuthProvider:       req.AuthProvider,
+		TrustLoopbackProxy: req.TrustLoopbackProxy,
+		ExternalSSO:        req.ExternalSSO,
+		ClearExternalSSO:   req.ClearExternalSSO,
+	}
+	updated, err := router.state.UpdateCoreProxy(patch)
+	if err != nil {
+		if errors.Is(err, system.ErrInvalidInput) {
+			writeServiceError(w, http.StatusUnprocessableEntity, err.Error())
+			return
+		}
+		writeInternalError(w, err)
+		return
+	}
+	if err := router.reconcileCoreModes(r.Context(), prev, updated); err != nil {
+		// Restore previous persisted state so state and running containers do not diverge.
+		_, _ = router.state.UpdateCoreProxy(coreProxyRestorePatch(prev))
+		writeServiceError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, router.buildCoreStatusResponse())
+}
+
+// coreProxyRestorePatch builds a patch restoring a prior CoreProxySettings snapshot.
+func coreProxyRestorePatch(prev system.CoreProxySettings) system.CoreProxyPatch {
+	patch := system.CoreProxyPatch{
+		ProxyMode:          &prev.ProxyMode,
+		AuthProvider:       &prev.AuthProvider,
+		TrustLoopbackProxy: &prev.TrustLoopbackProxy,
+		Decoupled:          &prev.Decoupled,
+		DecoupledReason:    &prev.DecoupledReason,
+		ManagedHash:        &prev.ManagedHash,
+	}
+	if prev.ExternalSSO != nil {
+		patch.ExternalSSO = prev.ExternalSSO
+	} else {
+		patch.ClearExternalSSO = true
+	}
+	return patch
+}
+
+// reconcileCoreModes brings Caddy and Authelia containers and live Caddy config in sync
+// with a mode transition, rolling back started/stopped services if a later step fails.
+func (router *Router) reconcileCoreModes(ctx context.Context, prev, next system.CoreProxySettings) error {
+	var proxyChangedTo string
+	if router.coreManager != nil && (prev.ProxyMode != next.ProxyMode || (next.ProxyMode == system.ProxyModeCaddy && prev.Decoupled)) {
+		if next.ProxyMode == system.ProxyModeCaddy {
+			if err := router.coreManager.Enable(ctx); err != nil {
+				return err
+			}
+			proxyChangedTo = system.ProxyModeCaddy
+		} else if prev.ProxyMode == system.ProxyModeCaddy {
+			if err := router.coreManager.Disable(ctx); err != nil {
+				return err
+			}
+			proxyChangedTo = next.ProxyMode
+		}
+	}
+	if ctrl, ok := router.coreManager.(autheliaController); ok && prev.AuthProvider != next.AuthProvider {
+		var authErr error
+		if next.AuthProvider == system.AuthProviderAuthelia {
+			authErr = ctrl.EnableAuthelia(ctx)
+		} else if prev.AuthProvider == system.AuthProviderAuthelia {
+			authErr = ctrl.DisableAuthelia(ctx)
+		}
+		if authErr != nil {
+			// Roll back the proxy transition so containers remain aligned with prev.
+			switch proxyChangedTo {
+			case system.ProxyModeCaddy:
+				_ = router.coreManager.Disable(context.Background())
+			case system.ProxyModeBuiltin, system.ProxyModeExternal:
+				if prev.ProxyMode == system.ProxyModeCaddy {
+					_ = router.coreManager.Enable(context.Background())
+				}
+			}
+			return authErr
+		}
+	}
+	if next.ProxyMode == system.ProxyModeCaddy && !next.Decoupled {
+		if syncer, ok := router.coreManager.(coreConfigSyncer); ok {
+			syncer.SyncConfig(router.state.Snapshot())
+		}
+	}
+	return nil
+}
+
 // handleAutheliaListUsers returns configured Authelia household users without password hashes.
 func (router *Router) handleAutheliaListUsers(w http.ResponseWriter, _ *http.Request) {
 	usersMgr, ok := router.coreManager.(autheliaUserManager)
@@ -195,6 +403,10 @@ func (router *Router) handleAutheliaListUsers(w http.ResponseWriter, _ *http.Req
 	}
 	users, err := usersMgr.ListAutheliaUsers()
 	if err != nil {
+		if errors.Is(err, os.ErrPermission) {
+			writeServiceError(w, http.StatusServiceUnavailable, "Authelia user database is not readable; verify core/authelia directory ownership matches Homestead Manager")
+			return
+		}
 		writeInternalError(w, err)
 		return
 	}
@@ -218,8 +430,21 @@ func (router *Router) handleAutheliaPutUser(w http.ResponseWriter, r *http.Reque
 			writeServiceError(w, http.StatusUnprocessableEntity, err.Error())
 			return
 		}
+		if errors.Is(err, os.ErrPermission) {
+			writeServiceError(w, http.StatusServiceUnavailable, "Authelia user database is not writable; verify core/authelia directory ownership matches Homestead Manager")
+			return
+		}
 		writeInternalError(w, err)
 		return
+	}
+	// If Authelia is enabled (e.g. upgraded server that deferred startup until first user),
+	// ensure the container is running now that users_database.yml is non-empty.
+	if router.state.Snapshot().Settings.CoreProxy.AutheliaEnabled {
+		if ctrl, ok := router.coreManager.(autheliaController); ok {
+			if err := ctrl.EnableAuthelia(r.Context()); err != nil {
+				slog.Warn("could not start Authelia after saving user", "username", user.Username, "error", err)
+			}
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]interface{}{"user": user})
 }
@@ -237,6 +462,8 @@ func (router *Router) handleAutheliaDeleteUser(w http.ResponseWriter, r *http.Re
 			writeServiceError(w, http.StatusUnprocessableEntity, err.Error())
 		case errors.Is(err, core.ErrUserNotFound):
 			writeServiceError(w, http.StatusNotFound, err.Error())
+		case errors.Is(err, os.ErrPermission):
+			writeServiceError(w, http.StatusServiceUnavailable, "Authelia user database is not writable; verify core/authelia directory ownership matches Homestead Manager")
 		default:
 			writeInternalError(w, err)
 		}
@@ -247,6 +474,10 @@ func (router *Router) handleAutheliaDeleteUser(w http.ResponseWriter, r *http.Re
 
 // handleCoreDecouple transfers core proxy ownership to manual control with zero data loss.
 func (router *Router) handleCoreDecouple(w http.ResponseWriter, r *http.Request) {
+	if router.state.Snapshot().Settings.SafeMode {
+		writeServiceError(w, http.StatusForbidden, "turn off Safe Mode before decoupling Caddy")
+		return
+	}
 	reason := "manual"
 	if r.Body != nil {
 		body, err := io.ReadAll(io.LimitReader(r.Body, 4096))

@@ -31,14 +31,15 @@ type ReadinessProbe func(ctx context.Context) error
 
 // Manager orchestrates the managed Caddy reverse proxy files, reloads, and CA certificate reads.
 type Manager struct {
-	cfg      config.Config
-	state    *system.StateStore
-	mu       sync.Mutex
-	runCmd   CommandRunner
-	probe    ReadinessProbe
-	fetchCA  func() ([]byte, error)
-	onStopGo func(ctx context.Context) error
-	onStart  func() error
+	cfg          config.Config
+	state        *system.StateStore
+	mu           sync.Mutex
+	runCmd       CommandRunner
+	probe        ReadinessProbe
+	reloadConfig func(ctx context.Context, caddyfile []byte) error
+	fetchCA      func() ([]byte, error)
+	onStopGo     func(ctx context.Context) error
+	onStart      func() error
 }
 
 // NewManager creates a core proxy manager wired to config.DockerHost.
@@ -50,6 +51,7 @@ func NewManager(cfg config.Config, state *system.StateStore) *Manager {
 	}
 	m.runCmd = m.defaultRunCommand
 	m.probe = defaultReadinessProbe
+	m.reloadConfig = defaultReloadConfig
 	return m
 }
 
@@ -154,6 +156,15 @@ func (m *Manager) Enable(ctx context.Context) error {
 		rollback()
 		return fmt.Errorf("Caddy failed readiness check (restored built-in proxy): %w", err)
 	}
+	// Reload via Caddy's loopback admin API so already-running containers pick up
+	// atomically replaced Caddyfiles without relying on docker exec or inode replacement.
+	if m.reloadConfig != nil {
+		caddyfile := []byte(RenderCaddyfile(snap, m.cfg.APIAddr))
+		if err := m.reloadConfig(ctx, caddyfile); err != nil {
+			rollback()
+			return fmt.Errorf("Caddy failed config reload (restored built-in proxy): %w", err)
+		}
+	}
 	enabled := true
 	decoupled := false
 	empty := ""
@@ -249,14 +260,16 @@ func (m *Manager) SyncConfig(state system.State) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	if err := m.runCmd(ctx, CaddyDir(m.cfg.DataDir), "exec", "-T", "caddy", "caddy", "reload", "--config", "/etc/caddy/Caddyfile"); err != nil {
-		slog.Warn("could not reload Caddy after config update; restoring previous Caddyfile", "error", err)
-		if readErr == nil {
-			if restoreErr := writeFileAtomic(caddyfilePath, existing, 0o644); restoreErr != nil {
-				slog.Warn("could not restore previous Caddyfile after reload failure", "error", restoreErr)
+	if m.reloadConfig != nil {
+		if reloadErr := m.reloadConfig(ctx, next); reloadErr != nil {
+			slog.Warn("could not reload Caddy after config update; restoring previous Caddyfile", "error", reloadErr)
+			if readErr == nil {
+				if restoreErr := writeFileAtomic(caddyfilePath, existing, 0o644); restoreErr != nil {
+					slog.Warn("could not restore previous Caddyfile after reload failure", "error", restoreErr)
+				}
 			}
+			return
 		}
-		return
 	}
 	if _, err := m.state.UpdateCoreProxy(system.CoreProxyPatch{ManagedHash: &nextHash}); err != nil {
 		slog.Warn("could not update managed Caddyfile hash", "error", err)
@@ -294,6 +307,30 @@ func validateRootCAPEM(data []byte) ([]byte, error) {
 		return nil, fmt.Errorf("unexpected root CA file contents")
 	}
 	return data, nil
+}
+
+// defaultReloadConfig pushes the full Caddyfile directly to Caddy's loopback admin API
+// so reloads require neither docker exec privileges nor bind-mount inode tricks.
+func defaultReloadConfig(ctx context.Context, caddyfile []byte) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+CaddyAdminAddr+"/load", bytes.NewReader(caddyfile))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "text/caddyfile")
+	resp, err := (&http.Client{Timeout: 10 * time.Second}).Do(req)
+	if err != nil {
+		return fmt.Errorf("POST Caddy admin /load: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		msg := strings.TrimSpace(string(body))
+		if msg != "" {
+			return fmt.Errorf("Caddy /load returned %d: %s", resp.StatusCode, msg)
+		}
+		return fmt.Errorf("Caddy /load returned %d", resp.StatusCode)
+	}
+	return nil
 }
 
 // defaultFetchRootCA retrieves the public local root CA certificate from Caddy's loopback admin API.

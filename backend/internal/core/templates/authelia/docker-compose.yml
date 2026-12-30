@@ -1,0 +1,20 @@
+services:
+  authelia:
+    image: authelia/authelia:4.39
+    container_name: homestead-authelia
+    restart: unless-stopped
+    network_mode: host
+    security_opt:
+      - no-new-privileges:true
+    labels:
+      io.appliance.managed: "true"
+      io.appliance.role: "core-auth"
+    environment:
+      PUID: "${HOMESTEAD_UID}"
+      PGID: "${HOMESTEAD_GID}"
+      AUTHELIA_SESSION_SECRET_FILE: /secrets/session_secret
+      AUTHELIA_STORAGE_ENCRYPTION_KEY_FILE: /secrets/storage_key
+      AUTHELIA_IDENTITY_VALIDATION_RESET_PASSWORD_JWT_SECRET_FILE: /secrets/jwt_secret
+    volumes:
+      - "${HOMESTEAD_AUTHELIA_DIR}:/config"
+      - "${HOMESTEAD_AUTHELIA_DIR}/secrets:/secrets:ro"

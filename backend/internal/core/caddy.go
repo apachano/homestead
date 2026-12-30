@@ -74,9 +74,38 @@ func RenderCaddyfile(state system.State, apiAddr string) string {
 	b.WriteString("\tauto_https disable_redirects\n")
 	b.WriteString("}\n\n")
 
+	// Resolve SSO provider settings (managed Authelia or user-provided external forward_auth).
+	ssoAddr, ssoURI, ssoHeaders := resolveSSOConfig(state.Settings.CoreProxy)
+	ssoEnabled := ssoAddr != ""
+
 	// Primary Homestead Manager UI + API.
 	fmt.Fprintf(&b, "https://%s.local {\n", serverName)
 	b.WriteString("\ttls internal\n")
+	if state.Settings.CoreProxy.AutheliaEnabled || state.Settings.CoreProxy.AuthProvider == system.AuthProviderAuthelia {
+		// Serve Authelia on the same single-label .local hostname so browsers and
+		// Linux nss-mdns (mdns4_minimal) resolve it reliably without multi-label .local issues.
+		b.WriteString("\thandle /auth {\n")
+		fmt.Fprintf(&b, "\t\treverse_proxy %s {\n", AutheliaAddr)
+		b.WriteString("\t\t\theader_up X-Real-IP {remote_host}\n")
+		b.WriteString("\t\t\theader_up X-Forwarded-Proto {scheme}\n")
+		b.WriteString("\t\t}\n")
+		b.WriteString("\t}\n")
+		b.WriteString("\thandle /auth/* {\n")
+		fmt.Fprintf(&b, "\t\treverse_proxy %s {\n", AutheliaAddr)
+		b.WriteString("\t\t\theader_up X-Real-IP {remote_host}\n")
+		b.WriteString("\t\t\theader_up X-Forwarded-Proto {scheme}\n")
+		b.WriteString("\t\t}\n")
+		b.WriteString("\t}\n")
+	}
+	if ssoEnabled {
+		b.WriteString("\thandle /api/auth/sso/login {\n")
+		writeForwardAuth(&b, ssoAddr, ssoURI, ssoHeaders, "\t\t")
+		fmt.Fprintf(&b, "\t\treverse_proxy %s {\n", apiTarget)
+		b.WriteString("\t\t\theader_up X-Real-IP {remote_host}\n")
+		b.WriteString("\t\t\theader_up X-Forwarded-Proto {scheme}\n")
+		b.WriteString("\t\t}\n")
+		b.WriteString("\t}\n")
+	}
 	fmt.Fprintf(&b, "\treverse_proxy %s {\n", apiTarget)
 	b.WriteString("\t\theader_up X-Real-IP {remote_host}\n")
 	b.WriteString("\t\theader_up X-Forwarded-Proto {scheme}\n")
@@ -97,22 +126,6 @@ func RenderCaddyfile(state system.State, apiAddr string) string {
 	fmt.Fprintf(&b, "\tredir https://%s.local{uri} 302\n", serverName)
 	b.WriteString("}\n")
 
-	// Opt-in Authelia SSO portal (handles WebAuthn Passkeys, TOTP/2FA, and multi-user sessions).
-	autheliaEnabled := state.Settings.CoreProxy.AutheliaEnabled
-	if autheliaEnabled {
-		b.WriteString("\n")
-		fmt.Fprintf(&b, "https://auth.%s.local {\n", serverName)
-		b.WriteString("\ttls internal\n")
-		fmt.Fprintf(&b, "\treverse_proxy %s {\n", AutheliaAddr)
-		b.WriteString("\t\theader_up X-Real-IP {remote_host}\n")
-		b.WriteString("\t\theader_up X-Forwarded-Proto {scheme}\n")
-		b.WriteString("\t}\n")
-		b.WriteString("}\n\n")
-		fmt.Fprintf(&b, "http://auth.%s.local {\n", serverName)
-		b.WriteString("\tredir https://{host}{uri} 302\n")
-		b.WriteString("}\n")
-	}
-
 	// Isolated app routes sorted deterministically by app name.
 	appNames := make([]string, 0, len(state.Apps))
 	for name := range state.Apps {
@@ -130,11 +143,8 @@ func RenderCaddyfile(state system.State, apiAddr string) string {
 		b.WriteString("\n")
 		fmt.Fprintf(&b, "https://%s.local {\n", domain)
 		b.WriteString("\ttls internal\n")
-		if autheliaEnabled && app.RequireSSO {
-			fmt.Fprintf(&b, "\tforward_auth %s {\n", AutheliaAddr)
-			b.WriteString("\t\turi /api/authz/forward-auth\n")
-			b.WriteString("\t\tcopy_headers Remote-User Remote-Groups Remote-Name Remote-Email\n")
-			b.WriteString("\t}\n")
+		if ssoEnabled && app.RequireSSO {
+			writeForwardAuth(&b, ssoAddr, ssoURI, ssoHeaders, "\t")
 		}
 		fmt.Fprintf(&b, "\treverse_proxy %s {\n", target)
 		b.WriteString("\t\theader_up X-Real-IP {remote_host}\n")
@@ -149,28 +159,49 @@ func RenderCaddyfile(state system.State, apiAddr string) string {
 	return b.String()
 }
 
-// RenderComposeYAML generates the Manager-owned Compose definition for Caddy.
+func resolveSSOConfig(core system.CoreProxySettings) (addr, uri string, headers []string) {
+	defaultHeaders := []string{"Remote-User", "Remote-Groups", "Remote-Name", "Remote-Email"}
+	if core.AutheliaEnabled || core.AuthProvider == system.AuthProviderAuthelia {
+		return AutheliaAddr, "/auth/api/authz/forward-auth", defaultHeaders
+	}
+	if core.AuthProvider == system.AuthProviderExternal && core.ExternalSSO != nil && strings.TrimSpace(core.ExternalSSO.ForwardAuthAddr) != "" {
+		// Re-validate defensively so a manually edited state.json can never inject Caddy directives.
+		if err := system.ValidateExternalSSOConfig(core.ExternalSSO); err != nil {
+			return "", "", nil
+		}
+		addr = strings.TrimSpace(core.ExternalSSO.ForwardAuthAddr)
+		uri = strings.TrimSpace(core.ExternalSSO.ForwardAuthURI)
+		if uri == "" {
+			uri = "/api/authz/forward-auth"
+		}
+		headers = make([]string, 0, len(core.ExternalSSO.CopyHeaders))
+		for _, h := range core.ExternalSSO.CopyHeaders {
+			if trimmed := strings.TrimSpace(h); trimmed != "" {
+				headers = append(headers, trimmed)
+			}
+		}
+		if len(headers) == 0 {
+			headers = defaultHeaders
+		}
+		return addr, uri, headers
+	}
+	return "", "", nil
+}
+
+func writeForwardAuth(b *strings.Builder, addr, uri string, headers []string, indent string) {
+	fmt.Fprintf(b, "%sforward_auth %s {\n", indent, addr)
+	fmt.Fprintf(b, "%s\turi %s\n", indent, uri)
+	if len(headers) > 0 {
+		fmt.Fprintf(b, "%s\tcopy_headers %s\n", indent, strings.Join(headers, " "))
+	}
+	fmt.Fprintf(b, "%s}\n", indent)
+}
+
+// RenderComposeYAML renders the embedded Compose template for Caddy with resolved host paths.
 // Host networking lets Caddy bind :80/:443 and proxy loopback ports without NAT hairpins
 // while preserving real client source IPs and requiring zero Docker socket mount.
 func RenderComposeYAML(dataDir string) string {
-	caddyfile := CaddyfilePath(dataDir)
-	dataVolume := filepath.Join(CaddyDir(dataDir), "caddy-data")
-	configVolume := filepath.Join(CaddyDir(dataDir), "caddy-config")
-	var b strings.Builder
-	b.WriteString("services:\n")
-	b.WriteString("  caddy:\n")
-	b.WriteString("    image: " + CaddyImage + "\n")
-	b.WriteString("    container_name: " + CaddyContainerName + "\n")
-	b.WriteString("    restart: unless-stopped\n")
-	b.WriteString("    network_mode: host\n")
-	b.WriteString("    security_opt:\n")
-	b.WriteString("      - no-new-privileges:true\n")
-	b.WriteString("    labels:\n")
-	b.WriteString("      io.appliance.managed: \"true\"\n")
-	b.WriteString("      io.appliance.role: \"core-proxy\"\n")
-	b.WriteString("    volumes:\n")
-	fmt.Fprintf(&b, "      - %q\n", caddyfile+":/etc/caddy/Caddyfile:ro")
-	fmt.Fprintf(&b, "      - %q\n", dataVolume+":/data")
-	fmt.Fprintf(&b, "      - %q\n", configVolume+":/config")
-	return b.String()
+	return renderTemplate("templates/caddy/docker-compose.yml", map[string]string{
+		"HOMESTEAD_CADDY_DIR": CaddyDir(dataDir),
+	})
 }

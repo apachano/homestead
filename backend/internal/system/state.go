@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -48,17 +50,145 @@ const (
 	MinUpdateCheckInterval = 15 * time.Minute
 	// MaxUpdateCheckInterval bounds custom polling intervals to a sensible maximum.
 	MaxUpdateCheckInterval = 30 * 24 * time.Hour
+
+	// ProxyModeCaddy runs Homestead's managed Caddy container on :80/:443 with local HTTPS.
+	ProxyModeCaddy = "caddy"
+	// ProxyModeBuiltin runs Homestead's simple built-in Go HTTP proxy on :80.
+	ProxyModeBuiltin = "builtin"
+	// ProxyModeExternal leaves :80/:443 free for a user-managed reverse proxy (e.g. Traefik/NPM).
+	ProxyModeExternal = "external"
+
+	// AuthProviderAuthelia runs Homestead's managed Authelia container for Passkeys, 2FA, and SSO.
+	AuthProviderAuthelia = "authelia"
+	// AuthProviderExternal delegates forward_auth SSO to a user-managed provider (e.g. Authentik).
+	AuthProviderExternal = "external"
+	// AuthProviderNone disables household SSO (Manager local admin login remains active).
+	AuthProviderNone = "none"
+
+	// DefaultManagerGroup is the SSO group allowed to sign into Homestead Manager.
+	DefaultManagerGroup = "homestead-managers"
 )
 
-var dayDurationPattern = regexp.MustCompile(`^(\d+)d$`)
+var (
+	dayDurationPattern = regexp.MustCompile(`^(\d+)d$`)
+	httpTokenPattern   = regexp.MustCompile("^[!#$%&'*+\\-.^_`|~0-9A-Za-z]+$")
+	hostnamePattern    = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$`)
+)
 
-// CoreProxySettings records ownership and drift state for the managed Caddy reverse proxy.
+// containsControlOrCaddyToken rejects ASCII control characters and Caddy block/comment syntax.
+func containsControlOrCaddyToken(value string) bool {
+	for _, r := range value {
+		if r < 0x20 || r == 0x7f || r == '{' || r == '}' || r == ';' || r == '#' || r == '"' || r == '\'' {
+			return true
+		}
+	}
+	return false
+}
+
+// ValidateExternalSSOConfig checks external forward_auth fields to prevent Caddy directive
+// injection and reject non-HTTP(S) portal URLs before persisting or rendering configuration.
+func ValidateExternalSSOConfig(cfg *ExternalSSOConfig) error {
+	if cfg == nil {
+		return nil
+	}
+	if addr := strings.TrimSpace(cfg.ForwardAuthAddr); addr != "" {
+		if containsControlOrCaddyToken(addr) || strings.ContainsAny(addr, " \t") {
+			return fmt.Errorf("%w: forward_auth_addr must be a valid host:port target", ErrInvalidInput)
+		}
+		host, portStr, err := net.SplitHostPort(addr)
+		if err != nil {
+			return fmt.Errorf("%w: forward_auth_addr must be a valid host:port target", ErrInvalidInput)
+		}
+		port, err := strconv.Atoi(portStr)
+		if err != nil || port < 1 || port > 65535 {
+			return fmt.Errorf("%w: forward_auth_addr port must be between 1 and 65535", ErrInvalidInput)
+		}
+		if net.ParseIP(host) == nil && !hostnamePattern.MatchString(host) {
+			return fmt.Errorf("%w: forward_auth_addr host is invalid", ErrInvalidInput)
+		}
+	}
+	if uri := strings.TrimSpace(cfg.ForwardAuthURI); uri != "" {
+		if containsControlOrCaddyToken(uri) || strings.ContainsAny(uri, " \t") || !strings.HasPrefix(uri, "/") {
+			return fmt.Errorf("%w: forward_auth_uri must be a relative path starting with /", ErrInvalidInput)
+		}
+		parsed, err := url.ParseRequestURI(uri)
+		if err != nil || parsed.Scheme != "" || parsed.Host != "" {
+			return fmt.Errorf("%w: forward_auth_uri must be a relative path starting with /", ErrInvalidInput)
+		}
+	}
+	for _, header := range cfg.CopyHeaders {
+		h := strings.TrimSpace(header)
+		if h == "" || !httpTokenPattern.MatchString(h) {
+			return fmt.Errorf("%w: copy_headers entries must be valid HTTP header names", ErrInvalidInput)
+		}
+	}
+	if group := strings.TrimSpace(cfg.ManagerGroup); group != "" {
+		if containsControlOrCaddyToken(group) || len(group) > 64 {
+			return fmt.Errorf("%w: manager_group contains invalid characters", ErrInvalidInput)
+		}
+	}
+	if portalURL := strings.TrimSpace(cfg.AdminPortalURL); portalURL != "" {
+		if containsControlOrCaddyToken(portalURL) || strings.ContainsAny(portalURL, " \t") {
+			return fmt.Errorf("%w: admin_portal_url must be a valid http or https URL", ErrInvalidInput)
+		}
+		parsed, err := url.Parse(portalURL)
+		if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+			return fmt.Errorf("%w: admin_portal_url must use http:// or https://", ErrInvalidInput)
+		}
+	}
+	return nil
+}
+
+// ExternalSSOConfig holds minimal forward_auth settings for a user-managed SSO provider.
+type ExternalSSOConfig struct {
+	ForwardAuthAddr string   `json:"forward_auth_addr,omitempty"`
+	ForwardAuthURI  string   `json:"forward_auth_uri,omitempty"`
+	CopyHeaders     []string `json:"copy_headers,omitempty"`
+	ManagerGroup    string   `json:"manager_group,omitempty"`
+	AdminPortalURL  string   `json:"admin_portal_url,omitempty"`
+}
+
+// CoreProxySettings records ownership, provider modes, and drift state for core proxy/auth services.
 type CoreProxySettings struct {
-	Enabled         bool   `json:"enabled"`
-	AutheliaEnabled bool   `json:"authelia_enabled,omitempty"`
-	Decoupled       bool   `json:"decoupled"`
-	DecoupledReason string `json:"decoupled_reason,omitempty"`
-	ManagedHash     string `json:"managed_hash,omitempty"`
+	Enabled            bool               `json:"enabled"`
+	AutheliaEnabled    bool               `json:"authelia_enabled,omitempty"`
+	ProxyMode          string             `json:"proxy_mode,omitempty"`
+	AuthProvider       string             `json:"auth_provider,omitempty"`
+	TrustLoopbackProxy bool               `json:"trust_loopback_proxy,omitempty"`
+	ExternalSSO        *ExternalSSOConfig `json:"external_sso,omitempty"`
+	Decoupled          bool               `json:"decoupled"`
+	DecoupledReason    string             `json:"decoupled_reason,omitempty"`
+	ManagedHash        string             `json:"managed_hash,omitempty"`
+}
+
+// NormalizeCoreProxy reconciles explicit provider modes with legacy boolean flags.
+func NormalizeCoreProxy(core CoreProxySettings) CoreProxySettings {
+	switch core.ProxyMode {
+	case ProxyModeCaddy, ProxyModeBuiltin, ProxyModeExternal:
+	default:
+		if core.Enabled {
+			core.ProxyMode = ProxyModeCaddy
+		} else {
+			core.ProxyMode = ProxyModeBuiltin
+		}
+	}
+	switch core.AuthProvider {
+	case AuthProviderAuthelia, AuthProviderExternal, AuthProviderNone:
+	default:
+		if core.AutheliaEnabled {
+			core.AuthProvider = AuthProviderAuthelia
+		} else {
+			core.AuthProvider = AuthProviderNone
+		}
+	}
+	core.Enabled = core.ProxyMode == ProxyModeCaddy
+	core.AutheliaEnabled = core.AuthProvider == AuthProviderAuthelia
+	return core
+}
+
+// TrustsLoopbackProxy reports whether loopback X-Real-IP / X-Forwarded-Proto / SSO headers are trusted.
+func (core CoreProxySettings) TrustsLoopbackProxy() bool {
+	return core.ProxyMode == ProxyModeCaddy || (core.ProxyMode == ProxyModeExternal && core.TrustLoopbackProxy) || core.Enabled
 }
 
 // AuthSettings tracks local admin authentication bootstrap state (password hashes live in auth.json).
@@ -89,13 +219,18 @@ type SettingsPatch struct {
 	SafeMode                     *bool
 }
 
-// CoreProxyPatch describes an update to managed core proxy ownership fields.
+// CoreProxyPatch describes an update to managed core proxy ownership and mode fields.
 type CoreProxyPatch struct {
-	Enabled         *bool
-	AutheliaEnabled *bool
-	Decoupled       *bool
-	DecoupledReason *string
-	ManagedHash     *string
+	Enabled            *bool
+	AutheliaEnabled    *bool
+	ProxyMode          *string
+	AuthProvider       *string
+	TrustLoopbackProxy *bool
+	ExternalSSO        *ExternalSSOConfig
+	ClearExternalSSO   bool
+	Decoupled          *bool
+	DecoupledReason    *string
+	ManagedHash        *string
 }
 
 // HashManagedConfig returns the lowercase SHA-256 hex digest of a managed config file.
@@ -122,7 +257,10 @@ func DefaultSettings() Settings {
 		DefaultTheme:                 DefaultThemeDark,
 		SafeMode:                     true,
 		CoreProxy: CoreProxySettings{
-			Enabled: true,
+			Enabled:         true,
+			AutheliaEnabled: true,
+			ProxyMode:       ProxyModeCaddy,
+			AuthProvider:    AuthProviderAuthelia,
 		},
 		Auth: AuthSettings{
 			Initialized: false,
@@ -142,6 +280,7 @@ func NormalizeSettings(settings Settings) Settings {
 	if settings.DefaultTheme == "" {
 		settings.DefaultTheme = DefaultThemeDark
 	}
+	settings.CoreProxy = NormalizeCoreProxy(settings.CoreProxy)
 	return settings
 }
 
@@ -350,15 +489,18 @@ func NewStateStore(path string) (*StateStore, error) {
 	if err := json.Unmarshal(data, &store.state); err != nil {
 		return nil, fmt.Errorf("decode state: %w", err)
 	}
-	// Migrate pre-v3 stores safely: enable Safe Mode and RequireAuth by default,
-	// while keeping core_proxy disabled so existing servers (e.g. cosmos) do not
-	// unexpectedly swap :80 on upgrade until opted in.
+	// Migrate pre-v3 stores safely without unexpectedly swapping :80 or starting Authelia.
+	// Safe Mode starts off because it requires managed Caddy + Authelia to be active.
 	migrated := store.state.SchemaVersion < CurrentSchemaVersion
 	if store.state.SchemaVersion < 3 {
-		store.state.Settings.SafeMode = true
+		store.state.Settings.SafeMode = false
 		store.state.Settings.CoreProxy.Enabled = false
+		store.state.Settings.CoreProxy.AutheliaEnabled = false
+		store.state.Settings.CoreProxy.ProxyMode = ProxyModeBuiltin
+		store.state.Settings.CoreProxy.AuthProvider = AuthProviderNone
 		store.state.Settings.Auth.RequireAuth = true
 	}
+	store.state.Settings.CoreProxy = NormalizeCoreProxy(store.state.Settings.CoreProxy)
 	if migrated {
 		store.state.SchemaVersion = CurrentSchemaVersion
 	}
@@ -451,11 +593,52 @@ func (store *StateStore) UpdateCoreProxy(patch CoreProxyPatch) (CoreProxySetting
 	prevSchema := store.state.SchemaVersion
 
 	if patch.Enabled != nil {
+		if *patch.Enabled {
+			store.state.Settings.CoreProxy.ProxyMode = ProxyModeCaddy
+		} else if store.state.Settings.CoreProxy.ProxyMode == ProxyModeCaddy || store.state.Settings.CoreProxy.ProxyMode == "" {
+			store.state.Settings.CoreProxy.ProxyMode = ProxyModeBuiltin
+		}
 		store.state.Settings.CoreProxy.Enabled = *patch.Enabled
 	}
 	if patch.AutheliaEnabled != nil {
+		if *patch.AutheliaEnabled {
+			store.state.Settings.CoreProxy.AuthProvider = AuthProviderAuthelia
+		} else if store.state.Settings.CoreProxy.AuthProvider == AuthProviderAuthelia || store.state.Settings.CoreProxy.AuthProvider == "" {
+			store.state.Settings.CoreProxy.AuthProvider = AuthProviderNone
+		}
 		store.state.Settings.CoreProxy.AutheliaEnabled = *patch.AutheliaEnabled
 	}
+	if patch.ProxyMode != nil {
+		store.state.Settings.CoreProxy.ProxyMode = *patch.ProxyMode
+	}
+	if patch.AuthProvider != nil {
+		store.state.Settings.CoreProxy.AuthProvider = *patch.AuthProvider
+	}
+	if patch.TrustLoopbackProxy != nil {
+		store.state.Settings.CoreProxy.TrustLoopbackProxy = *patch.TrustLoopbackProxy
+	}
+	if patch.ClearExternalSSO {
+		store.state.Settings.CoreProxy.ExternalSSO = nil
+	} else if patch.ExternalSSO != nil {
+		if err := ValidateExternalSSOConfig(patch.ExternalSSO); err != nil {
+			store.state.Settings.CoreProxy = prev
+			store.state.SchemaVersion = prevSchema
+			return CoreProxySettings{}, err
+		}
+		cfg := *patch.ExternalSSO
+		if len(patch.ExternalSSO.CopyHeaders) > 0 {
+			cfg.CopyHeaders = make([]string, 0, len(patch.ExternalSSO.CopyHeaders))
+			for _, h := range patch.ExternalSSO.CopyHeaders {
+				cfg.CopyHeaders = append(cfg.CopyHeaders, strings.TrimSpace(h))
+			}
+		}
+		cfg.ForwardAuthAddr = strings.TrimSpace(cfg.ForwardAuthAddr)
+		cfg.ForwardAuthURI = strings.TrimSpace(cfg.ForwardAuthURI)
+		cfg.ManagerGroup = strings.TrimSpace(cfg.ManagerGroup)
+		cfg.AdminPortalURL = strings.TrimSpace(cfg.AdminPortalURL)
+		store.state.Settings.CoreProxy.ExternalSSO = &cfg
+	}
+	store.state.Settings.CoreProxy = NormalizeCoreProxy(store.state.Settings.CoreProxy)
 	if patch.Decoupled != nil {
 		store.state.Settings.CoreProxy.Decoupled = *patch.Decoupled
 	}

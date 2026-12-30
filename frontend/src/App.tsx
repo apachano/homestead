@@ -9,6 +9,7 @@ import { StatusBadge } from '@/components/StatusBadge';
 import { UpdateBanner } from '@/components/UpdateBanner';
 import { UpdateStatusPill } from '@/components/UpdateStatusPill';
 import { AppDetailsModal, type DetailsTab } from '@/modals/AppDetailsModal';
+import { CoreServicesModal } from '@/modals/CoreServicesModal';
 import { DeleteContainerModal, type DeleteTarget } from '@/modals/DeleteContainerModal';
 import { DeployModal } from '@/modals/DeployModal';
 import { UpdateContainerModal, type UpdateTarget } from '@/modals/UpdateContainerModal';
@@ -16,8 +17,9 @@ import { UpdateModal } from '@/modals/UpdateModal';
 import { AuthPage } from '@/pages/AuthPage';
 import { MarketplacePage } from '@/pages/MarketplacePage';
 import { SettingsPage } from '@/pages/SettingsPage';
-import { getAuthStatus, logoutSession } from '@/services/authClient';
-import type { AuthStatus } from '@/types/authTypes';
+import { UsersPage } from '@/pages/UsersPage';
+import { getAuthStatus, getCoreStatus, logoutSession } from '@/services/authClient';
+import type { AuthProvider, AuthStatus, CoreStatusResponse } from '@/types/authTypes';
 import {
   checkAppUpdates,
   checkContainerUpdates,
@@ -105,6 +107,9 @@ function HomesteadApp(): JSX.Element {
   const initialRoute = parseRoute(window.location.pathname);
   const { mode, setMode, applyServerDefault } = useTheme();
   const [authStatus, setAuthStatus] = createSignal<AuthStatus | undefined>(undefined);
+  const [authProvider, setAuthProvider] = createSignal<AuthProvider>('none');
+  const [safeMode, setSafeMode] = createSignal(false);
+  const [coreServicesOpen, setCoreServicesOpen] = createSignal(false);
   const [authError, setAuthError] = createSignal('');
   const [system, setSystem] = createSignal<SystemState>({
     server_name: 'homestead',
@@ -180,6 +185,34 @@ function HomesteadApp(): JSX.Element {
   /** Returns discovered containers belonging to a Compose project name. */
   const containersForProject = (projectName: string): ContainerTelemetry[] =>
     containers.filter((container) => container.project_name === projectName);
+  /** Identifies isolated core/system containers grouped while Safe Mode is enabled. */
+  const isCoreContainer = (container: ContainerTelemetry): boolean => {
+    const clean = container.name.replace(/^\//, '');
+    return (
+      clean.startsWith('homestead-docker-socket-proxy') ||
+      clean === 'homestead-caddy' ||
+      clean === 'homestead-authelia'
+    );
+  };
+  /** Sorted core service containers displayed in the grouped Core Services card/modal. */
+  const coreContainers = createMemo<ContainerTelemetry[]>(() =>
+    containers.filter(isCoreContainer).sort((left, right) => left.name.localeCompare(right.name)),
+  );
+  /** Number of grouped core service containers currently running. */
+  const coreRunningCount = createMemo<number>(
+    () => coreContainers().filter((container) => container.status === 'running').length,
+  );
+  /** Whether every discovered core service container is currently running. */
+  const coreAllRunning = createMemo<boolean>(
+    () => coreContainers().length > 0 && coreRunningCount() === coreContainers().length,
+  );
+  /** Container IDs grouped into the top Core Services card while Safe Mode is active. */
+  const groupedCoreContainerIDs = createMemo<ReadonlySet<string>>(() => {
+    const ids = new Set<string>();
+    if (!safeMode()) return ids;
+    for (const container of coreContainers()) ids.add(container.id);
+    return ids;
+  });
   /** Compose project names already represented by cards in the top apps grid. */
   const managedProjectNames = (): ReadonlySet<string> => {
     const names = new Set<string>();
@@ -382,10 +415,27 @@ function HomesteadApp(): JSX.Element {
     }
   };
 
+  const syncCoreStatus = (coreStatus: CoreStatusResponse): void => {
+    setSafeMode(coreStatus.safe_mode);
+    const provider =
+      coreStatus.core_proxy.auth_provider ??
+      (coreStatus.core_proxy.authelia_enabled ? 'authelia' : 'none');
+    setAuthProvider(provider);
+  };
+
+  const loadCorePreferences = async (): Promise<void> => {
+    try {
+      syncCoreStatus(await getCoreStatus());
+    } catch {
+      // Keep UI usable when /api/core/status is unavailable on older backends or test mocks.
+    }
+  };
+
   const startDashboardLoops = (): (() => void) => {
     void refresh();
     void refreshUpdates();
     void loadSettingsPreferences();
+    void loadCorePreferences();
     void loadMarketplace();
     const interval = window.setInterval(() => void refresh(), 2000);
     const updateInterval = window.setInterval(() => void refreshUpdates(), 30000);
@@ -440,6 +490,9 @@ function HomesteadApp(): JSX.Element {
       try {
         const status = await getAuthStatus();
         setAuthStatus(status);
+        if (status.auth_provider) {
+          setAuthProvider(status.auth_provider);
+        }
         if (!status.require_auth || status.authenticated) {
           ensureAuthenticatedLoops();
         }
@@ -881,6 +934,7 @@ function HomesteadApp(): JSX.Element {
       fallback={
         <AuthPage
           initialized={() => authStatus()?.initialized ?? false}
+          authProvider={authProvider}
           onAuthenticated={handleAuthenticated}
           onOpenCA={() => navigate('ca')}
         />
@@ -903,11 +957,13 @@ function HomesteadApp(): JSX.Element {
               <h1>
                 {page() === 'marketplace'
                   ? 'Marketplace'
-                  : page() === 'settings'
-                    ? 'Settings'
-                    : page() === 'ca'
-                      ? 'Local HTTPS Certificate'
-                      : system().server_name || 'homestead'}
+                  : page() === 'users'
+                    ? 'Users'
+                    : page() === 'settings'
+                      ? 'Settings'
+                      : page() === 'ca'
+                        ? 'Local HTTPS Certificate'
+                        : system().server_name || 'homestead'}
               </h1>
             </div>
             <nav class={styles.navigation} aria-label="Main navigation">
@@ -927,6 +983,16 @@ function HomesteadApp(): JSX.Element {
               >
                 Marketplace
               </button>
+              <Show when={authProvider() !== 'none'}>
+                <button
+                  type="button"
+                  class={page() === 'users' ? styles.navButtonActive : styles.navButton}
+                  aria-current={page() === 'users' ? 'page' : undefined}
+                  onClick={() => navigate('users')}
+                >
+                  Users
+                </button>
+              </Show>
             </nav>
             <div class={styles.headerActions}>
               <HeaderMenu
@@ -979,15 +1045,31 @@ function HomesteadApp(): JSX.Element {
                   <Show
                     when={page() === 'ca'}
                     fallback={
-                      <SettingsPage
-                        category={settingsCategory}
-                        onCategoryChange={handleSettingsCategoryChange}
-                        onSaved={handleSettingsSaved}
-                        onResetDismissedBanner={handleResetDismissedUpdate}
-                        onOpenUpdates={openUpdatesModal}
-                        onOpenCA={() => navigate('ca')}
-                        hasDismissedBanner={() => dismissedUpdateVersion() !== ''}
-                      />
+                      <Show
+                        when={page() === 'users'}
+                        fallback={
+                          <SettingsPage
+                            category={settingsCategory}
+                            onCategoryChange={handleSettingsCategoryChange}
+                            onSaved={handleSettingsSaved}
+                            onResetDismissedBanner={handleResetDismissedUpdate}
+                            onOpenUpdates={openUpdatesModal}
+                            onOpenCA={() => navigate('ca')}
+                            onOpenUsers={() => navigate('users')}
+                            onCoreChanged={syncCoreStatus}
+                            hasDismissedBanner={() => dismissedUpdateVersion() !== ''}
+                          />
+                        }
+                      >
+                        <UsersPage
+                          serverName={() => system().server_name || 'homestead'}
+                          onOpenSecurity={() => {
+                            setSettingsCategory('security');
+                            setPage('settings');
+                            syncUrl({ page: 'settings', settingsCategory: 'security' });
+                          }}
+                        />
+                      </Show>
                     }
                   >
                     <CATrustPanel standalone />
@@ -1128,6 +1210,35 @@ function HomesteadApp(): JSX.Element {
                   );
                 }}
               </For>
+              <Show when={safeMode() && coreContainers().length > 0}>
+                <article
+                  class={`${styles.card} ${styles.clickableCard}`}
+                  onClick={() => setCoreServicesOpen(true)}
+                >
+                  <div class={styles.cardHeader}>
+                    <button
+                      type="button"
+                      class={styles.appTitleButton}
+                      aria-label="View Core Services details"
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        setCoreServicesOpen(true);
+                      }}
+                    >
+                      Core Services
+                    </button>
+                    <span class={coreAllRunning() ? styles.statusRunning : styles.status}>
+                      {coreAllRunning() ? 'protected' : 'degraded'}
+                    </span>
+                  </div>
+                  <p>
+                    <b>Services:</b> {coreRunningCount()}/{coreContainers().length} running
+                  </p>
+                  <p>
+                    <b>Safe Mode:</b> On (read-only)
+                  </p>
+                </article>
+              </Show>
               <button
                 type="button"
                 class={styles.deployCard}
@@ -1142,12 +1253,25 @@ function HomesteadApp(): JSX.Element {
             <ContainerInventory
               containers={() => containers}
               managedProjectNames={managedProjectNames}
+              managedContainerIDs={groupedCoreContainerIDs}
               pending={pendingContainerOperations}
               dockerReachable={() => system().docker_reachable}
               isCheckingUpdates={isCheckingContainerUpdates}
               onCheckUpdates={() => void handleCheckContainerUpdates()}
               onSelect={(container) => openContainerDetails(container, 'primary')}
             />
+
+            <Show when={coreServicesOpen()}>
+              <CoreServicesModal
+                containers={coreContainers}
+                onOpenSecurity={() => {
+                  setSettingsCategory('security');
+                  setPage('settings');
+                  syncUrl({ page: 'settings', settingsCategory: 'security' });
+                }}
+                onClose={() => setCoreServicesOpen(false)}
+              />
+            </Show>
 
             <Show when={deployOpen()}>
               <DeployModal onClose={() => setDeployOpen(false)} onDeployed={() => void refresh()} />

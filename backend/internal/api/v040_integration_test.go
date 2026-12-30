@@ -55,9 +55,9 @@ func TestV040UpgradeSafetyAndFullAuthLifecycle(t *testing.T) {
 		t.Fatalf("NewStateStore(v2) failed: %v", err)
 	}
 	snap := stateStore.Snapshot()
-	if snap.SchemaVersion != system.CurrentSchemaVersion || !snap.Settings.SafeMode || snap.Settings.CoreProxy.Enabled {
-		t.Fatalf("unexpected v2->v3 upgrade defaults: schema=%d safe_mode=%v core_enabled=%v",
-			snap.SchemaVersion, snap.Settings.SafeMode, snap.Settings.CoreProxy.Enabled)
+	if snap.SchemaVersion != system.CurrentSchemaVersion || snap.Settings.SafeMode || snap.Settings.CoreProxy.Enabled || snap.Settings.CoreProxy.ProxyMode != system.ProxyModeBuiltin || snap.Settings.CoreProxy.AuthProvider != system.AuthProviderNone {
+		t.Fatalf("unexpected v2->v3 upgrade defaults: schema=%d safe_mode=%v core=%+v",
+			snap.SchemaVersion, snap.Settings.SafeMode, snap.Settings.CoreProxy)
 	}
 	if snap.Settings.DefaultTheme != "light" || snap.Settings.ShowUpdateBanners || snap.Apps["media"].Port != 8096 {
 		t.Fatalf("upgrade lost existing v2 data: %+v", snap)

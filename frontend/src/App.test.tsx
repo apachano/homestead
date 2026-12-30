@@ -618,6 +618,12 @@ describe('application lifecycle controls', () => {
   });
 
   it('disables Stop for Homestead infrastructure containers', async () => {
+    authApi.getCoreStatus.mockResolvedValue({
+      safe_mode: false,
+      core_proxy: { enabled: true, authelia_enabled: false, decoupled: false },
+      auth: { initialized: true, require_auth: false },
+      drift_detected: false,
+    });
     api.getContainers.mockResolvedValue([
       {
         id: 'a1b2c3d4e5f6',
@@ -811,6 +817,12 @@ describe('application lifecycle controls', () => {
   });
 
   it('disables Restart on Homestead infrastructure containers', async () => {
+    authApi.getCoreStatus.mockResolvedValue({
+      safe_mode: false,
+      core_proxy: { enabled: true, authelia_enabled: false, decoupled: false },
+      auth: { initialized: true, require_auth: false },
+      drift_detected: false,
+    });
     api.getContainers.mockResolvedValue([
       {
         id: '444444444444',
@@ -1386,5 +1398,80 @@ describe('application lifecycle controls', () => {
     });
     render(() => <App />);
     expect(await screen.findByText(/rolled back/i)).toBeTruthy();
+  });
+
+  it('groups core containers into Core Services card when Safe Mode is on and ungroups when off', async () => {
+    api.getContainers.mockResolvedValue([
+      {
+        id: '111111111111',
+        name: 'homestead-docker-socket-proxy-1',
+        image: 'tecnativa/docker-socket-proxy:v0.4.1',
+        app_name: '',
+        project_name: 'homestead',
+        origin: 'homestead',
+        status: 'running',
+        can_import: false,
+        cpu_percent: 0,
+        memory_bytes: 0,
+        network_rx_bytes: 0,
+        network_tx_bytes: 0,
+      },
+      {
+        id: '222222222222',
+        name: 'homestead-caddy',
+        image: 'caddy:2.10-alpine',
+        app_name: '',
+        project_name: 'homestead-caddy',
+        origin: 'homestead',
+        status: 'running',
+        can_import: false,
+        cpu_percent: 0,
+        memory_bytes: 0,
+        network_rx_bytes: 0,
+        network_tx_bytes: 0,
+      },
+      {
+        id: '333333333333',
+        name: 'homestead-authelia',
+        image: 'authelia/authelia:4.39',
+        app_name: '',
+        project_name: 'homestead-authelia',
+        origin: 'homestead',
+        status: 'exited',
+        can_import: false,
+        cpu_percent: 0,
+        memory_bytes: 0,
+        network_rx_bytes: 0,
+        network_tx_bytes: 0,
+      },
+    ]);
+
+    render(() => <App />);
+    const coreButton = await screen.findByRole('button', { name: 'View Core Services details' });
+    expect(screen.getByText('2/3 running')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'View homestead-caddy details' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'View homestead-authelia details' })).toBeNull();
+
+    fireEvent.click(coreButton);
+    const dialog = await screen.findByRole('dialog', { name: 'Core Services' });
+    expect(within(dialog).getByText('System · Docker API proxy')).toBeTruthy();
+    expect(within(dialog).getByText('Core Proxy · Local HTTPS')).toBeTruthy();
+    expect(within(dialog).getByText('Core Auth · Passkeys & SSO')).toBeTruthy();
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Security & Core settings →' }));
+    expect(window.location.pathname).toBe('/settings/security');
+    cleanup();
+
+    authApi.getCoreStatus.mockResolvedValue({
+      safe_mode: false,
+      core_proxy: { enabled: true, authelia_enabled: true, decoupled: false },
+      auth: { initialized: true, require_auth: false },
+      drift_detected: false,
+    });
+    window.history.replaceState(null, '', '/');
+    render(() => <App />);
+    await screen.findByRole('button', { name: 'View homestead-caddy details' });
+    expect(screen.getByRole('button', { name: 'View homestead-authelia details' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'View Core Services details' })).toBeNull();
   });
 });

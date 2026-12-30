@@ -164,7 +164,11 @@ func TestStateStoreMigratesV1ToV2WithDefaultSettings(t *testing.T) {
 		t.Fatalf("lost v1 fields: %+v", snap)
 	}
 	want := DefaultSettings()
+	want.SafeMode = false
 	want.CoreProxy.Enabled = false
+	want.CoreProxy.AutheliaEnabled = false
+	want.CoreProxy.ProxyMode = ProxyModeBuiltin
+	want.CoreProxy.AuthProvider = AuthProviderNone
 	if snap.Settings != want {
 		t.Fatalf("migrated settings = %+v, want %+v", snap.Settings, want)
 	}
@@ -328,7 +332,8 @@ func TestStateStoreFreshVsMigratedV3DefaultsAndSafeModePersistence(t *testing.T)
 		t.Fatal("expected safe_mode=false to persist across v3 reload")
 	}
 
-	// Migrated v2 store preserves existing settings, sets safe_mode=true, and leaves core_proxy disabled.
+	// Migrated v2 store preserves existing settings, sets safe_mode=false (since Caddy/Authelia are not enabled yet),
+	// proxy_mode=builtin, and auth_provider=none.
 	v2Path := filepath.Join(t.TempDir(), "v2-state.json")
 	v2 := `{"schema_version":2,"server_name":"cosmos","is_configured":true,"update_channel":"stable","settings":{"manager_update_check_interval":"12h","container_update_check_interval":"off","show_update_banners":false,"default_theme":"light"},"apps":{"media":{"domain":"media","port":8096,"status":"running","last_error":""}},"imported_projects":{}}`
 	if err := os.WriteFile(v2Path, []byte(v2), 0o600); err != nil {
@@ -342,11 +347,11 @@ func TestStateStoreFreshVsMigratedV3DefaultsAndSafeModePersistence(t *testing.T)
 	if migrated.SchemaVersion != 3 {
 		t.Fatalf("migrated schema_version = %d, want 3", migrated.SchemaVersion)
 	}
-	if !migrated.Settings.SafeMode {
-		t.Fatal("expected migrated v2->v3 store to default safe_mode=true")
+	if migrated.Settings.SafeMode {
+		t.Fatal("expected migrated v2->v3 store to default safe_mode=false until Caddy and Authelia are enabled")
 	}
-	if migrated.Settings.CoreProxy.Enabled {
-		t.Fatal("expected migrated v2->v3 store to keep core_proxy.enabled=false")
+	if migrated.Settings.CoreProxy.Enabled || migrated.Settings.CoreProxy.ProxyMode != ProxyModeBuiltin || migrated.Settings.CoreProxy.AuthProvider != AuthProviderNone {
+		t.Fatalf("unexpected migrated v2->v3 core proxy defaults: %+v", migrated.Settings.CoreProxy)
 	}
 	if !migrated.Settings.Auth.RequireAuth {
 		t.Fatal("expected migrated v2->v3 store to default auth.require_auth=true")
@@ -364,7 +369,7 @@ func TestStateStoreFreshVsMigratedV3DefaultsAndSafeModePersistence(t *testing.T)
 	if err := json.Unmarshal(rawBytes, &onDisk); err != nil {
 		t.Fatal(err)
 	}
-	if onDisk.SchemaVersion != 3 || !onDisk.Settings.SafeMode || onDisk.Settings.CoreProxy.Enabled || !onDisk.Settings.Auth.RequireAuth {
+	if onDisk.SchemaVersion != 3 || onDisk.Settings.SafeMode || onDisk.Settings.CoreProxy.Enabled || !onDisk.Settings.Auth.RequireAuth {
 		t.Fatalf("migrated v3 state was not persisted to disk: %+v", onDisk)
 	}
 }

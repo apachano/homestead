@@ -193,6 +193,34 @@ func (s *Store) Login(password, clientIP, userAgent string) (string, SessionInfo
 	return token, info, nil
 }
 
+// CreateSSOSession issues an opaque Manager session for a verified upstream SSO identity
+// (such as an Authelia user in homestead-managers).
+func (s *Store) CreateSSOSession(username, clientIP, userAgent string) (string, SessionInfo, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	prev := s.cloneData()
+	now := s.now().UTC()
+	s.pruneExpiredLocked(now)
+	label := strings.TrimSpace(userAgent)
+	if username != "" {
+		if label != "" {
+			label = "SSO:" + username + " · " + label
+		} else {
+			label = "SSO:" + username
+		}
+	}
+	token, info, err := s.createSessionLocked(now, clientIP, label)
+	if err != nil {
+		s.data = prev
+		return "", SessionInfo{}, err
+	}
+	if err := s.saveLocked(); err != nil {
+		s.data = prev
+		return "", SessionInfo{}, err
+	}
+	return token, info, nil
+}
+
 // ValidateSession checks a raw session cookie token and refreshes LastSeenAt if stale by >5m.
 func (s *Store) ValidateSession(rawToken string) (SessionInfo, error) {
 	rawToken = strings.TrimSpace(rawToken)

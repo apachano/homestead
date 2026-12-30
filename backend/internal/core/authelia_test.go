@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -14,11 +15,11 @@ import (
 func TestAutheliaRenderFilesAndOptInForwardAuth(t *testing.T) {
 	cfgText := RenderAutheliaConfig("cosmos")
 	for _, want := range []string{
-		"address: tcp://127.0.0.1:9091",
+		"address: tcp://127.0.0.1:9091/auth",
 		"webauthn:",
 		"disable: false",
 		"totp:",
-		"authelia_url: https://auth.cosmos.local",
+		"authelia_url: https://cosmos.local/auth",
 		"algorithm: argon2id",
 	} {
 		if !strings.Contains(cfgText, want) {
@@ -32,6 +33,8 @@ func TestAutheliaRenderFilesAndOptInForwardAuth(t *testing.T) {
 		AutheliaContainerName,
 		"network_mode: host",
 		"no-new-privileges:true",
+		`PUID: "` + strconv.Itoa(os.Getuid()) + `"`,
+		`PGID: "` + strconv.Itoa(os.Getgid()) + `"`,
 		`io.appliance.managed: "true"`,
 		`io.appliance.role: "core-auth"`,
 		`"/var/lib/homestead/core/authelia:/config"`,
@@ -57,11 +60,14 @@ func TestAutheliaRenderFilesAndOptInForwardAuth(t *testing.T) {
 		},
 	}
 	caddyfile := RenderCaddyfile(state, "127.0.0.1:8080")
-	if !strings.Contains(caddyfile, "https://auth.cosmos.local") {
-		t.Fatalf("expected auth.cosmos.local route:\n%s", caddyfile)
+	if !strings.Contains(caddyfile, "handle /auth/*") {
+		t.Fatalf("expected /auth/* route on cosmos.local:\n%s", caddyfile)
 	}
-	if count := strings.Count(caddyfile, "forward_auth 127.0.0.1:9091"); count != 1 {
-		t.Fatalf("expected exactly 1 forward_auth block (opt-in only), got %d:\n%s", count, caddyfile)
+	if count := strings.Count(caddyfile, "forward_auth 127.0.0.1:9091"); count != 2 {
+		t.Fatalf("expected exactly 2 forward_auth blocks (/api/auth/sso/login + opt-in vault), got %d:\n%s", count, caddyfile)
+	}
+	if !strings.Contains(caddyfile, "handle /api/auth/sso/login") {
+		t.Fatalf("expected Manager SSO login forward_auth handler:\n%s", caddyfile)
 	}
 
 	// WriteAutheliaFiles creates 0600 secrets once and preserves them on subsequent runs.
@@ -133,5 +139,24 @@ func TestAutheliaRenderFilesAndOptInForwardAuth(t *testing.T) {
 	}
 	if len(cmds) != 2 || cmds[0] != "down" || cmds[1] != "up -d" {
 		t.Fatalf("expected down+restart rollback on DisableAuthelia save failure, got %v", cmds)
+	}
+
+	// Defense-in-depth: malformed ExternalSSO values never emit forward_auth directives in Caddyfile.
+	badState := system.State{
+		ServerName: "cosmos",
+		Settings: system.Settings{
+			CoreProxy: system.CoreProxySettings{
+				Enabled:      true,
+				ProxyMode:    system.ProxyModeCaddy,
+				AuthProvider: system.AuthProviderExternal,
+				ExternalSSO: &system.ExternalSSOConfig{
+					ForwardAuthAddr: "127.0.0.1:9000\nrespond 200",
+					ForwardAuthURI:  "/api/authz/forward-auth",
+				},
+			},
+		},
+	}
+	if rendered := RenderCaddyfile(badState, "127.0.0.1:8080"); strings.Contains(rendered, "forward_auth") || strings.Contains(rendered, "respond 200") {
+		t.Fatalf("malformed ExternalSSO leaked into Caddyfile:\n%s", rendered)
 	}
 }

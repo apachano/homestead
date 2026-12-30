@@ -8,17 +8,16 @@ const api = vi.hoisted(() => ({
 const authApi = vi.hoisted(() => ({
   changeAdminPassword: vi.fn(),
   decoupleCoreProxy: vi.fn(),
-  deleteAutheliaUser: vi.fn(),
   disableAuthelia: vi.fn(),
   disableCoreProxy: vi.fn(),
   enableAuthelia: vi.fn(),
   enableCoreProxy: vi.fn(),
+  enableSafeMode: vi.fn(),
   getCoreStatus: vi.fn(),
-  listAutheliaUsers: vi.fn(),
   listSessions: vi.fn(),
   revokeOtherSessions: vi.fn(),
   revokeSession: vi.fn(),
-  saveAutheliaUser: vi.fn(),
+  updateCoreModes: vi.fn(),
 }));
 
 vi.mock('@/services/apiClient', () => api);
@@ -30,7 +29,9 @@ const baseCore = {
   safe_mode: true,
   core_proxy: {
     enabled: true,
-    authelia_enabled: false,
+    authelia_enabled: true,
+    proxy_mode: 'caddy',
+    auth_provider: 'authelia',
     decoupled: false,
   },
   auth: {
@@ -43,7 +44,6 @@ const baseCore = {
 describe('SecurityCorePanel', () => {
   beforeEach(() => {
     authApi.getCoreStatus.mockResolvedValue(baseCore);
-    authApi.listAutheliaUsers.mockResolvedValue([]);
     authApi.listSessions.mockResolvedValue([
       {
         id: 'sess-current',
@@ -72,11 +72,17 @@ describe('SecurityCorePanel', () => {
     vi.clearAllMocks();
   });
 
-  it('requires inline confirmation before turning off Safe Mode', async () => {
+  it('requires confirmation before turning off Safe Mode and locks core controls while on', async () => {
     render(() => <SecurityCorePanel />);
     const toggle = await screen.findByRole('switch', { name: 'Safe Mode' });
-    fireEvent.click(toggle);
+    expect(
+      (screen.getByRole('button', { name: 'Disable Caddy' }) as HTMLButtonElement).disabled,
+    ).toBe(true);
+    expect(
+      (screen.getByRole('button', { name: 'Disable Authelia' }) as HTMLButtonElement).disabled,
+    ).toBe(true);
 
+    fireEvent.click(toggle);
     expect(api.updateSettings).not.toHaveBeenCalled();
     expect(screen.getByRole('alert').textContent).toContain('will not be deleted');
 
@@ -87,54 +93,28 @@ describe('SecurityCorePanel', () => {
     });
   });
 
-  it('renders Caddy/Authelia controls, sessions, and CA download link', async () => {
-    authApi.enableAuthelia.mockResolvedValue({
+  it('shows guided modal when turning Safe Mode ON over external providers', async () => {
+    authApi.getCoreStatus.mockResolvedValue({
       ...baseCore,
-      core_proxy: { ...baseCore.core_proxy, authelia_enabled: true },
+      safe_mode: false,
+      core_proxy: {
+        enabled: false,
+        authelia_enabled: false,
+        proxy_mode: 'external',
+        auth_provider: 'external',
+        decoupled: false,
+      },
     });
+    authApi.enableSafeMode.mockResolvedValue(baseCore);
+
     render(() => <SecurityCorePanel />);
+    const toggle = await screen.findByRole('switch', { name: 'Safe Mode' });
+    fireEvent.click(toggle);
 
-    expect(await screen.findByRole('button', { name: 'Disable Caddy' })).toBeTruthy();
-    expect(screen.getByRole('link', { name: 'Download Root CA Certificate' })).toBeTruthy();
-
-    fireEvent.click(screen.getByRole('button', { name: 'Enable Authelia' }));
+    expect(screen.getByRole('dialog', { name: 'Enable Safe Mode' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Replace external & enable Safe Mode' }));
     await waitFor(() => {
-      expect(authApi.enableAuthelia).toHaveBeenCalledTimes(1);
-    });
-
-    fireEvent.click(screen.getByRole('button', { name: 'Revoke' }));
-    await waitFor(() => {
-      expect(authApi.revokeSession).toHaveBeenCalledWith('sess-other');
-    });
-    await screen.findByText('Session revoked.');
-
-    // Add household user via inline Authelia form.
-    authApi.saveAutheliaUser.mockResolvedValue({
-      username: 'alice',
-      display_name: 'Alice',
-      email: 'alice@homestead.local',
-      groups: ['admins'],
-      disabled: false,
-    });
-    fireEvent.click(screen.getByRole('button', { name: '+ Add user' }));
-    fireEvent.input(screen.getByLabelText('Username'), { target: { value: 'alice' } });
-    fireEvent.input(screen.getByLabelText('Display name'), { target: { value: 'Alice' } });
-    fireEvent.input(screen.getByLabelText('Email'), {
-      target: { value: 'alice@homestead.local' },
-    });
-    fireEvent.input(screen.getByLabelText('Password (10+ characters)'), {
-      target: { value: 'correct horse battery' },
-    });
-    fireEvent.click(screen.getByRole('checkbox'));
-    fireEvent.click(screen.getByRole('button', { name: 'Save user' }));
-    await waitFor(() => {
-      expect(authApi.saveAutheliaUser).toHaveBeenCalledWith({
-        username: 'alice',
-        display_name: 'Alice',
-        email: 'alice@homestead.local',
-        password: 'correct horse battery',
-        groups: ['admins'],
-      });
+      expect(authApi.enableSafeMode).toHaveBeenCalledWith(true);
     });
   });
 });

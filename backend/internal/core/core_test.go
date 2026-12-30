@@ -92,6 +92,7 @@ func TestManagerEnableRollbackDriftAndCA(t *testing.T) {
 	// Successful enable records ManagedHash and clears decoupled state.
 	commands = nil
 	m.probe = func(context.Context) error { return nil }
+	m.reloadConfig = func(context.Context, []byte) error { return nil }
 	if err := m.Enable(context.Background()); err != nil {
 		t.Fatalf("Enable failed: %v", err)
 	}
@@ -176,6 +177,7 @@ func TestManagerTransactionalEnableDisableAndReloadRollback(t *testing.T) {
 		return nil
 	}
 	m.probe = func(context.Context) error { return nil }
+	m.reloadConfig = func(context.Context, []byte) error { return nil }
 	if err := m.Enable(context.Background()); err == nil {
 		t.Fatal("expected Enable error when compose up -d fails")
 	}
@@ -199,11 +201,8 @@ func TestManagerTransactionalEnableDisableAndReloadRollback(t *testing.T) {
 	}
 
 	// 3. Reload failure restores previous Caddyfile and does NOT advance ManagedHash.
-	m.runCmd = func(_ context.Context, _ string, args ...string) error {
-		if strings.Contains(strings.Join(args, " "), "reload") {
-			return errors.New("invalid syntax")
-		}
-		return nil
+	m.reloadConfig = func(context.Context, []byte) error {
+		return errors.New("invalid syntax")
 	}
 	if err := state.PutApp("jellyfin", system.AppRecord{Domain: "media", Port: 8096, Status: "running"}); err != nil {
 		t.Fatal(err)
@@ -284,6 +283,7 @@ func TestManagerTransactionalEnableDisableAndReloadRollback(t *testing.T) {
 		return nil
 	}
 	m.probe = func(context.Context) error { return nil }
+	m.reloadConfig = func(context.Context, []byte) error { return nil }
 	if err := m.Disable(context.Background()); err == nil {
 		t.Fatal("expected Disable error when state persistence fails")
 	}
