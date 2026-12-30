@@ -165,12 +165,21 @@ func resolveSSOConfig(core system.CoreProxySettings) (addr, uri string, headers 
 		return AutheliaAddr, "/auth/api/authz/forward-auth", defaultHeaders
 	}
 	if core.AuthProvider == system.AuthProviderExternal && core.ExternalSSO != nil && strings.TrimSpace(core.ExternalSSO.ForwardAuthAddr) != "" {
+		// Re-validate defensively so a manually edited state.json can never inject Caddy directives.
+		if err := system.ValidateExternalSSOConfig(core.ExternalSSO); err != nil {
+			return "", "", nil
+		}
 		addr = strings.TrimSpace(core.ExternalSSO.ForwardAuthAddr)
 		uri = strings.TrimSpace(core.ExternalSSO.ForwardAuthURI)
 		if uri == "" {
 			uri = "/api/authz/forward-auth"
 		}
-		headers = core.ExternalSSO.CopyHeaders
+		headers = make([]string, 0, len(core.ExternalSSO.CopyHeaders))
+		for _, h := range core.ExternalSSO.CopyHeaders {
+			if trimmed := strings.TrimSpace(h); trimmed != "" {
+				headers = append(headers, trimmed)
+			}
+		}
 		if len(headers) == 0 {
 			headers = defaultHeaders
 		}

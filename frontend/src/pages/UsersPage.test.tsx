@@ -100,4 +100,24 @@ describe('UsersPage', () => {
     const link = await screen.findByRole('link', { name: 'Open external admin portal ↗' });
     expect(link.getAttribute('href')).toBe('https://auth.example.com/if/admin/');
   });
+
+  it('omits non-HTTP(S) external admin portal URLs', async () => {
+    authApi.getCoreStatus.mockResolvedValue({
+      safe_mode: false,
+      core_proxy: {
+        enabled: false,
+        proxy_mode: 'external',
+        auth_provider: 'external',
+        external_sso: { admin_portal_url: 'javascript:alert(1)' },
+        decoupled: false,
+      },
+      auth: { initialized: true, require_auth: true },
+      drift_detected: false,
+    });
+
+    render(() => <UsersPage serverName={() => 'cosmos'} onOpenSecurity={vi.fn()} />);
+
+    await screen.findByText('Users are managed externally');
+    expect(screen.queryByRole('link', { name: 'Open external admin portal ↗' })).toBeNull();
+  });
 });

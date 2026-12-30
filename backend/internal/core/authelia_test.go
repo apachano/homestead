@@ -140,4 +140,23 @@ func TestAutheliaRenderFilesAndOptInForwardAuth(t *testing.T) {
 	if len(cmds) != 2 || cmds[0] != "down" || cmds[1] != "up -d" {
 		t.Fatalf("expected down+restart rollback on DisableAuthelia save failure, got %v", cmds)
 	}
+
+	// Defense-in-depth: malformed ExternalSSO values never emit forward_auth directives in Caddyfile.
+	badState := system.State{
+		ServerName: "cosmos",
+		Settings: system.Settings{
+			CoreProxy: system.CoreProxySettings{
+				Enabled:      true,
+				ProxyMode:    system.ProxyModeCaddy,
+				AuthProvider: system.AuthProviderExternal,
+				ExternalSSO: &system.ExternalSSOConfig{
+					ForwardAuthAddr: "127.0.0.1:9000\nrespond 200",
+					ForwardAuthURI:  "/api/authz/forward-auth",
+				},
+			},
+		},
+	}
+	if rendered := RenderCaddyfile(badState, "127.0.0.1:8080"); strings.Contains(rendered, "forward_auth") || strings.Contains(rendered, "respond 200") {
+		t.Fatalf("malformed ExternalSSO leaked into Caddyfile:\n%s", rendered)
+	}
 }

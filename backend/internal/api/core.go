@@ -27,6 +27,11 @@ type autheliaController interface {
 	DisableAuthelia(context.Context) error
 }
 
+// coreConfigSyncer is implemented by core managers that regenerate and reload Caddy config.
+type coreConfigSyncer interface {
+	SyncConfig(system.State)
+}
+
 // autheliaUserManager manages non-root file-based Authelia household user entries.
 type autheliaUserManager interface {
 	ListAutheliaUsers() ([]core.AutheliaUser, error)
@@ -268,7 +273,8 @@ func (router *Router) handleEnableSafeMode(w http.ResponseWriter, r *http.Reques
 	writeJSON(w, http.StatusOK, router.buildCoreStatusResponse())
 }
 
-// handleUpdateCoreModes configures proxy_mode, auth_provider, and external SSO/proxy options.
+// handleUpdateCoreModes configures proxy_mode, auth_provider, and external SSO/proxy options,
+// reconciling running Caddy/Authelia containers and reloading Caddy when active.
 // Changes away from defaults require Safe Mode to be turned off first.
 func (router *Router) handleUpdateCoreModes(w http.ResponseWriter, r *http.Request) {
 	req, err := decodeJSON[updateCoreModesRequest](w, r)
@@ -295,6 +301,11 @@ func (router *Router) handleUpdateCoreModes(w http.ResponseWriter, r *http.Reque
 			return
 		}
 	}
+	if err := system.ValidateExternalSSOConfig(req.ExternalSSO); err != nil {
+		writeServiceError(w, http.StatusUnprocessableEntity, err.Error())
+		return
+	}
+	prev := system.NormalizeCoreProxy(router.state.Snapshot().Settings.CoreProxy)
 	patch := system.CoreProxyPatch{
 		ProxyMode:          req.ProxyMode,
 		AuthProvider:       req.AuthProvider,
@@ -302,11 +313,85 @@ func (router *Router) handleUpdateCoreModes(w http.ResponseWriter, r *http.Reque
 		ExternalSSO:        req.ExternalSSO,
 		ClearExternalSSO:   req.ClearExternalSSO,
 	}
-	if _, err := router.state.UpdateCoreProxy(patch); err != nil {
+	updated, err := router.state.UpdateCoreProxy(patch)
+	if err != nil {
+		if errors.Is(err, system.ErrInvalidInput) {
+			writeServiceError(w, http.StatusUnprocessableEntity, err.Error())
+			return
+		}
 		writeInternalError(w, err)
 		return
 	}
+	if err := router.reconcileCoreModes(r.Context(), prev, updated); err != nil {
+		// Restore previous persisted state so state and running containers do not diverge.
+		_, _ = router.state.UpdateCoreProxy(coreProxyRestorePatch(prev))
+		writeServiceError(w, http.StatusBadGateway, err.Error())
+		return
+	}
 	writeJSON(w, http.StatusOK, router.buildCoreStatusResponse())
+}
+
+// coreProxyRestorePatch builds a patch restoring a prior CoreProxySettings snapshot.
+func coreProxyRestorePatch(prev system.CoreProxySettings) system.CoreProxyPatch {
+	patch := system.CoreProxyPatch{
+		ProxyMode:          &prev.ProxyMode,
+		AuthProvider:       &prev.AuthProvider,
+		TrustLoopbackProxy: &prev.TrustLoopbackProxy,
+		Decoupled:          &prev.Decoupled,
+		DecoupledReason:    &prev.DecoupledReason,
+		ManagedHash:        &prev.ManagedHash,
+	}
+	if prev.ExternalSSO != nil {
+		patch.ExternalSSO = prev.ExternalSSO
+	} else {
+		patch.ClearExternalSSO = true
+	}
+	return patch
+}
+
+// reconcileCoreModes brings Caddy and Authelia containers and live Caddy config in sync
+// with a mode transition, rolling back started/stopped services if a later step fails.
+func (router *Router) reconcileCoreModes(ctx context.Context, prev, next system.CoreProxySettings) error {
+	var proxyChangedTo string
+	if router.coreManager != nil && (prev.ProxyMode != next.ProxyMode || (next.ProxyMode == system.ProxyModeCaddy && prev.Decoupled)) {
+		if next.ProxyMode == system.ProxyModeCaddy {
+			if err := router.coreManager.Enable(ctx); err != nil {
+				return err
+			}
+			proxyChangedTo = system.ProxyModeCaddy
+		} else if prev.ProxyMode == system.ProxyModeCaddy {
+			if err := router.coreManager.Disable(ctx); err != nil {
+				return err
+			}
+			proxyChangedTo = next.ProxyMode
+		}
+	}
+	if ctrl, ok := router.coreManager.(autheliaController); ok && prev.AuthProvider != next.AuthProvider {
+		var authErr error
+		if next.AuthProvider == system.AuthProviderAuthelia {
+			authErr = ctrl.EnableAuthelia(ctx)
+		} else if prev.AuthProvider == system.AuthProviderAuthelia {
+			authErr = ctrl.DisableAuthelia(ctx)
+		}
+		if authErr != nil {
+			// Roll back the proxy transition so containers remain aligned with prev.
+			switch proxyChangedTo {
+			case system.ProxyModeCaddy:
+				_ = router.coreManager.Disable(context.Background())
+			case system.ProxyModeBuiltin, system.ProxyModeExternal:
+				if prev.ProxyMode == system.ProxyModeCaddy {
+					_ = router.coreManager.Enable(context.Background())
+				}
+			}
+			return authErr
+		}
+	}
+	if next.ProxyMode == system.ProxyModeCaddy && !next.Decoupled {
+		if syncer, ok := router.coreManager.(coreConfigSyncer); ok {
+			syncer.SyncConfig(router.state.Snapshot())
+		}
+	}
+	return nil
 }
 
 // handleAutheliaListUsers returns configured Authelia household users without password hashes.

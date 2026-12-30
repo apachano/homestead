@@ -17,12 +17,17 @@ import (
 )
 
 type fakeCoreProxyManager struct {
-	enableErr  error
-	disableErr error
-	caBytes    []byte
-	caErr      error
-	enabled    int
-	disabled   int
+	enableErr          error
+	disableErr         error
+	enableAutheliaErr  error
+	disableAutheliaErr error
+	caBytes            []byte
+	caErr              error
+	enabled            int
+	disabled           int
+	autheliaEnabled    int
+	autheliaDisabled   int
+	synced             int
 }
 
 func (f *fakeCoreProxyManager) Enable(context.Context) error {
@@ -33,6 +38,20 @@ func (f *fakeCoreProxyManager) Enable(context.Context) error {
 func (f *fakeCoreProxyManager) Disable(context.Context) error {
 	f.disabled++
 	return f.disableErr
+}
+
+func (f *fakeCoreProxyManager) EnableAuthelia(context.Context) error {
+	f.autheliaEnabled++
+	return f.enableAutheliaErr
+}
+
+func (f *fakeCoreProxyManager) DisableAuthelia(context.Context) error {
+	f.autheliaDisabled++
+	return f.disableAutheliaErr
+}
+
+func (f *fakeCoreProxyManager) SyncConfig(system.State) {
+	f.synced++
 }
 
 func (f *fakeCoreProxyManager) ReadRootCA() ([]byte, error) {
@@ -309,6 +328,8 @@ func TestCoreProxyManagerDelegationAndRootCA(t *testing.T) {
 
 func TestCoreModesAndGuidedSafeModeEnable(t *testing.T) {
 	router, _ := newSettingsTestRouter(t, true)
+	fake := &fakeCoreProxyManager{}
+	router.ConfigureCore(fake)
 	sendJSON := func(method, path, body string) *httptest.ResponseRecorder {
 		t.Helper()
 		req := httptest.NewRequest(method, path, bytes.NewBufferString(body))
@@ -324,12 +345,45 @@ func TestCoreModesAndGuidedSafeModeEnable(t *testing.T) {
 		t.Fatalf("modes change with Safe Mode ON = %d, want 403", rec.Code)
 	}
 
-	// Turn Safe Mode OFF and configure external proxy + external SSO.
+	// Turn Safe Mode OFF and reject unsafe external SSO fields (Caddy injection / javascript: URL).
 	if rec := sendJSON(http.MethodPatch, "/api/settings", `{"safe_mode":false}`); rec.Code != http.StatusOK {
 		t.Fatalf("safe_mode=false = %d: %s", rec.Code, rec.Body.String())
 	}
-	if rec := sendJSON(http.MethodPost, "/api/core/modes", `{"proxy_mode":"external","auth_provider":"external","trust_loopback_proxy":true,"external_sso":{"forward_auth_addr":"127.0.0.1:9000","manager_group":"homestead-managers"}}`); rec.Code != http.StatusOK {
+	for _, bad := range []string{
+		`{"auth_provider":"external","external_sso":{"forward_auth_addr":"127.0.0.1:9000\nreverse_proxy evil"}}`,
+		`{"auth_provider":"external","external_sso":{"forward_auth_uri":"/ok { respond 200 }"}}`,
+		`{"auth_provider":"external","external_sso":{"copy_headers":["Remote-User","Bad Header"]}}`,
+		`{"auth_provider":"external","external_sso":{"admin_portal_url":"javascript:alert(1)"}}`,
+	} {
+		if rec := sendJSON(http.MethodPost, "/api/core/modes", bad); rec.Code != http.StatusUnprocessableEntity {
+			t.Fatalf("expected 422 for unsafe external_sso %s, got %d: %s", bad, rec.Code, rec.Body.String())
+		}
+	}
+
+	// Switching away from Caddy + Authelia stops both services.
+	if rec := sendJSON(http.MethodPost, "/api/core/modes", `{"proxy_mode":"external","auth_provider":"external","trust_loopback_proxy":true,"external_sso":{"forward_auth_addr":"127.0.0.1:9000","manager_group":"homestead-managers","admin_portal_url":"https://sso.example.com"}}`); rec.Code != http.StatusOK {
 		t.Fatalf("modes external = %d: %s", rec.Code, rec.Body.String())
+	}
+	if fake.disabled != 1 || fake.autheliaDisabled != 1 {
+		t.Fatalf("expected Caddy and Authelia stopped on mode switch, got disabled=%d autheliaDisabled=%d", fake.disabled, fake.autheliaDisabled)
+	}
+
+	// Failed reconciliation rolls back persisted state.
+	fake.enableErr = errors.New("caddy boom")
+	if rec := sendJSON(http.MethodPost, "/api/core/modes", `{"proxy_mode":"caddy"}`); rec.Code != http.StatusBadGateway {
+		t.Fatalf("expected 502 on failed Caddy enable, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if got := router.state.Snapshot().Settings.CoreProxy.ProxyMode; got != system.ProxyModeExternal {
+		t.Fatalf("expected ProxyMode rolled back to external, got %q", got)
+	}
+	fake.enableErr = nil
+
+	// Switching back to Caddy reloads config when updating external SSO settings.
+	if rec := sendJSON(http.MethodPost, "/api/core/modes", `{"proxy_mode":"caddy"}`); rec.Code != http.StatusOK {
+		t.Fatalf("modes caddy = %d: %s", rec.Code, rec.Body.String())
+	}
+	if fake.enabled != 2 || fake.synced < 1 {
+		t.Fatalf("expected Caddy enabled and config synced, got enabled=%d synced=%d", fake.enabled, fake.synced)
 	}
 
 	// PATCH safe_mode=true fails with 422 while modes aren't Caddy+Authelia.

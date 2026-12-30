@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -67,7 +69,75 @@ const (
 	DefaultManagerGroup = "homestead-managers"
 )
 
-var dayDurationPattern = regexp.MustCompile(`^(\d+)d$`)
+var (
+	dayDurationPattern = regexp.MustCompile(`^(\d+)d$`)
+	httpTokenPattern   = regexp.MustCompile("^[!#$%&'*+\\-.^_`|~0-9A-Za-z]+$")
+	hostnamePattern    = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$`)
+)
+
+// containsControlOrCaddyToken rejects ASCII control characters and Caddy block/comment syntax.
+func containsControlOrCaddyToken(value string) bool {
+	for _, r := range value {
+		if r < 0x20 || r == 0x7f || r == '{' || r == '}' || r == ';' || r == '#' || r == '"' || r == '\'' {
+			return true
+		}
+	}
+	return false
+}
+
+// ValidateExternalSSOConfig checks external forward_auth fields to prevent Caddy directive
+// injection and reject non-HTTP(S) portal URLs before persisting or rendering configuration.
+func ValidateExternalSSOConfig(cfg *ExternalSSOConfig) error {
+	if cfg == nil {
+		return nil
+	}
+	if addr := strings.TrimSpace(cfg.ForwardAuthAddr); addr != "" {
+		if containsControlOrCaddyToken(addr) || strings.ContainsAny(addr, " \t") {
+			return fmt.Errorf("%w: forward_auth_addr must be a valid host:port target", ErrInvalidInput)
+		}
+		host, portStr, err := net.SplitHostPort(addr)
+		if err != nil {
+			return fmt.Errorf("%w: forward_auth_addr must be a valid host:port target", ErrInvalidInput)
+		}
+		port, err := strconv.Atoi(portStr)
+		if err != nil || port < 1 || port > 65535 {
+			return fmt.Errorf("%w: forward_auth_addr port must be between 1 and 65535", ErrInvalidInput)
+		}
+		if net.ParseIP(host) == nil && !hostnamePattern.MatchString(host) {
+			return fmt.Errorf("%w: forward_auth_addr host is invalid", ErrInvalidInput)
+		}
+	}
+	if uri := strings.TrimSpace(cfg.ForwardAuthURI); uri != "" {
+		if containsControlOrCaddyToken(uri) || strings.ContainsAny(uri, " \t") || !strings.HasPrefix(uri, "/") {
+			return fmt.Errorf("%w: forward_auth_uri must be a relative path starting with /", ErrInvalidInput)
+		}
+		parsed, err := url.ParseRequestURI(uri)
+		if err != nil || parsed.Scheme != "" || parsed.Host != "" {
+			return fmt.Errorf("%w: forward_auth_uri must be a relative path starting with /", ErrInvalidInput)
+		}
+	}
+	for _, header := range cfg.CopyHeaders {
+		h := strings.TrimSpace(header)
+		if h == "" || !httpTokenPattern.MatchString(h) {
+			return fmt.Errorf("%w: copy_headers entries must be valid HTTP header names", ErrInvalidInput)
+		}
+	}
+	if group := strings.TrimSpace(cfg.ManagerGroup); group != "" {
+		if containsControlOrCaddyToken(group) || len(group) > 64 {
+			return fmt.Errorf("%w: manager_group contains invalid characters", ErrInvalidInput)
+		}
+	}
+	if portalURL := strings.TrimSpace(cfg.AdminPortalURL); portalURL != "" {
+		if containsControlOrCaddyToken(portalURL) || strings.ContainsAny(portalURL, " \t") {
+			return fmt.Errorf("%w: admin_portal_url must be a valid http or https URL", ErrInvalidInput)
+		}
+		parsed, err := url.Parse(portalURL)
+		if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+			return fmt.Errorf("%w: admin_portal_url must use http:// or https://", ErrInvalidInput)
+		}
+	}
+	return nil
+}
 
 // ExternalSSOConfig holds minimal forward_auth settings for a user-managed SSO provider.
 type ExternalSSOConfig struct {
@@ -550,10 +620,22 @@ func (store *StateStore) UpdateCoreProxy(patch CoreProxyPatch) (CoreProxySetting
 	if patch.ClearExternalSSO {
 		store.state.Settings.CoreProxy.ExternalSSO = nil
 	} else if patch.ExternalSSO != nil {
+		if err := ValidateExternalSSOConfig(patch.ExternalSSO); err != nil {
+			store.state.Settings.CoreProxy = prev
+			store.state.SchemaVersion = prevSchema
+			return CoreProxySettings{}, err
+		}
 		cfg := *patch.ExternalSSO
 		if len(patch.ExternalSSO.CopyHeaders) > 0 {
-			cfg.CopyHeaders = append([]string(nil), patch.ExternalSSO.CopyHeaders...)
+			cfg.CopyHeaders = make([]string, 0, len(patch.ExternalSSO.CopyHeaders))
+			for _, h := range patch.ExternalSSO.CopyHeaders {
+				cfg.CopyHeaders = append(cfg.CopyHeaders, strings.TrimSpace(h))
+			}
 		}
+		cfg.ForwardAuthAddr = strings.TrimSpace(cfg.ForwardAuthAddr)
+		cfg.ForwardAuthURI = strings.TrimSpace(cfg.ForwardAuthURI)
+		cfg.ManagerGroup = strings.TrimSpace(cfg.ManagerGroup)
+		cfg.AdminPortalURL = strings.TrimSpace(cfg.AdminPortalURL)
 		store.state.Settings.CoreProxy.ExternalSSO = &cfg
 	}
 	store.state.Settings.CoreProxy = NormalizeCoreProxy(store.state.Settings.CoreProxy)

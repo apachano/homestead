@@ -7,6 +7,19 @@ import type { AutheliaUser, CoreStatusResponse } from '@/types/authTypes';
 import { getErrorMessage } from '@/utils/errors';
 import styles from './UsersPage.module.css';
 
+/** Returns a sanitized http/https URL string, omitting executable schemes like javascript:. */
+function safeExternalPortalURL(raw?: string): string | undefined {
+  if (!raw) return undefined;
+  try {
+    const parsed = new URL(raw);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:'
+      ? parsed.toString()
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 interface UsersPageProps {
   readonly serverName: Accessor<string>;
   readonly onOpenSecurity: () => void;
@@ -107,7 +120,11 @@ export function UsersPage(props: UsersPageProps): JSX.Element {
               users, groups, and Passkeys directly in your provider&apos;s admin console.
             </p>
             <div class={styles.actions}>
-              <Show when={coreStatus()?.core_proxy.external_sso?.admin_portal_url}>
+              <Show
+                when={safeExternalPortalURL(
+                  coreStatus()?.core_proxy.external_sso?.admin_portal_url,
+                )}
+              >
                 {(url) => (
                   <a
                     class={sharedStyles.primaryAction}

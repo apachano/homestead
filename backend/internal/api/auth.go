@@ -245,6 +245,7 @@ func (router *Router) handleAuthSetup(w http.ResponseWriter, r *http.Request) {
 	// Apply initial Safe Mode / provider choices if supplied by the first-run setup wizard.
 	if req.SafeMode != nil {
 		if !*req.SafeMode {
+			prevCore := system.NormalizeCoreProxy(router.state.Snapshot().Settings.CoreProxy)
 			safeOff := false
 			_, _ = router.state.UpdateSettings(system.SettingsPatch{SafeMode: &safeOff})
 			patch := system.CoreProxyPatch{}
@@ -257,7 +258,11 @@ func (router *Router) handleAuthSetup(w http.ResponseWriter, r *http.Request) {
 				patch.AuthProvider = &ap
 			}
 			if patch.ProxyMode != nil || patch.AuthProvider != nil {
-				_, _ = router.state.UpdateCoreProxy(patch)
+				if nextCore, updateErr := router.state.UpdateCoreProxy(patch); updateErr != nil {
+					slog.Warn("could not persist setup core mode choices", "error", updateErr)
+				} else if recErr := router.reconcileCoreModes(r.Context(), prevCore, nextCore); recErr != nil {
+					slog.Warn("could not reconcile core services after setup mode choices", "error", recErr)
+				}
 			}
 		}
 	}
