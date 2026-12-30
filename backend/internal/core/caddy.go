@@ -53,9 +53,9 @@ func normalizeLoopbackTarget(addr string) string {
 	return net.JoinHostPort(host, port)
 }
 
-// RenderCaddyfile produces a deterministic Caddyfile for Homestead Manager and isolated apps.
-// Apps stay isolated on https://<app>.local; Manager lives on https://<server>.local;
-// legacy settings.<server>.local redirects cleanly to https://<server>.local.
+// RenderCaddyfile produces a deterministic Caddyfile from explicit enabled routes only.
+// Routes are never derived from container names; apps with no routes or disabled routes
+// receive no Caddy configuration. Manager lives on https://<server>.local.
 func RenderCaddyfile(state system.State, apiAddr string) string {
 	serverName := strings.ToLower(strings.TrimSpace(state.ServerName))
 	if !system.IsValidDNSLabel(serverName) {
@@ -66,6 +66,46 @@ func RenderCaddyfile(state system.State, apiAddr string) string {
 		apiTarget = "127.0.0.1:8080"
 	}
 
+	ssoAddr, ssoURI, ssoHeaders := resolveSSOConfig(state.Settings.CoreProxy)
+	ssoEnabled := ssoAddr != ""
+
+	// Collect explicit enabled routes grouped by target host ("" = serverName).
+	routesByHost := make(map[string][]system.Route)
+	if state.Settings.CoreProxy.AutheliaEnabled || state.Settings.CoreProxy.AuthProvider == system.AuthProviderAuthelia {
+		routesByHost[""] = append(routesByHost[""], system.Route{
+			Host:    "",
+			Path:    "/auth",
+			Port:    9091,
+			Enabled: true,
+		})
+	}
+	appNames := make([]string, 0, len(state.Apps))
+	for name := range state.Apps {
+		appNames = append(appNames, name)
+	}
+	sort.Strings(appNames)
+	for _, name := range appNames {
+		for _, route := range system.EffectiveRoutes(state.Apps[name]) {
+			if !route.Enabled {
+				continue
+			}
+			if err := system.ValidateRoute(route); err != nil {
+				continue
+			}
+			host := strings.ToLower(strings.TrimSpace(route.Host))
+			if host == serverName {
+				host = ""
+			}
+			routesByHost[host] = append(routesByHost[host], system.Route{
+				Host:       host,
+				Path:       system.NormalizeRoutePath(route.Path),
+				Port:       route.Port,
+				RequireSSO: route.RequireSSO,
+				Enabled:    true,
+			})
+		}
+	}
+
 	var b strings.Builder
 	b.WriteString("# Managed by Homestead Manager — manual edits trigger Safe Mode decoupling.\n")
 	b.WriteString("{\n")
@@ -74,28 +114,19 @@ func RenderCaddyfile(state system.State, apiAddr string) string {
 	b.WriteString("\tauto_https disable_redirects\n")
 	b.WriteString("}\n\n")
 
-	// Resolve SSO provider settings (managed Authelia or user-provided external forward_auth).
-	ssoAddr, ssoURI, ssoHeaders := resolveSSOConfig(state.Settings.CoreProxy)
-	ssoEnabled := ssoAddr != ""
-
-	// Primary Homestead Manager UI + API.
+	// Primary Homestead Manager host + any explicit subpath routes bound to it.
 	fmt.Fprintf(&b, "https://%s.local {\n", serverName)
 	b.WriteString("\ttls internal\n")
-	if state.Settings.CoreProxy.AutheliaEnabled || state.Settings.CoreProxy.AuthProvider == system.AuthProviderAuthelia {
-		// Serve Authelia on the same single-label .local hostname so browsers and
-		// Linux nss-mdns (mdns4_minimal) resolve it reliably without multi-label .local issues.
-		b.WriteString("\thandle /auth {\n")
-		fmt.Fprintf(&b, "\t\treverse_proxy %s {\n", AutheliaAddr)
-		b.WriteString("\t\t\theader_up X-Real-IP {remote_host}\n")
-		b.WriteString("\t\t\theader_up X-Forwarded-Proto {scheme}\n")
-		b.WriteString("\t\t}\n")
-		b.WriteString("\t}\n")
-		b.WriteString("\thandle /auth/* {\n")
-		fmt.Fprintf(&b, "\t\treverse_proxy %s {\n", AutheliaAddr)
-		b.WriteString("\t\t\theader_up X-Real-IP {remote_host}\n")
-		b.WriteString("\t\t\theader_up X-Forwarded-Proto {scheme}\n")
-		b.WriteString("\t\t}\n")
-		b.WriteString("\t}\n")
+	serverRoutes := routesByHost[""]
+	sort.SliceStable(serverRoutes, func(i, j int) bool {
+		return serverRoutes[i].Path < serverRoutes[j].Path
+	})
+	for _, route := range serverRoutes {
+		if route.Path == "" {
+			continue
+		}
+		target := net.JoinHostPort("127.0.0.1", strconv.Itoa(route.Port))
+		writeSubpathHandle(&b, route.Path, target, ssoEnabled && route.RequireSSO, ssoAddr, ssoURI, ssoHeaders)
 	}
 	if ssoEnabled {
 		b.WriteString("\thandle /api/auth/sso/login {\n")
@@ -126,37 +157,64 @@ func RenderCaddyfile(state system.State, apiAddr string) string {
 	fmt.Fprintf(&b, "\tredir https://%s.local{uri} 302\n", serverName)
 	b.WriteString("}\n")
 
-	// Isolated app routes sorted deterministically by app name.
-	appNames := make([]string, 0, len(state.Apps))
-	for name := range state.Apps {
-		appNames = append(appNames, name)
+	// Isolated app host routes sorted deterministically.
+	hosts := make([]string, 0, len(routesByHost))
+	for host := range routesByHost {
+		if host != "" {
+			hosts = append(hosts, host)
+		}
 	}
-	sort.Strings(appNames)
+	sort.Strings(hosts)
 
-	for _, name := range appNames {
-		app := state.Apps[name]
-		domain := strings.ToLower(strings.TrimSpace(app.Domain))
-		if !system.IsValidDNSLabel(domain) || domain == serverName || app.Port < 1 || app.Port > 65535 {
-			continue
-		}
-		target := net.JoinHostPort("127.0.0.1", strconv.Itoa(app.Port))
+	for _, host := range hosts {
+		hostRoutes := routesByHost[host]
+		sort.SliceStable(hostRoutes, func(i, j int) bool {
+			return hostRoutes[i].Path < hostRoutes[j].Path
+		})
 		b.WriteString("\n")
-		fmt.Fprintf(&b, "https://%s.local {\n", domain)
+		fmt.Fprintf(&b, "https://%s.local {\n", host)
 		b.WriteString("\ttls internal\n")
-		if ssoEnabled && app.RequireSSO {
-			writeForwardAuth(&b, ssoAddr, ssoURI, ssoHeaders, "\t")
+		var rootRoute *system.Route
+		for i := range hostRoutes {
+			route := hostRoutes[i]
+			if route.Path == "" {
+				rootRoute = &hostRoutes[i]
+				continue
+			}
+			target := net.JoinHostPort("127.0.0.1", strconv.Itoa(route.Port))
+			writeSubpathHandle(&b, route.Path, target, ssoEnabled && route.RequireSSO, ssoAddr, ssoURI, ssoHeaders)
 		}
-		fmt.Fprintf(&b, "\treverse_proxy %s {\n", target)
-		b.WriteString("\t\theader_up X-Real-IP {remote_host}\n")
-		b.WriteString("\t\theader_up X-Forwarded-Proto {scheme}\n")
-		b.WriteString("\t}\n")
+		if rootRoute != nil {
+			target := net.JoinHostPort("127.0.0.1", strconv.Itoa(rootRoute.Port))
+			if ssoEnabled && rootRoute.RequireSSO {
+				writeForwardAuth(&b, ssoAddr, ssoURI, ssoHeaders, "\t")
+			}
+			fmt.Fprintf(&b, "\treverse_proxy %s {\n", target)
+			b.WriteString("\t\theader_up X-Real-IP {remote_host}\n")
+			b.WriteString("\t\theader_up X-Forwarded-Proto {scheme}\n")
+			b.WriteString("\t}\n")
+		}
 		b.WriteString("}\n\n")
-		fmt.Fprintf(&b, "http://%s.local {\n", domain)
+		fmt.Fprintf(&b, "http://%s.local {\n", host)
 		b.WriteString("\tredir https://{host}{uri} 302\n")
 		b.WriteString("}\n")
 	}
 
 	return b.String()
+}
+
+func writeSubpathHandle(b *strings.Builder, path, target string, useSSO bool, ssoAddr, ssoURI string, ssoHeaders []string) {
+	for _, matcher := range []string{path, path + "/*"} {
+		fmt.Fprintf(b, "\thandle %s {\n", matcher)
+		if useSSO {
+			writeForwardAuth(b, ssoAddr, ssoURI, ssoHeaders, "\t\t")
+		}
+		fmt.Fprintf(b, "\t\treverse_proxy %s {\n", target)
+		b.WriteString("\t\t\theader_up X-Real-IP {remote_host}\n")
+		b.WriteString("\t\t\theader_up X-Forwarded-Proto {scheme}\n")
+		b.WriteString("\t\t}\n")
+		b.WriteString("\t}\n")
+	}
 }
 
 func resolveSSOConfig(core system.CoreProxySettings) (addr, uri string, headers []string) {
@@ -197,11 +255,15 @@ func writeForwardAuth(b *strings.Builder, addr, uri string, headers []string, in
 	fmt.Fprintf(b, "%s}\n", indent)
 }
 
-// RenderComposeYAML renders the embedded Compose template for Caddy with resolved host paths.
+// RenderComposeYAML renders the bundled Caddy Compose template with resolved host paths.
 // Host networking lets Caddy bind :80/:443 and proxy loopback ports without NAT hairpins
 // while preserving real client source IPs and requiring zero Docker socket mount.
 func RenderComposeYAML(dataDir string) string {
-	return renderTemplate("templates/caddy/docker-compose.yml", map[string]string{
-		"HOMESTEAD_CADDY_DIR": CaddyDir(dataDir),
+	raw, err := coreCatalog.ReadFile("catalog/caddy/docker-compose.yml")
+	if err != nil {
+		panic("missing embedded caddy compose template: " + err.Error())
+	}
+	return substituteEnv(string(raw), map[string]string{
+		"HOMESTEAD_DATA_DIR": CaddyDir(dataDir),
 	})
 }

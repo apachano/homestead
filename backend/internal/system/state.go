@@ -148,12 +148,15 @@ type ExternalSSOConfig struct {
 	AdminPortalURL  string   `json:"admin_portal_url,omitempty"`
 }
 
-// CoreProxySettings records ownership, provider modes, and drift state for core proxy/auth services.
+// CoreProxySettings records ownership, generic target metadata, provider modes, and drift state.
 type CoreProxySettings struct {
 	Enabled            bool               `json:"enabled"`
 	AutheliaEnabled    bool               `json:"authelia_enabled,omitempty"`
 	ProxyMode          string             `json:"proxy_mode,omitempty"`
 	AuthProvider       string             `json:"auth_provider,omitempty"`
+	AppID              string             `json:"app_id,omitempty"`
+	Adapter            string             `json:"adapter,omitempty"`
+	AdminURL           string             `json:"admin_url,omitempty"`
 	TrustLoopbackProxy bool               `json:"trust_loopback_proxy,omitempty"`
 	ExternalSSO        *ExternalSSOConfig `json:"external_sso,omitempty"`
 	Decoupled          bool               `json:"decoupled"`
@@ -225,6 +228,9 @@ type CoreProxyPatch struct {
 	AutheliaEnabled    *bool
 	ProxyMode          *string
 	AuthProvider       *string
+	AppID              *string
+	Adapter            *string
+	AdminURL           *string
 	TrustLoopbackProxy *bool
 	ExternalSSO        *ExternalSSOConfig
 	ClearExternalSSO   bool
@@ -350,15 +356,16 @@ func ValidateSettingsPatch(patch SettingsPatch) error {
 
 // AppRecord describes persisted application metadata.
 type AppRecord struct {
-	Domain             string `json:"domain"`
-	Port               int    `json:"port"`
-	Status             string `json:"status"`
-	LastError          string `json:"last_error"`
-	UpdateError        string `json:"update_error,omitempty"`
-	Source             string `json:"source,omitempty"`
-	MarketplaceID      string `json:"marketplace_id,omitempty"`
-	MarketplaceVersion string `json:"marketplace_version,omitempty"`
-	RequireSSO         bool   `json:"require_sso,omitempty"`
+	Domain             string  `json:"domain"`
+	Port               int     `json:"port"`
+	Routes             []Route `json:"routes,omitempty"`
+	Status             string  `json:"status"`
+	LastError          string  `json:"last_error"`
+	UpdateError        string  `json:"update_error,omitempty"`
+	Source             string  `json:"source,omitempty"`
+	MarketplaceID      string  `json:"marketplace_id,omitempty"`
+	MarketplaceVersion string  `json:"marketplace_version,omitempty"`
+	RequireSSO         bool    `json:"require_sso,omitempty"`
 }
 
 // ImportedProject records a Compose project adopted from an existing container.
@@ -613,6 +620,15 @@ func (store *StateStore) UpdateCoreProxy(patch CoreProxyPatch) (CoreProxySetting
 	}
 	if patch.AuthProvider != nil {
 		store.state.Settings.CoreProxy.AuthProvider = *patch.AuthProvider
+	}
+	if patch.AppID != nil {
+		store.state.Settings.CoreProxy.AppID = *patch.AppID
+	}
+	if patch.Adapter != nil {
+		store.state.Settings.CoreProxy.Adapter = *patch.Adapter
+	}
+	if patch.AdminURL != nil {
+		store.state.Settings.CoreProxy.AdminURL = *patch.AdminURL
 	}
 	if patch.TrustLoopbackProxy != nil {
 		store.state.Settings.CoreProxy.TrustLoopbackProxy = *patch.TrustLoopbackProxy

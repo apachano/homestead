@@ -32,6 +32,11 @@ type coreConfigSyncer interface {
 	SyncConfig(system.State)
 }
 
+// coreProxyReleaser stops the managed proxy without restarting Go :80 (for external proxy mode).
+type coreProxyReleaser interface {
+	DisableRelease(context.Context) error
+}
+
 // autheliaUserManager manages non-root file-based Authelia household user entries.
 type autheliaUserManager interface {
 	ListAutheliaUsers() ([]core.AutheliaUser, error)
@@ -360,10 +365,23 @@ func (router *Router) reconcileCoreModes(ctx context.Context, prev, next system.
 			}
 			proxyChangedTo = system.ProxyModeCaddy
 		} else if prev.ProxyMode == system.ProxyModeCaddy {
-			if err := router.coreManager.Disable(ctx); err != nil {
-				return err
+			if next.ProxyMode == system.ProxyModeExternal {
+				if releaser, ok := router.coreManager.(coreProxyReleaser); ok {
+					if err := releaser.DisableRelease(ctx); err != nil {
+						return err
+					}
+					proxyChangedTo = next.ProxyMode
+				} else if err := router.coreManager.Disable(ctx); err != nil {
+					return err
+				} else {
+					proxyChangedTo = next.ProxyMode
+				}
+			} else {
+				if err := router.coreManager.Disable(ctx); err != nil {
+					return err
+				}
+				proxyChangedTo = next.ProxyMode
 			}
-			proxyChangedTo = next.ProxyMode
 		}
 	}
 	if ctrl, ok := router.coreManager.(autheliaController); ok && prev.AuthProvider != next.AuthProvider {

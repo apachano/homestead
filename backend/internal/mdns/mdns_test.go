@@ -105,6 +105,9 @@ func TestRegistryRecordsAndLiveUpdates(t *testing.T) {
 		Apps: map[string]system.AppRecord{
 			"jellyfin": {Domain: "media", Port: 8096},
 			"bad":      {Domain: "Invalid_Name", Port: 8080},
+			"internal": {Domain: "db", Port: 5432, Routes: []system.Route{}},
+			"disabled": {Routes: []system.Route{{Host: "hidden", Port: 9000, Enabled: false}}},
+			"subpath":  {Routes: []system.Route{{Host: "", Path: "/docs", Port: 9001, Enabled: true}}},
 		},
 	})
 

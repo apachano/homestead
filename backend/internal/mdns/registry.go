@@ -48,8 +48,13 @@ func (registry *Registry) SetState(state system.State) {
 		next[baseFQDN] = true
 	}
 	for _, app := range state.Apps {
-		if fqdn := formatLocalFQDN(app.Domain); fqdn != "" {
-			next[fqdn] = true
+		for _, route := range system.EffectiveRoutes(app) {
+			if !route.Enabled || route.Host == "" {
+				continue
+			}
+			if fqdn := formatLocalFQDN(route.Host); fqdn != "" {
+				next[fqdn] = true
+			}
 		}
 	}
 	registry.mu.Lock()

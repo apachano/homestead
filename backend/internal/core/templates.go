@@ -5,7 +5,7 @@ import (
 	"strings"
 )
 
-//go:embed templates/caddy/docker-compose.yml templates/authelia/docker-compose.yml templates/authelia/configuration.yml
+//go:embed templates/authelia/docker-compose.yml templates/authelia/configuration.yml
 var coreTemplates embed.FS
 
 // renderTemplate loads an embedded YAML template and substitutes only allowlisted placeholders.

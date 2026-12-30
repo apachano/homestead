@@ -119,23 +119,70 @@ func (proxy *Proxy) serve(w http.ResponseWriter, r *http.Request) {
 			http.Redirect(w, r, target.String(), http.StatusFound)
 			return
 		}
+		if adminHost {
+			if name, route, ok := matchRoute(state, "", r.URL.Path); ok && route.Path != "" {
+				proxy.forwardToRoute(w, r, name, route)
+				return
+			}
+		}
 		proxy.adminProxy.ServeHTTP(w, r)
 		return
 	}
-	for name, app := range state.Apps {
-		if host == app.Domain+".local" {
-			target, err := url.Parse("http://127.0.0.1:" + strconv.Itoa(app.Port))
-			if err != nil {
-				writeServiceError(w, http.StatusBadGateway, "invalid app route")
-				return
-			}
-			proxyHandler := httputil.NewSingleHostReverseProxy(target)
-			proxyHandler.ErrorHandler = func(w http.ResponseWriter, r *http.Request, err error) {
-				writeServiceError(w, http.StatusBadGateway, "app "+name+" is unavailable")
-			}
-			proxyHandler.ServeHTTP(w, r)
+	if strings.HasSuffix(host, ".local") {
+		hostLabel := strings.TrimSuffix(host, ".local")
+		if name, route, ok := matchRoute(state, hostLabel, r.URL.Path); ok {
+			proxy.forwardToRoute(w, r, name, route)
 			return
 		}
 	}
 	writeServiceError(w, http.StatusNotFound, "unknown host")
+}
+
+// matchRoute finds the most specific enabled explicit route matching hostLabel and requestPath.
+// Subpath routes match exact path or path+"/*"; root routes match any path on that host.
+func matchRoute(state system.State, hostLabel, requestPath string) (string, system.Route, bool) {
+	serverName := strings.ToLower(strings.TrimSpace(state.ServerName))
+	if serverName == "" {
+		serverName = system.DefaultServerName
+	}
+	var bestName string
+	var bestRoute system.Route
+	bestLen := -1
+	for name, app := range state.Apps {
+		for _, route := range system.EffectiveRoutes(app) {
+			if !route.Enabled || system.ValidateRoute(route) != nil {
+				continue
+			}
+			rHost := strings.ToLower(strings.TrimSpace(route.Host))
+			if rHost == serverName {
+				rHost = ""
+			}
+			if rHost != hostLabel {
+				continue
+			}
+			rPath := system.NormalizeRoutePath(route.Path)
+			if rPath != "" && requestPath != rPath && !strings.HasPrefix(requestPath, rPath+"/") {
+				continue
+			}
+			if len(rPath) > bestLen {
+				bestName = name
+				bestRoute = system.Route{Host: rHost, Path: rPath, Port: route.Port, RequireSSO: route.RequireSSO, Enabled: true}
+				bestLen = len(rPath)
+			}
+		}
+	}
+	return bestName, bestRoute, bestLen >= 0
+}
+
+func (proxy *Proxy) forwardToRoute(w http.ResponseWriter, r *http.Request, appName string, route system.Route) {
+	target, err := url.Parse("http://127.0.0.1:" + strconv.Itoa(route.Port))
+	if err != nil {
+		writeServiceError(w, http.StatusBadGateway, "invalid app route")
+		return
+	}
+	proxyHandler := httputil.NewSingleHostReverseProxy(target)
+	proxyHandler.ErrorHandler = func(w http.ResponseWriter, _ *http.Request, _ error) {
+		writeServiceError(w, http.StatusBadGateway, "app "+appName+" is unavailable")
+	}
+	proxyHandler.ServeHTTP(w, r)
 }

@@ -1,0 +1,16 @@
+{
+  "id": "caddy",
+  "name": "Caddy",
+  "description": "Local HTTPS reverse proxy with automatic internal certificates and zero Docker socket access.",
+  "category": "Core",
+  "version": "2.10-alpine",
+  "role": "reverse-proxy",
+  "compose_file": "docker-compose.yml",
+  "routes": [],
+  "provides": {
+    "proxy": {
+      "admin_url": "http://127.0.0.1:2019",
+      "adapter": "caddy-admin-api"
+    }
+  }
+}

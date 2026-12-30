@@ -107,7 +107,8 @@ func defaultReadinessProbe(ctx context.Context) error {
 	return fmt.Errorf("Caddy admin API did not become ready at %s", CaddyAdminAddr)
 }
 
-// WriteFiles atomically writes the managed Caddyfile and Compose file and returns the Caddyfile SHA-256.
+// WriteFiles atomically writes the managed Caddyfile and prepares the Caddy app bundle
+// (Compose file + .env) using the shared generic core runner, returning the Caddyfile SHA-256.
 func (m *Manager) WriteFiles(state system.State) (string, error) {
 	dir := CaddyDir(m.cfg.DataDir)
 	for _, sub := range []string{dir, filepath.Join(dir, "caddy-data"), filepath.Join(dir, "caddy-config")} {
@@ -119,9 +120,12 @@ func (m *Manager) WriteFiles(state system.State) (string, error) {
 	if err := writeFileAtomic(CaddyfilePath(m.cfg.DataDir), caddyfile, 0o644); err != nil {
 		return "", fmt.Errorf("write Caddyfile: %w", err)
 	}
-	composeYAML := []byte(RenderComposeYAML(m.cfg.DataDir))
-	if err := writeFileAtomic(ComposePath(m.cfg.DataDir), composeYAML, 0o600); err != nil {
-		return "", fmt.Errorf("write Caddy compose file: %w", err)
+	manifest, err := LoadCoreManifest("caddy")
+	if err != nil {
+		return "", err
+	}
+	if _, err := PrepareCoreApp(dir, manifest, state.ServerName, nil); err != nil {
+		return "", err
 	}
 	return system.HashManagedConfig(caddyfile), nil
 }
@@ -168,12 +172,21 @@ func (m *Manager) Enable(ctx context.Context) error {
 	enabled := true
 	decoupled := false
 	empty := ""
-	if _, err := m.state.UpdateCoreProxy(system.CoreProxyPatch{
+	patch := system.CoreProxyPatch{
 		Enabled:         &enabled,
 		Decoupled:       &decoupled,
 		DecoupledReason: &empty,
 		ManagedHash:     &hash,
-	}); err != nil {
+	}
+	if manifest, err := LoadCoreManifest("caddy"); err == nil && manifest.Provides.Proxy != nil {
+		appID := manifest.ID
+		adapter := manifest.Provides.Proxy.Adapter
+		adminURL := manifest.Provides.Proxy.AdminURL
+		patch.AppID = &appID
+		patch.Adapter = &adapter
+		patch.AdminURL = &adminURL
+	}
+	if _, err := m.state.UpdateCoreProxy(patch); err != nil {
 		rollback()
 		return fmt.Errorf("persist enabled core proxy state (restored built-in proxy): %w", err)
 	}
@@ -183,6 +196,16 @@ func (m *Manager) Enable(ctx context.Context) error {
 // Disable stops Caddy (preserving CA cert volumes), persists enabled=false, and reclaims the Go :80 proxy.
 // If Caddy cannot be stopped, Disable returns an error without mutating persisted state or starting the Go proxy.
 func (m *Manager) Disable(ctx context.Context) error {
+	return m.disable(ctx, true)
+}
+
+// DisableRelease stops Caddy without starting the built-in Go :80 proxy so an external proxy
+// (e.g. Traefik or Nginx Proxy Manager) can bind :80/:443 cleanly without port conflicts.
+func (m *Manager) DisableRelease(ctx context.Context) error {
+	return m.disable(ctx, false)
+}
+
+func (m *Manager) disable(ctx context.Context, restartBuiltin bool) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -213,7 +236,7 @@ func (m *Manager) Disable(ctx context.Context) error {
 		}
 		return fmt.Errorf("persist disabled core proxy state: %w", err)
 	}
-	if m.onStart != nil {
+	if restartBuiltin && m.onStart != nil {
 		if err := m.onStart(); err != nil {
 			return fmt.Errorf("Caddy stopped and disabled, but built-in proxy failed to start: %w", err)
 		}

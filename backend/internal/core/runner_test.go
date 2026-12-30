@@ -1,0 +1,111 @@
+package core
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"homestead/internal/system"
+)
+
+func TestLoadCoreManifestAndPrepareCoreApp(t *testing.T) {
+	manifest, err := LoadCoreManifest("caddy")
+	if err != nil {
+		t.Fatalf("LoadCoreManifest(caddy) failed: %v", err)
+	}
+	if manifest.Role != "reverse-proxy" {
+		t.Fatalf("caddy role = %q, want reverse-proxy", manifest.Role)
+	}
+	if len(manifest.Routes) != 0 {
+		t.Fatalf("expected caddy manifest to declare 0 web routes, got %d", len(manifest.Routes))
+	}
+	if manifest.Provides.Proxy == nil || manifest.Provides.Proxy.AdminURL != "http://127.0.0.1:2019" {
+		t.Fatalf("unexpected caddy provides.proxy: %+v", manifest.Provides.Proxy)
+	}
+
+	appDir := t.TempDir()
+	env, err := PrepareCoreApp(appDir, manifest, "cosmos", nil)
+	if err != nil {
+		t.Fatalf("PrepareCoreApp failed: %v", err)
+	}
+	if env["HOMESTEAD_DOMAIN"] != "cosmos.local" || env["HOMESTEAD_DATA_DIR"] != appDir {
+		t.Fatalf("unexpected runtime env: %+v", env)
+	}
+	envStat, err := os.Stat(filepath.Join(appDir, ".env"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if envStat.Mode().Perm() != 0o600 {
+		t.Fatalf(".env perm = %o, want 600", envStat.Mode().Perm())
+	}
+	envBytes, _ := os.ReadFile(filepath.Join(appDir, ".env"))
+	for _, want := range []string{"HOMESTEAD_DOMAIN=cosmos.local", "HOMESTEAD_SERVER_NAME=cosmos", "HOMESTEAD_UID=", "HOMESTEAD_GID="} {
+		if !strings.Contains(string(envBytes), want) {
+			t.Fatalf(".env missing %q:\n%s", want, envBytes)
+		}
+	}
+
+	// Declared secrets are generated once with 0600 permissions and preserved across re-runs.
+	secretDir := t.TempDir()
+	secretPath := filepath.Join(secretDir, "enc_key")
+	spec := system.SecretSpec{Name: "enc_key", Format: "base64_32", Prefix: "hs1/"}
+	first, err := ensureDeclaredSecret(secretPath, spec)
+	if err != nil {
+		t.Fatalf("ensureDeclaredSecret failed: %v", err)
+	}
+	if !strings.HasPrefix(first, "hs1/") {
+		t.Fatalf("expected prefix hs1/, got %q", first)
+	}
+	stat, err := os.Stat(secretPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stat.Mode().Perm() != 0o600 {
+		t.Fatalf("secret perm = %o, want 600", stat.Mode().Perm())
+	}
+	if err := os.Chmod(secretPath, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	second, err := ensureDeclaredSecret(secretPath, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second != first {
+		t.Fatal("ensureDeclaredSecret rotated existing secret unexpectedly")
+	}
+	repaired, _ := os.Stat(secretPath)
+	if repaired.Mode().Perm() != 0o600 {
+		t.Fatalf("expected secret perm repaired to 600, got %o", repaired.Mode().Perm())
+	}
+}
+
+func TestRenderCaddyfileExplicitAndInternalOnlyRoutes(t *testing.T) {
+	state := system.State{
+		ServerName: "cosmos",
+		Apps: map[string]system.AppRecord{
+			// Internal-only app (explicit empty routes slice) gets NO Caddy route.
+			"postgres": {Domain: "postgres", Port: 5432, Routes: []system.Route{}},
+			// Disabled route gets NO Caddy route.
+			"worker": {Routes: []system.Route{{Host: "worker", Port: 9000, Enabled: false}}},
+			// Multi-route app with both standalone host and subpath on server host.
+			"tools": {
+				Routes: []system.Route{
+					{Host: "tools", Port: 8090, Enabled: true},
+					{Host: "", Path: "/docs", Port: 8091, Enabled: true},
+				},
+			},
+		},
+	}
+	caddyfile := RenderCaddyfile(state, "127.0.0.1:8080")
+	for _, want := range []string{"https://tools.local", "reverse_proxy 127.0.0.1:8090", "handle /docs", "reverse_proxy 127.0.0.1:8091"} {
+		if !strings.Contains(caddyfile, want) {
+			t.Fatalf("Caddyfile missing %q:\n%s", want, caddyfile)
+		}
+	}
+	for _, forbidden := range []string{"postgres.local", "127.0.0.1:5432", "worker.local", "127.0.0.1:9000"} {
+		if strings.Contains(caddyfile, forbidden) {
+			t.Fatalf("Caddyfile should omit %q:\n%s", forbidden, caddyfile)
+		}
+	}
+}
