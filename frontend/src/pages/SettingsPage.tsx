@@ -1,6 +1,6 @@
 import { createEffect, createSignal, For, onMount, Show, type Accessor, type JSX } from 'solid-js';
 
-import { CATrustPanel } from '@/components/CATrustPanel';
+import { SecurityCorePanel } from '@/components/SecurityCorePanel';
 import { useTheme } from '@/context/ThemeContext';
 import { getSettings, updateSettings } from '@/services/apiClient';
 import { sharedStyles } from '@/styles/sharedStyles';
@@ -45,6 +45,7 @@ const SETTINGS_NAV_GROUPS: readonly SettingsNavGroup[] = [
   {
     label: 'System',
     items: [
+      { id: 'security', label: 'Security & Core' },
       { id: 'network', label: 'Network & Access' },
       { id: 'system', label: 'System Info' },
     ],
@@ -616,6 +617,18 @@ export function SettingsPage(props: SettingsPageProps): JSX.Element {
                   </section>
                 </Show>
 
+                <Show when={activeCategory() === 'security'}>
+                  <header class={styles.panelHeader}>
+                    <p class={sharedStyles.eyebrow}>System</p>
+                    <h2>Security &amp; Core</h2>
+                    <p>
+                      Manage Safe Mode, core Caddy/Authelia services, local admin password, active
+                      sessions, and local HTTPS root CA trust.
+                    </p>
+                  </header>
+                  <SecurityCorePanel onOpenCA={props.onOpenCA} />
+                </Show>
+
                 <Show when={activeCategory() === 'network'}>
                   <header class={styles.panelHeader}>
                     <p class={sharedStyles.eyebrow}>System</p>
@@ -665,7 +678,6 @@ export function SettingsPage(props: SettingsPageProps): JSX.Element {
                       </ul>
                     </div>
                   </section>
-                  <CATrustPanel onOpenStandalone={props.onOpenCA} />
                 </Show>
 
                 <Show when={activeCategory() === 'system'}>

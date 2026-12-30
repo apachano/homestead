@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"homestead/internal/api"
+	"homestead/internal/auth"
 	"homestead/internal/buildinfo"
 	"homestead/internal/compose"
 	"homestead/internal/config"
@@ -31,6 +32,7 @@ import (
 // main loads configuration, starts the API and proxy, and shuts down on signals.
 func main() {
 	showVersion := flag.Bool("version", false, "print build version metadata as JSON and exit")
+	resetAuth := flag.Bool("reset-auth", false, "reset local admin password and revoke all sessions, then exit")
 	flag.Parse()
 	if *showVersion {
 		encoder := json.NewEncoder(os.Stdout)
@@ -57,6 +59,23 @@ func main() {
 	if err != nil {
 		slog.Error("could not load state", "error", err)
 		os.Exit(1)
+	}
+	authStore, err := auth.NewStore(filepath.Join(cfg.DataDir, "auth.json"))
+	if err != nil {
+		slog.Error("could not load auth store", "error", err)
+		os.Exit(1)
+	}
+	if *resetAuth {
+		if err := authStore.Reset(); err != nil {
+			slog.Error("could not reset auth store", "error", err)
+			os.Exit(1)
+		}
+		if err := stateStore.SetAuthInitialized(false); err != nil {
+			slog.Error("could not update auth initialized state", "error", err)
+			os.Exit(1)
+		}
+		slog.Info("local admin authentication reset; visit the web UI to configure a new password")
+		return
 	}
 
 	manager := compose.NewManager(cfg, stateStore)
@@ -85,6 +104,7 @@ func main() {
 		os.Exit(1)
 	}
 	router.ConfigureCore(coreManager)
+	router.ConfigureAuth(authStore)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

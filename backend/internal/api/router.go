@@ -16,9 +16,11 @@ import (
 	"strings"
 	"time"
 
+	"homestead/internal/auth"
 	"homestead/internal/buildinfo"
 	"homestead/internal/compose"
 	"homestead/internal/config"
+	"homestead/internal/core"
 	"homestead/internal/docker"
 	"homestead/internal/marketplace"
 	"homestead/internal/system"
@@ -57,6 +59,10 @@ type Router struct {
 	static              http.Handler
 	lanAccess           *LANAccess
 	coreManager         CoreProxyManager
+	auth                AuthStore
+	setupLimiter        *auth.Limiter
+	loginLimiter        *auth.Limiter
+	caLimiter           *auth.Limiter
 	updater             UpdaterClient
 	checker             UpdateChecker
 	updates             *updateBroker
@@ -140,7 +146,10 @@ func NewRouter(cfg config.Config, state *system.StateStore, manager *compose.Man
 		containerChecker: dockerManager, containerUpdater: dockerManager,
 		imports: dockerManager, importComposeReader: dockerManager,
 		catalog: catalog, mux: http.NewServeMux(), lanAccess: lanAccessChecker,
-		updates: newUpdateBroker(),
+		setupLimiter: auth.NewLimiter(5, 15*time.Minute),
+		loginLimiter: auth.NewLimiter(10, 15*time.Minute),
+		caLimiter:    auth.NewLimiter(30, time.Minute),
+		updates:      newUpdateBroker(),
 	}
 	router.routes()
 	return router, nil
@@ -171,7 +180,18 @@ func (router *Router) routes() {
 	router.mux.HandleFunc("POST /api/core/enable", router.handleCoreEnable)
 	router.mux.HandleFunc("POST /api/core/disable", router.handleCoreDisable)
 	router.mux.HandleFunc("POST /api/core/decouple", router.handleCoreDecouple)
+	router.mux.HandleFunc("POST /api/core/authelia/enable", router.handleAutheliaEnable)
+	router.mux.HandleFunc("POST /api/core/authelia/disable", router.handleAutheliaDisable)
 	router.mux.HandleFunc("GET /api/core/ca.crt", router.handleCoreRootCA)
+	router.mux.HandleFunc("GET /api/auth/status", router.handleAuthStatus)
+	router.mux.HandleFunc("POST /api/auth/setup", router.handleAuthSetup)
+	router.mux.HandleFunc("POST /api/auth/login", router.handleAuthLogin)
+	router.mux.HandleFunc("POST /api/auth/logout", router.handleAuthLogout)
+	router.mux.HandleFunc("GET /api/auth/me", router.handleAuthMe)
+	router.mux.HandleFunc("GET /api/auth/sessions", router.handleAuthListSessions)
+	router.mux.HandleFunc("DELETE /api/auth/sessions/{id}", router.handleAuthRevokeSession)
+	router.mux.HandleFunc("POST /api/auth/sessions/revoke-all", router.handleAuthRevokeAllSessions)
+	router.mux.HandleFunc("POST /api/auth/password", router.handleAuthChangePassword)
 	router.mux.HandleFunc("GET /api/updates/status", router.handleUpdateStatus)
 	router.mux.HandleFunc("POST /api/updates/check", router.handleUpdateCheck)
 	router.mux.HandleFunc("PATCH /api/updates/channel", router.handleUpdateChannel)
@@ -216,9 +236,12 @@ func (router *Router) Static(staticFS fs.FS) {
 	router.static = http.FileServer(http.FS(staticFS))
 }
 
-// ServeHTTP checks request restrictions before dispatching API or static routes.
+// ServeHTTP checks request restrictions and authentication before dispatching API or static routes.
 func (router *Router) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if !router.checkRequest(w, r) {
+		return
+	}
+	if !router.requireAuth(w, r) {
 		return
 	}
 	if r.URL.Path == "/" || strings.HasPrefix(r.URL.Path, "/assets/") {
@@ -252,7 +275,9 @@ func isSPARoute(path string) bool {
 		strings.HasPrefix(path, "/apps/") ||
 		strings.HasPrefix(path, "/containers/") ||
 		path == "/updates" ||
-		path == "/ca"
+		path == "/ca" ||
+		path == "/login" ||
+		path == "/setup"
 }
 
 // checkRequest applies the host, origin, and content-type restrictions.
@@ -565,6 +590,20 @@ func (router *Router) handleDeleteImport(w http.ResponseWriter, r *http.Request)
 // or delegates a single-container Homestead app deletion to compose.Manager.
 func (router *Router) handleDeleteContainer(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
+	if router.state.Snapshot().Settings.SafeMode && router.containerList != nil {
+		if containers, listErr := router.containerList.List(r.Context()); listErr == nil {
+			for _, c := range containers {
+				if c.ID == id || strings.HasPrefix(c.ID, id) {
+					name := strings.TrimPrefix(c.Name, "/")
+					if name == core.CaddyContainerName || name == core.AutheliaContainerName {
+						writeServiceError(w, http.StatusForbidden, "Safe Mode protects "+name+"; turn off Safe Mode in Settings -> Security & Core to remove it")
+						return
+					}
+					break
+				}
+			}
+		}
+	}
 	result, err := router.containerDeleter.Delete(r.Context(), id)
 	if err != nil {
 		writeDockerError(w, err, "Docker container delete failed", "container_id", id)

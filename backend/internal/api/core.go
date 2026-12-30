@@ -21,6 +21,12 @@ type CoreProxyManager interface {
 	ReadRootCA() ([]byte, error)
 }
 
+// autheliaController is implemented by core managers that also orchestrate Authelia.
+type autheliaController interface {
+	EnableAuthelia(context.Context) error
+	DisableAuthelia(context.Context) error
+}
+
 // ConfigureCore attaches the managed Caddy reverse proxy controller to the router.
 func (router *Router) ConfigureCore(manager CoreProxyManager) {
 	router.coreManager = manager
@@ -120,7 +126,10 @@ func (router *Router) handleCoreDisable(w http.ResponseWriter, r *http.Request) 
 }
 
 // handleCoreRootCA serves Caddy's public local root CA certificate for device trust installation.
-func (router *Router) handleCoreRootCA(w http.ResponseWriter, _ *http.Request) {
+func (router *Router) handleCoreRootCA(w http.ResponseWriter, r *http.Request) {
+	if !router.checkRateLimit(w, r, router.caLimiter) {
+		return
+	}
 	if router.coreManager == nil {
 		writeServiceError(w, http.StatusNotFound, core.ErrCANotReady.Error())
 		return
@@ -140,6 +149,34 @@ func (router *Router) handleCoreRootCA(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(cert)
+}
+
+// handleAutheliaEnable starts the managed Authelia SSO/Passkey/2FA container and wires opt-in Caddy routes.
+func (router *Router) handleAutheliaEnable(w http.ResponseWriter, r *http.Request) {
+	controller, ok := router.coreManager.(autheliaController)
+	if !ok {
+		writeServiceError(w, http.StatusServiceUnavailable, "Authelia manager is not configured")
+		return
+	}
+	if err := controller.EnableAuthelia(r.Context()); err != nil {
+		writeServiceError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, router.buildCoreStatusResponse())
+}
+
+// handleAutheliaDisable stops the managed Authelia container while preserving users and secrets.
+func (router *Router) handleAutheliaDisable(w http.ResponseWriter, r *http.Request) {
+	controller, ok := router.coreManager.(autheliaController)
+	if !ok {
+		writeServiceError(w, http.StatusServiceUnavailable, "Authelia manager is not configured")
+		return
+	}
+	if err := controller.DisableAuthelia(r.Context()); err != nil {
+		writeServiceError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, router.buildCoreStatusResponse())
 }
 
 // handleCoreDecouple transfers core proxy ownership to manual control with zero data loss.

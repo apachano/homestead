@@ -8,6 +8,7 @@ export const SETTINGS_CATEGORY_IDS = [
   'server-name',
   'theme',
   'updates',
+  'security',
   'network',
   'system',
 ] as const;

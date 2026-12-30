@@ -97,6 +97,22 @@ func RenderCaddyfile(state system.State, apiAddr string) string {
 	fmt.Fprintf(&b, "\tredir https://%s.local{uri} 302\n", serverName)
 	b.WriteString("}\n")
 
+	// Opt-in Authelia SSO portal (handles WebAuthn Passkeys, TOTP/2FA, and multi-user sessions).
+	autheliaEnabled := state.Settings.CoreProxy.AutheliaEnabled
+	if autheliaEnabled {
+		b.WriteString("\n")
+		fmt.Fprintf(&b, "https://auth.%s.local {\n", serverName)
+		b.WriteString("\ttls internal\n")
+		fmt.Fprintf(&b, "\treverse_proxy %s {\n", AutheliaAddr)
+		b.WriteString("\t\theader_up X-Real-IP {remote_host}\n")
+		b.WriteString("\t\theader_up X-Forwarded-Proto {scheme}\n")
+		b.WriteString("\t}\n")
+		b.WriteString("}\n\n")
+		fmt.Fprintf(&b, "http://auth.%s.local {\n", serverName)
+		b.WriteString("\tredir https://{host}{uri} 302\n")
+		b.WriteString("}\n")
+	}
+
 	// Isolated app routes sorted deterministically by app name.
 	appNames := make([]string, 0, len(state.Apps))
 	for name := range state.Apps {
@@ -114,6 +130,12 @@ func RenderCaddyfile(state system.State, apiAddr string) string {
 		b.WriteString("\n")
 		fmt.Fprintf(&b, "https://%s.local {\n", domain)
 		b.WriteString("\ttls internal\n")
+		if autheliaEnabled && app.RequireSSO {
+			fmt.Fprintf(&b, "\tforward_auth %s {\n", AutheliaAddr)
+			b.WriteString("\t\turi /api/authz/forward-auth\n")
+			b.WriteString("\t\tcopy_headers Remote-User Remote-Groups Remote-Name Remote-Email\n")
+			b.WriteString("\t}\n")
+		}
 		fmt.Fprintf(&b, "\treverse_proxy %s {\n", target)
 		b.WriteString("\t\theader_up X-Real-IP {remote_host}\n")
 		b.WriteString("\t\theader_up X-Forwarded-Proto {scheme}\n")

@@ -18,6 +18,10 @@ describe('routes', () => {
       page: 'settings',
       settingsCategory: 'updates',
     });
+    expect(parseRoute('/settings/security')).toEqual({
+      page: 'settings',
+      settingsCategory: 'security',
+    });
     expect(parseRoute('/settings/unknown')).toEqual({
       page: 'settings',
       settingsCategory: 'server-name',

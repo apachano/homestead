@@ -13,8 +13,11 @@ import { DeleteContainerModal, type DeleteTarget } from '@/modals/DeleteContaine
 import { DeployModal } from '@/modals/DeployModal';
 import { UpdateContainerModal, type UpdateTarget } from '@/modals/UpdateContainerModal';
 import { UpdateModal } from '@/modals/UpdateModal';
+import { AuthPage } from '@/pages/AuthPage';
 import { MarketplacePage } from '@/pages/MarketplacePage';
 import { SettingsPage } from '@/pages/SettingsPage';
+import { getAuthStatus, logoutSession } from '@/services/authClient';
+import type { AuthStatus } from '@/types/authTypes';
 import {
   checkAppUpdates,
   checkContainerUpdates,
@@ -101,6 +104,8 @@ export function App(): JSX.Element {
 function HomesteadApp(): JSX.Element {
   const initialRoute = parseRoute(window.location.pathname);
   const { mode, setMode, applyServerDefault } = useTheme();
+  const [authStatus, setAuthStatus] = createSignal<AuthStatus | undefined>(undefined);
+  const [authError, setAuthError] = createSignal('');
   const [system, setSystem] = createSignal<SystemState>({
     server_name: 'homestead',
     is_configured: true,
@@ -377,21 +382,74 @@ function HomesteadApp(): JSX.Element {
     }
   };
 
-  onMount(() => {
-    const handlePopState = (): void => {
-      applyRoute(parseRoute(window.location.pathname));
-    };
-    window.addEventListener('popstate', handlePopState);
+  const startDashboardLoops = (): (() => void) => {
     void refresh();
     void refreshUpdates();
     void loadSettingsPreferences();
     void loadMarketplace();
     const interval = window.setInterval(() => void refresh(), 2000);
     const updateInterval = window.setInterval(() => void refreshUpdates(), 30000);
-    onCleanup(() => {
-      window.removeEventListener('popstate', handlePopState);
+    return (): void => {
       window.clearInterval(interval);
       window.clearInterval(updateInterval);
+    };
+  };
+
+  let stopLoops: (() => void) | undefined;
+
+  const ensureAuthenticatedLoops = (): void => {
+    if (!stopLoops) {
+      stopLoops = startDashboardLoops();
+    }
+  };
+
+  const handleAuthenticated = (sessionID: string): void => {
+    setAuthError('');
+    setAuthStatus({
+      initialized: true,
+      authenticated: true,
+      require_auth: true,
+      session_id: sessionID,
+    });
+    ensureAuthenticatedLoops();
+  };
+
+  const handleSignOut = async (): Promise<void> => {
+    try {
+      await logoutSession();
+    } catch {
+      // Clear local auth view even if the session already expired server-side.
+    }
+    if (stopLoops) {
+      stopLoops();
+      stopLoops = undefined;
+    }
+    setAuthStatus((prev) => ({
+      initialized: prev?.initialized ?? true,
+      authenticated: false,
+      require_auth: true,
+    }));
+  };
+
+  onMount(() => {
+    const handlePopState = (): void => {
+      applyRoute(parseRoute(window.location.pathname));
+    };
+    window.addEventListener('popstate', handlePopState);
+    void (async (): Promise<void> => {
+      try {
+        const status = await getAuthStatus();
+        setAuthStatus(status);
+        if (!status.require_auth || status.authenticated) {
+          ensureAuthenticatedLoops();
+        }
+      } catch (caughtError) {
+        setAuthError(getErrorMessage(caughtError, 'Could not verify authentication status'));
+      }
+    })();
+    onCleanup(() => {
+      window.removeEventListener('popstate', handlePopState);
+      if (stopLoops) stopLoops();
     });
   });
 
@@ -803,414 +861,449 @@ function HomesteadApp(): JSX.Element {
     }
   };
 
+  const isAuthGated = (): boolean => {
+    const status = authStatus();
+    if (!status) return false;
+    return status.require_auth && !status.authenticated;
+  };
+
   return (
-    <main class={styles.shell}>
-      <header class={styles.header}>
-        <div class={styles.headerTitle}>
-          <p class={sharedStyles.eyebrow}>Homestead Manager</p>
-          <h1>
-            {page() === 'marketplace'
-              ? 'Marketplace'
-              : page() === 'settings'
-                ? 'Settings'
-                : page() === 'ca'
-                  ? 'Local HTTPS Certificate'
-                  : system().server_name || 'homestead'}
-          </h1>
-        </div>
-        <nav class={styles.navigation} aria-label="Main navigation">
-          <button
-            type="button"
-            class={page() === 'dashboard' ? styles.navButtonActive : styles.navButton}
-            aria-current={page() === 'dashboard' ? 'page' : undefined}
-            onClick={() => navigate('dashboard')}
-          >
-            Dashboard
-          </button>
-          <button
-            type="button"
-            class={page() === 'marketplace' ? styles.navButtonActive : styles.navButton}
-            aria-current={page() === 'marketplace' ? 'page' : undefined}
-            onClick={() => navigate('marketplace')}
-          >
-            Marketplace
-          </button>
-        </nav>
-        <div class={styles.headerActions}>
-          <HeaderMenu
-            mode={mode}
-            availableUpdateVersion={() => updateStatus()?.available_update?.version}
-            onOpenSettings={() => navigate('settings')}
-            onOpenUpdates={openUpdatesModal}
-            onToggleTheme={() => setMode(mode() === 'dark' ? 'light' : 'dark')}
-          />
-        </div>
-      </header>
-
-      <UpdateBanner
-        status={updateStatus}
-        dismissedVersion={dismissedUpdateVersion}
-        showAvailable={showUpdateBanners}
-        onOpenModal={openUpdatesModal}
-        onDismiss={handleDismissUpdate}
-      />
-
-      <Show when={error()}>
-        <section class={styles.errorBanner} role="alert">
-          {error()}
-        </section>
-      </Show>
-      <Show when={refreshError()}>
-        <section class={styles.errorBanner} role="alert">
-          {refreshError()}
-        </section>
-      </Show>
-      <Show when={containerError()}>
-        <section class={styles.errorBanner} role="alert">
-          {containerError()}
-        </section>
-      </Show>
-
+    <Show
+      when={!(page() !== 'ca' && isAuthGated())}
+      fallback={
+        <AuthPage
+          initialized={() => authStatus()?.initialized ?? false}
+          onAuthenticated={handleAuthenticated}
+          onOpenCA={() => navigate('ca')}
+        />
+      }
+    >
       <Show
-        when={page() === 'dashboard'}
+        when={!authError() || page() === 'ca'}
         fallback={
+          <main class={styles.shell}>
+            <section class={styles.errorBanner} role="alert">
+              {authError()}
+            </section>
+          </main>
+        }
+      >
+        <main class={styles.shell}>
+          <header class={styles.header}>
+            <div class={styles.headerTitle}>
+              <p class={sharedStyles.eyebrow}>Homestead Manager</p>
+              <h1>
+                {page() === 'marketplace'
+                  ? 'Marketplace'
+                  : page() === 'settings'
+                    ? 'Settings'
+                    : page() === 'ca'
+                      ? 'Local HTTPS Certificate'
+                      : system().server_name || 'homestead'}
+              </h1>
+            </div>
+            <nav class={styles.navigation} aria-label="Main navigation">
+              <button
+                type="button"
+                class={page() === 'dashboard' ? styles.navButtonActive : styles.navButton}
+                aria-current={page() === 'dashboard' ? 'page' : undefined}
+                onClick={() => navigate('dashboard')}
+              >
+                Dashboard
+              </button>
+              <button
+                type="button"
+                class={page() === 'marketplace' ? styles.navButtonActive : styles.navButton}
+                aria-current={page() === 'marketplace' ? 'page' : undefined}
+                onClick={() => navigate('marketplace')}
+              >
+                Marketplace
+              </button>
+            </nav>
+            <div class={styles.headerActions}>
+              <HeaderMenu
+                mode={mode}
+                availableUpdateVersion={() => updateStatus()?.available_update?.version}
+                onOpenSettings={() => navigate('settings')}
+                onOpenUpdates={openUpdatesModal}
+                onToggleTheme={() => setMode(mode() === 'dark' ? 'light' : 'dark')}
+                onSignOut={
+                  authStatus()?.require_auth && authStatus()?.authenticated
+                    ? (): void => {
+                        void handleSignOut();
+                      }
+                    : undefined
+                }
+              />
+            </div>
+          </header>
+
+          <UpdateBanner
+            status={updateStatus}
+            dismissedVersion={dismissedUpdateVersion}
+            showAvailable={showUpdateBanners}
+            onOpenModal={openUpdatesModal}
+            onDismiss={handleDismissUpdate}
+          />
+
+          <Show when={error()}>
+            <section class={styles.errorBanner} role="alert">
+              {error()}
+            </section>
+          </Show>
+          <Show when={refreshError()}>
+            <section class={styles.errorBanner} role="alert">
+              {refreshError()}
+            </section>
+          </Show>
+          <Show when={containerError()}>
+            <section class={styles.errorBanner} role="alert">
+              {containerError()}
+            </section>
+          </Show>
+
           <Show
-            when={page() === 'marketplace'}
+            when={page() === 'dashboard'}
             fallback={
               <Show
-                when={page() === 'ca'}
+                when={page() === 'marketplace'}
                 fallback={
-                  <SettingsPage
-                    category={settingsCategory}
-                    onCategoryChange={handleSettingsCategoryChange}
-                    onSaved={handleSettingsSaved}
-                    onResetDismissedBanner={handleResetDismissedUpdate}
-                    onOpenUpdates={openUpdatesModal}
-                    onOpenCA={() => navigate('ca')}
-                    hasDismissedBanner={() => dismissedUpdateVersion() !== ''}
-                  />
+                  <Show
+                    when={page() === 'ca'}
+                    fallback={
+                      <SettingsPage
+                        category={settingsCategory}
+                        onCategoryChange={handleSettingsCategoryChange}
+                        onSaved={handleSettingsSaved}
+                        onResetDismissedBanner={handleResetDismissedUpdate}
+                        onOpenUpdates={openUpdatesModal}
+                        onOpenCA={() => navigate('ca')}
+                        hasDismissedBanner={() => dismissedUpdateVersion() !== ''}
+                      />
+                    }
+                  >
+                    <CATrustPanel standalone />
+                  </Show>
                 }
               >
-                <CATrustPanel standalone />
+                <MarketplacePage
+                  catalog={marketplace}
+                  loaded={marketplaceLoaded}
+                  apps={() => apps}
+                  dockerReachable={() => system().docker_reachable}
+                  pending={pendingMarketplaceInstalls}
+                  highlightedID={highlightedMarketplaceID}
+                  onClearHighlight={clearMarketplaceHighlight}
+                  onInstall={(id) => void handleMarketplaceInstall(id)}
+                />
               </Show>
             }
           >
-            <MarketplacePage
-              catalog={marketplace}
-              loaded={marketplaceLoaded}
-              apps={() => apps}
-              dockerReachable={() => system().docker_reachable}
-              pending={pendingMarketplaceInstalls}
-              highlightedID={highlightedMarketplaceID}
-              onClearHighlight={clearMarketplaceHighlight}
-              onInstall={(id) => void handleMarketplaceInstall(id)}
-            />
-          </Show>
-        }
-      >
-        <Show when={!system().docker_reachable}>
-          <section class={styles.bannerDanger} role="alert">
-            Docker is unavailable. Start the Docker socket proxy and retry.
-          </section>
-        </Show>
-        <Show when={apps.length === 0 && importedApps.length === 0}>
-          <section class={styles.empty}>No applications deployed yet.</section>
-        </Show>
-        <section class={styles.grid}>
-          <For each={sortedApps()}>
-            {(app) => {
-              /** Opens this app's details when the card surface is clicked. */
-              const handleCardClick = (): void => openAppDetails(app.app_name);
-              /** Opens the app without triggering the card's click handler twice. */
-              const handleTitleClick = (event: MouseEvent): void => {
-                event.stopPropagation();
-                openAppDetails(app.app_name);
-              };
-              return (
-                <article
-                  class={`${styles.card} ${styles.clickableCard}`}
-                  aria-busy={isAppBusy(app)}
-                  onClick={handleCardClick}
-                >
-                  <div class={styles.cardHeader}>
-                    <button
-                      type="button"
-                      class={styles.appTitleButton}
-                      aria-label={`View ${app.app_name} details`}
-                      onClick={handleTitleClick}
+            <Show when={!system().docker_reachable}>
+              <section class={styles.bannerDanger} role="alert">
+                Docker is unavailable. Start the Docker socket proxy and retry.
+              </section>
+            </Show>
+            <Show when={apps.length === 0 && importedApps.length === 0}>
+              <section class={styles.empty}>No applications deployed yet.</section>
+            </Show>
+            <section class={styles.grid}>
+              <For each={sortedApps()}>
+                {(app) => {
+                  /** Opens this app's details when the card surface is clicked. */
+                  const handleCardClick = (): void => openAppDetails(app.app_name);
+                  /** Opens the app without triggering the card's click handler twice. */
+                  const handleTitleClick = (event: MouseEvent): void => {
+                    event.stopPropagation();
+                    openAppDetails(app.app_name);
+                  };
+                  return (
+                    <article
+                      class={`${styles.card} ${styles.clickableCard}`}
+                      aria-busy={isAppBusy(app)}
+                      onClick={handleCardClick}
                     >
-                      {app.app_name}
-                    </button>
-                    <StatusBadge
-                      status={() => displayedAppStatus(app)}
-                      busy={() => isAppBusy(app)}
-                    />
-                  </div>
-                  <p>
-                    <b>Address:</b> {app.domain}.local
-                  </p>
-                  <p>
-                    <b>Port:</b> {app.port}
-                  </p>
-                  <Show when={app.source === 'marketplace'}>
-                    <p>
-                      <b>Source:</b> Marketplace
-                      {app.marketplace_version ? ` v${app.marketplace_version}` : ''}
-                    </p>
-                  </Show>
-                  <Show
-                    when={
-                      app.update_error ||
-                      (app.source === 'marketplace' &&
-                        app.marketplace_upgrade_available &&
-                        app.marketplace_latest_version)
-                    }
-                  >
-                    <div class={styles.badgeRow}>
-                      <Show when={app.update_error}>
-                        <span class={styles.statusFailed}>Update failed</span>
+                      <div class={styles.cardHeader}>
+                        <button
+                          type="button"
+                          class={styles.appTitleButton}
+                          aria-label={`View ${app.app_name} details`}
+                          onClick={handleTitleClick}
+                        >
+                          {app.app_name}
+                        </button>
+                        <StatusBadge
+                          status={() => displayedAppStatus(app)}
+                          busy={() => isAppBusy(app)}
+                        />
+                      </div>
+                      <p>
+                        <b>Address:</b> {app.domain}.local
+                      </p>
+                      <p>
+                        <b>Port:</b> {app.port}
+                      </p>
+                      <Show when={app.source === 'marketplace'}>
+                        <p>
+                          <b>Source:</b> Marketplace
+                          {app.marketplace_version ? ` v${app.marketplace_version}` : ''}
+                        </p>
                       </Show>
                       <Show
                         when={
-                          app.source === 'marketplace' &&
-                          app.marketplace_upgrade_available &&
-                          app.marketplace_latest_version
+                          app.update_error ||
+                          (app.source === 'marketplace' &&
+                            app.marketplace_upgrade_available &&
+                            app.marketplace_latest_version)
                         }
                       >
-                        <UpdateStatusPill
-                          status="available"
-                          label={`Upgrade available (v${app.marketplace_version} → v${app.marketplace_latest_version})`}
-                        />
+                        <div class={styles.badgeRow}>
+                          <Show when={app.update_error}>
+                            <span class={styles.statusFailed}>Update failed</span>
+                          </Show>
+                          <Show
+                            when={
+                              app.source === 'marketplace' &&
+                              app.marketplace_upgrade_available &&
+                              app.marketplace_latest_version
+                            }
+                          >
+                            <UpdateStatusPill
+                              status="available"
+                              label={`Upgrade available (v${app.marketplace_version} → v${app.marketplace_latest_version})`}
+                            />
+                          </Show>
+                        </div>
                       </Show>
-                    </div>
-                  </Show>
-                </article>
-              );
-            }}
-          </For>
-          <For each={sortedImportedApps()}>
-            {(imported) => {
-              const importedStatus = (): ImportedStackStatus =>
-                deriveImportedStatus(
-                  containersForProject(imported.project_name),
-                  pendingContainerOperations(),
-                );
-              const badgeClass = (): string | undefined => {
-                if (importedStatus() === 'updating') return styles.statusUpdating;
-                if (importedStatus() === 'running') return styles.statusRunning;
-                return styles.status;
-              };
-              return (
-                <article
-                  class={`${styles.card} ${styles.clickableCard}`}
-                  onClick={() => openImportedDetails(imported.project_name)}
-                >
-                  <div class={styles.cardHeader}>
-                    <button
-                      type="button"
-                      class={styles.appTitleButton}
-                      aria-label={`View ${imported.project_name} details`}
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        openImportedDetails(imported.project_name);
-                      }}
+                    </article>
+                  );
+                }}
+              </For>
+              <For each={sortedImportedApps()}>
+                {(imported) => {
+                  const importedStatus = (): ImportedStackStatus =>
+                    deriveImportedStatus(
+                      containersForProject(imported.project_name),
+                      pendingContainerOperations(),
+                    );
+                  const badgeClass = (): string | undefined => {
+                    if (importedStatus() === 'updating') return styles.statusUpdating;
+                    if (importedStatus() === 'running') return styles.statusRunning;
+                    return styles.status;
+                  };
+                  return (
+                    <article
+                      class={`${styles.card} ${styles.clickableCard}`}
+                      onClick={() => openImportedDetails(imported.project_name)}
                     >
-                      {imported.project_name}
-                    </button>
-                    <span class={badgeClass()}>{importedStatus()}</span>
-                  </div>
-                  <p>
-                    <b>Containers:</b> {imported.container_count}
-                  </p>
-                  <p>
-                    <b>Source:</b> Imported
-                  </p>
-                </article>
-              );
-            }}
-          </For>
-          <button
-            type="button"
-            class={styles.deployCard}
-            aria-label="+ Deploy Stack"
-            onClick={() => setDeployOpen(true)}
-          >
-            <span>+ Deploy Stack</span>
-            <span class={styles.deployCardHint}>Deploy a Compose stack</span>
-          </button>
-        </section>
+                      <div class={styles.cardHeader}>
+                        <button
+                          type="button"
+                          class={styles.appTitleButton}
+                          aria-label={`View ${imported.project_name} details`}
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            openImportedDetails(imported.project_name);
+                          }}
+                        >
+                          {imported.project_name}
+                        </button>
+                        <span class={badgeClass()}>{importedStatus()}</span>
+                      </div>
+                      <p>
+                        <b>Containers:</b> {imported.container_count}
+                      </p>
+                      <p>
+                        <b>Source:</b> Imported
+                      </p>
+                    </article>
+                  );
+                }}
+              </For>
+              <button
+                type="button"
+                class={styles.deployCard}
+                aria-label="+ Deploy Stack"
+                onClick={() => setDeployOpen(true)}
+              >
+                <span>+ Deploy Stack</span>
+                <span class={styles.deployCardHint}>Deploy a Compose stack</span>
+              </button>
+            </section>
 
-        <ContainerInventory
-          containers={() => containers}
-          managedProjectNames={managedProjectNames}
-          pending={pendingContainerOperations}
-          dockerReachable={() => system().docker_reachable}
-          isCheckingUpdates={isCheckingContainerUpdates}
-          onCheckUpdates={() => void handleCheckContainerUpdates()}
-          onSelect={(container) => openContainerDetails(container, 'primary')}
-        />
+            <ContainerInventory
+              containers={() => containers}
+              managedProjectNames={managedProjectNames}
+              pending={pendingContainerOperations}
+              dockerReachable={() => system().docker_reachable}
+              isCheckingUpdates={isCheckingContainerUpdates}
+              onCheckUpdates={() => void handleCheckContainerUpdates()}
+              onSelect={(container) => openContainerDetails(container, 'primary')}
+            />
 
-        <Show when={deployOpen()}>
-          <DeployModal onClose={() => setDeployOpen(false)} onDeployed={() => void refresh()} />
-        </Show>
+            <Show when={deployOpen()}>
+              <DeployModal onClose={() => setDeployOpen(false)} onDeployed={() => void refresh()} />
+            </Show>
+          </Show>
+          <Show when={updateModalOpen()}>
+            <UpdateModal
+              status={updateStatus}
+              onStatusChange={setUpdateStatus}
+              onUpdated={() => {
+                void refresh();
+                void refreshUpdates();
+              }}
+              onClose={closeUpdatesModal}
+            />
+          </Show>
+          <Show when={selectedApp()}>
+            {(app) => (
+              <AppDetailsModal
+                app={app}
+                initialTab={detailsInitialTab()}
+                onTabChange={(tab) =>
+                  syncUrl({ page: 'dashboard', appName: app().app_name, detailsTab: tab }, true)
+                }
+                containers={() => containersForProject(`homestead-${app().app_name}`)}
+                pendingContainers={pendingContainerOperations}
+                dockerReachable={() => system().docker_reachable}
+                busy={() => isAppBusy(app())}
+                status={() => displayedAppStatus(app())}
+                actionError={appActionError}
+                onClose={() => {
+                  setAppActionError('');
+                  setSelectedAppName('');
+                  syncUrl({ page: 'dashboard' });
+                }}
+                onStart={startSelectedApp}
+                onStop={stopSelectedApp}
+                onRestart={restartSelectedApp}
+                onUpdate={openUpdateApp}
+                onUpgradeMarketplace={openUpgradeMarketplaceApp}
+                onDetach={handleDetachSelectedApp}
+                onCheckUpdates={() => void handleCheckAppUpdates(app().app_name)}
+                isCheckingUpdates={isCheckingContainerUpdates}
+                onDelete={deleteSelectedApp}
+                onSaveConfiguration={saveSelectedAppConfiguration}
+                onComposeApplied={() => void refresh()}
+                onStartContainer={(containerID) =>
+                  void handleContainerOperation(containerID, 'starting')
+                }
+                onStopContainer={(containerID) =>
+                  void handleContainerOperation(containerID, 'stopping')
+                }
+                onRestartContainer={(containerID) =>
+                  void handleContainerOperation(containerID, 'restarting')
+                }
+                onUpdateContainer={openUpdateContainer}
+              />
+            )}
+          </Show>
+          <Show when={selectedImportedApp()}>
+            {(imported) => (
+              <AppDetailsModal
+                importedApp={imported}
+                containers={() => containersForProject(imported().project_name)}
+                pendingContainers={pendingContainerOperations}
+                dockerReachable={() => system().docker_reachable}
+                busy={() => false}
+                actionError={appActionError}
+                actionNotice={appActionNotice}
+                onClose={() => {
+                  setAppActionError('');
+                  setAppActionNotice('');
+                  setSelectedImportProject('');
+                }}
+                onDelete={() => {
+                  setDeleteError('');
+                  setDeleteTarget({
+                    kind: 'imported-app',
+                    name: imported().project_name,
+                    projectName: imported().project_name,
+                    containerCount: imported().container_count,
+                  });
+                }}
+                onComposeApplied={() => void refresh()}
+                onStartContainer={(containerID) =>
+                  void handleContainerOperation(containerID, 'starting')
+                }
+                onStopContainer={(containerID) =>
+                  void handleContainerOperation(containerID, 'stopping')
+                }
+                onRestartContainer={(containerID) =>
+                  void handleContainerOperation(containerID, 'restarting')
+                }
+                onUpdateContainer={openUpdateContainer}
+              />
+            )}
+          </Show>
+          <Show when={selectedContainer()}>
+            {(container) => (
+              <AppDetailsModal
+                container={container}
+                initialTab={detailsInitialTab()}
+                onTabChange={(tab) =>
+                  syncUrl({ page: 'dashboard', containerID: container().id, detailsTab: tab }, true)
+                }
+                containers={() => [container()]}
+                pendingContainers={pendingContainerOperations}
+                dockerReachable={() => system().docker_reachable}
+                busy={() => pendingContainerOperations()[container().id] !== undefined}
+                actionError={appActionError}
+                onClose={() => {
+                  setAppActionError('');
+                  setSelectedContainerID('');
+                  syncUrl({ page: 'dashboard' });
+                }}
+                onDelete={() => openDeleteContainer(container())}
+                onDeleteContainer={openDeleteContainer}
+                onUpdateContainer={openUpdateContainer}
+                onImportContainer={(containerID) =>
+                  void handleContainerOperation(containerID, 'importing')
+                }
+                onComposeApplied={() => void refresh()}
+                onStartContainer={(containerID) =>
+                  void handleContainerOperation(containerID, 'starting')
+                }
+                onStopContainer={(containerID) =>
+                  void handleContainerOperation(containerID, 'stopping')
+                }
+                onRestartContainer={(containerID) =>
+                  void handleContainerOperation(containerID, 'restarting')
+                }
+              />
+            )}
+          </Show>
+          <Show when={updateTarget()}>
+            {(target) => (
+              <UpdateContainerModal
+                target={target()}
+                isUpdating={isUpdatingTarget()}
+                error={updateTargetError()}
+                onConfirm={() => void confirmUpdateTarget()}
+                onClose={() => {
+                  setUpdateTargetError('');
+                  setUpdateTarget(undefined);
+                }}
+              />
+            )}
+          </Show>
+          <Show when={deleteTarget()}>
+            {(target) => (
+              <DeleteContainerModal
+                target={target()}
+                isDeleting={isDeletingTarget()}
+                error={deleteError()}
+                onConfirm={() => void confirmDeleteTarget()}
+                onClose={() => {
+                  setDeleteError('');
+                  setDeleteTarget(undefined);
+                }}
+              />
+            )}
+          </Show>
+        </main>
       </Show>
-      <Show when={updateModalOpen()}>
-        <UpdateModal
-          status={updateStatus}
-          onStatusChange={setUpdateStatus}
-          onUpdated={() => {
-            void refresh();
-            void refreshUpdates();
-          }}
-          onClose={closeUpdatesModal}
-        />
-      </Show>
-      <Show when={selectedApp()}>
-        {(app) => (
-          <AppDetailsModal
-            app={app}
-            initialTab={detailsInitialTab()}
-            onTabChange={(tab) =>
-              syncUrl({ page: 'dashboard', appName: app().app_name, detailsTab: tab }, true)
-            }
-            containers={() => containersForProject(`homestead-${app().app_name}`)}
-            pendingContainers={pendingContainerOperations}
-            dockerReachable={() => system().docker_reachable}
-            busy={() => isAppBusy(app())}
-            status={() => displayedAppStatus(app())}
-            actionError={appActionError}
-            onClose={() => {
-              setAppActionError('');
-              setSelectedAppName('');
-              syncUrl({ page: 'dashboard' });
-            }}
-            onStart={startSelectedApp}
-            onStop={stopSelectedApp}
-            onRestart={restartSelectedApp}
-            onUpdate={openUpdateApp}
-            onUpgradeMarketplace={openUpgradeMarketplaceApp}
-            onDetach={handleDetachSelectedApp}
-            onCheckUpdates={() => void handleCheckAppUpdates(app().app_name)}
-            isCheckingUpdates={isCheckingContainerUpdates}
-            onDelete={deleteSelectedApp}
-            onSaveConfiguration={saveSelectedAppConfiguration}
-            onComposeApplied={() => void refresh()}
-            onStartContainer={(containerID) =>
-              void handleContainerOperation(containerID, 'starting')
-            }
-            onStopContainer={(containerID) =>
-              void handleContainerOperation(containerID, 'stopping')
-            }
-            onRestartContainer={(containerID) =>
-              void handleContainerOperation(containerID, 'restarting')
-            }
-            onUpdateContainer={openUpdateContainer}
-          />
-        )}
-      </Show>
-      <Show when={selectedImportedApp()}>
-        {(imported) => (
-          <AppDetailsModal
-            importedApp={imported}
-            containers={() => containersForProject(imported().project_name)}
-            pendingContainers={pendingContainerOperations}
-            dockerReachable={() => system().docker_reachable}
-            busy={() => false}
-            actionError={appActionError}
-            actionNotice={appActionNotice}
-            onClose={() => {
-              setAppActionError('');
-              setAppActionNotice('');
-              setSelectedImportProject('');
-            }}
-            onDelete={() => {
-              setDeleteError('');
-              setDeleteTarget({
-                kind: 'imported-app',
-                name: imported().project_name,
-                projectName: imported().project_name,
-                containerCount: imported().container_count,
-              });
-            }}
-            onComposeApplied={() => void refresh()}
-            onStartContainer={(containerID) =>
-              void handleContainerOperation(containerID, 'starting')
-            }
-            onStopContainer={(containerID) =>
-              void handleContainerOperation(containerID, 'stopping')
-            }
-            onRestartContainer={(containerID) =>
-              void handleContainerOperation(containerID, 'restarting')
-            }
-            onUpdateContainer={openUpdateContainer}
-          />
-        )}
-      </Show>
-      <Show when={selectedContainer()}>
-        {(container) => (
-          <AppDetailsModal
-            container={container}
-            initialTab={detailsInitialTab()}
-            onTabChange={(tab) =>
-              syncUrl({ page: 'dashboard', containerID: container().id, detailsTab: tab }, true)
-            }
-            containers={() => [container()]}
-            pendingContainers={pendingContainerOperations}
-            dockerReachable={() => system().docker_reachable}
-            busy={() => pendingContainerOperations()[container().id] !== undefined}
-            actionError={appActionError}
-            onClose={() => {
-              setAppActionError('');
-              setSelectedContainerID('');
-              syncUrl({ page: 'dashboard' });
-            }}
-            onDelete={() => openDeleteContainer(container())}
-            onDeleteContainer={openDeleteContainer}
-            onUpdateContainer={openUpdateContainer}
-            onImportContainer={(containerID) =>
-              void handleContainerOperation(containerID, 'importing')
-            }
-            onComposeApplied={() => void refresh()}
-            onStartContainer={(containerID) =>
-              void handleContainerOperation(containerID, 'starting')
-            }
-            onStopContainer={(containerID) =>
-              void handleContainerOperation(containerID, 'stopping')
-            }
-            onRestartContainer={(containerID) =>
-              void handleContainerOperation(containerID, 'restarting')
-            }
-          />
-        )}
-      </Show>
-      <Show when={updateTarget()}>
-        {(target) => (
-          <UpdateContainerModal
-            target={target()}
-            isUpdating={isUpdatingTarget()}
-            error={updateTargetError()}
-            onConfirm={() => void confirmUpdateTarget()}
-            onClose={() => {
-              setUpdateTargetError('');
-              setUpdateTarget(undefined);
-            }}
-          />
-        )}
-      </Show>
-      <Show when={deleteTarget()}>
-        {(target) => (
-          <DeleteContainerModal
-            target={target()}
-            isDeleting={isDeletingTarget()}
-            error={deleteError()}
-            onConfirm={() => void confirmDeleteTarget()}
-            onClose={() => {
-              setDeleteError('');
-              setDeleteTarget(undefined);
-            }}
-          />
-        )}
-      </Show>
-    </main>
+    </Show>
   );
 }

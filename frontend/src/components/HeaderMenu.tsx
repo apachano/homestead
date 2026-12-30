@@ -11,6 +11,7 @@ interface HeaderMenuProps {
   readonly onOpenSettings?: () => void;
   readonly onOpenUpdates: () => void;
   readonly onToggleTheme: () => void;
+  readonly onSignOut?: (() => void) | undefined;
 }
 
 /**
@@ -115,6 +116,21 @@ export function HeaderMenu(props: HeaderMenuProps): JSX.Element {
           <button type="button" role="menuitem" class={styles.menuItem} onClick={handleToggleTheme}>
             {props.mode() === 'dark' ? 'Light' : 'Dark'} theme
           </button>
+          <Show when={props.onSignOut}>
+            {(signOut) => (
+              <button
+                type="button"
+                role="menuitem"
+                class={styles.menuItem}
+                onClick={() => {
+                  closeMenu();
+                  signOut()();
+                }}
+              >
+                Sign out
+              </button>
+            )}
+          </Show>
         </div>
       </Show>
     </div>

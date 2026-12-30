@@ -69,7 +69,6 @@ describe('SettingsPage', () => {
     expect(screen.getByText('192.168.1.0/24')).toBeTruthy();
     expect(screen.getByText('127.0.0.1:8080')).toBeTruthy();
     expect(screen.getByText('homestead.local')).toBeTruthy();
-    expect(screen.getByRole('link', { name: 'Download Root CA Certificate' })).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: 'System Info' }));
     expect(screen.getByText('v0.2.0')).toBeTruthy();
