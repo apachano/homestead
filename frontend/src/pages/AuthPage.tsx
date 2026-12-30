@@ -142,7 +142,7 @@ export function AuthPage(props: AuthPageProps): JSX.Element {
                 are down.
               </p>
             </header>
-            <div class={sharedStyles.calloutNotice} role="status">
+            <div class={`${sharedStyles.calloutNotice} ${styles.recoveryCodeBox}`} role="status">
               <code aria-label="Break-glass recovery code">{issuedRecoveryCode()}</code>
             </div>
             <div class={styles.form}>
@@ -153,15 +153,13 @@ export function AuthPage(props: AuthPageProps): JSX.Element {
               >
                 {copied() ? 'Copied' : 'Copy recovery code'}
               </button>
-              <label class={styles.field}>
-                <span>
-                  <input
-                    type="checkbox"
-                    checked={savedConfirmed()}
-                    onChange={(event) => setSavedConfirmed(event.currentTarget.checked)}
-                  />{' '}
-                  I have saved this recovery code
-                </span>
+              <label class={styles.checkboxRow}>
+                <input
+                  type="checkbox"
+                  checked={savedConfirmed()}
+                  onChange={(event) => setSavedConfirmed(event.currentTarget.checked)}
+                />
+                <span>I have saved this recovery code</span>
               </label>
               <button
                 type="button"
@@ -225,19 +223,30 @@ export function AuthPage(props: AuthPageProps): JSX.Element {
           <Show when={!showSSOButton()}>
             <form class={styles.form} onSubmit={(event) => void handleSubmit(event)}>
               <Show when={!props.initialized()}>
-                <label class={styles.field}>
-                  <span>
+                <label class={styles.safeModeCard}>
+                  <div class={styles.safeModeText}>
+                    <span class={styles.safeModeTitleRow}>
+                      <span>Safe Mode</span>
+                      <span class={styles.recommendedPill}>Recommended</span>
+                    </span>
+                    <span class={styles.subtitle}>
+                      Runs managed Caddy HTTPS and Rauthy SSO (OIDC, Passkeys, Avatars) and locks
+                      them against accidental deletion.
+                    </span>
+                  </div>
+                  <span class={styles.switchControl}>
                     <input
                       type="checkbox"
+                      role="switch"
+                      aria-label="Safe Mode"
+                      class={styles.switchInput}
                       checked={safeMode()}
                       disabled={submitting()}
                       onChange={(event) => setSafeMode(event.currentTarget.checked)}
-                    />{' '}
-                    Keep <b>Safe Mode</b> on (Recommended)
-                  </span>
-                  <span class={styles.subtitle}>
-                    Runs managed Caddy HTTPS and Rauthy SSO (OIDC, Passkeys, Avatars) and locks them
-                    against accidental deletion.
+                    />
+                    <span class={styles.switchTrack} aria-hidden="true">
+                      <span class={styles.switchThumb} />
+                    </span>
                   </span>
                 </label>
 
