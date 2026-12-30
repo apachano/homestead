@@ -21,24 +21,35 @@ Core infrastructure services managed via Docker Compose (with
   owning `:80`/`:443` with local HTTPS (`tls internal`), routing
   `https://<server>.local` to Manager and keeping apps isolated on
   `https://<app>.local`.
-- **Authelia (`homestead-authelia`, `authelia/authelia:4.39`)** — optional SSO
-  service providing WebAuthn Passkeys, TOTP/2FA, and multi-user sessions as
-  opt-in Caddy `forward_auth` per `<app>.local` app.
+- **Rauthy (`homestead-rauthy`, `ghcr.io/sebadob/rauthy:0.38.5`)** — standalone
+  OIDC, Passkey, and SSO provider running at `https://rauthy.local` with built-in
+  Admin (`/auth/v1/admin`) and Account (`/auth/v1/account`) UIs. Prepared from
+  the shared Marketplace-style bundle format (`backend/internal/core/catalog/`)
+  with declarative `bootstrap/clients.json` and `bootstrap/groups.json`.
 
-Authentication is intentionally two-layer: Manager itself uses a minimal,
-self-contained single-admin account (**Argon2id** hash in `0600` `auth.json` +
-opaque SHA-256-hashed session cookies + rate limiting + `-reset-auth` SSH
-recovery) with **no** dependency on Docker or Authelia.
+Authentication is intentionally decoupled:
+- When SSO (`rauthy` or external OIDC) is active, Homestead Manager authenticates
+  via standard **OIDC Authorization Code + PKCE (`S256`)** with **zero** shared
+  cookies across `.local` domains, plus a reusable one-time break-glass
+  **recovery code** (`XXXX-XXXX-XXXX-XXXX`, Argon2id-hashed in `0600 auth.json`)
+  that works even if Docker, Caddy, or Rauthy are stopped.
+- When SSO is off (`none`), `auth.json` stores a single local admin password.
+- `homestead-manager -reset-auth` over SSH always remains available for host
+  recovery.
 
 ## Current status
 
 The current implementation (`v0.4.0`) includes:
 
-- **Security & Core:** `Safe Mode` (default ON, protects managed core
-  containers from accidental deletion/drift), managed Caddy HTTPS + `/ca` root
-  certificate download and OS trust guide (iOS, Android, macOS, Windows, Linux),
-  embedded RFC 6762 mDNS responder, local Argon2id admin auth with first-run
-  password setup, session management, rate limiting, and opt-in Authelia SSO.
+- **Security & Core:** `Safe Mode` (default ON on fresh installs, protects
+  managed core containers from accidental deletion), managed Caddy HTTPS + `/ca`
+  root certificate download and OS trust guide (iOS, Android, macOS, Windows,
+  Linux), embedded RFC 6762 mDNS responder (`<server>.local` and `rauthy.local`),
+  standalone Rauthy OIDC SSO with declarative client bootstrapping, one-time
+  break-glass recovery code (with modal regeneration), segmented Reverse Proxy
+  (**Default / Fallback / Self-Managed**) and Household SSO
+  (**Default / Self-Managed / Off**) controls with Pause/Delete prompts, and
+  Option A LAN recovery listener (`:8080`) + opportunistic `:80` watchdog.
 - **Navigation & Settings:** path-based navigation on `<server>.local` (default
   `homestead.local`; legacy `settings.<server>.local` redirects `302`; apps stay
   isolated on `<app>.local`), Discord-style **Settings** (**Server Name**,
