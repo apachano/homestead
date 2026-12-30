@@ -1,7 +1,7 @@
 import type { DetailsTab } from '@/modals/AppDetailsModal';
 
 /** Top-level pages routed under <server>.local. */
-export type AppPage = 'dashboard' | 'marketplace' | 'settings';
+export type AppPage = 'dashboard' | 'marketplace' | 'settings' | 'ca';
 
 /** Supported Settings sidebar category identifiers (also used as URL segments). */
 export const SETTINGS_CATEGORY_IDS = [
@@ -82,6 +82,9 @@ export function parseRoute(pathname: string): ParsedRoute {
   if (first === 'updates') {
     return { page: 'dashboard', openUpdates: true };
   }
+  if (first === 'ca') {
+    return { page: 'ca' };
+  }
   return { page: 'dashboard' };
 }
 
@@ -98,6 +101,9 @@ export function buildRoutePath(route: ParsedRoute): string {
   }
   if (route.page === 'settings') {
     return `/settings/${route.settingsCategory ?? 'server-name'}`;
+  }
+  if (route.page === 'ca') {
+    return '/ca';
   }
   if (route.openUpdates) {
     return '/updates';

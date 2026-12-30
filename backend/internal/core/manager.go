@@ -1,0 +1,280 @@
+package core
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"homestead/internal/config"
+	"homestead/internal/system"
+)
+
+// ErrCANotReady indicates Caddy has not generated its local root CA certificate yet.
+var ErrCANotReady = errors.New("local root CA certificate is not available yet")
+
+// CommandRunner executes a Compose CLI command inside dir.
+type CommandRunner func(ctx context.Context, dir string, args ...string) error
+
+// ReadinessProbe checks whether the managed Caddy instance is serving requests.
+type ReadinessProbe func(ctx context.Context) error
+
+// Manager orchestrates the managed Caddy reverse proxy files, reloads, and CA certificate reads.
+type Manager struct {
+	cfg      config.Config
+	state    *system.StateStore
+	mu       sync.Mutex
+	runCmd   CommandRunner
+	probe    ReadinessProbe
+	onStopGo func(ctx context.Context) error
+	onStart  func() error
+}
+
+// NewManager creates a core proxy manager wired to config.DockerHost.
+func NewManager(cfg config.Config, state *system.StateStore) *Manager {
+	m := &Manager{
+		cfg:   cfg,
+		state: state,
+	}
+	m.runCmd = m.defaultRunCommand
+	m.probe = defaultReadinessProbe
+	return m
+}
+
+// SetProxyHandoff registers callbacks that release and reclaim Homestead's built-in Go :80 proxy.
+func (m *Manager) SetProxyHandoff(stopGo func(ctx context.Context) error, startGo func() error) {
+	m.mu.Lock()
+	m.onStopGo = stopGo
+	m.onStart = startGo
+	m.mu.Unlock()
+}
+
+// defaultRunCommand executes docker compose with the minimal loopback Docker environment.
+func (m *Manager) defaultRunCommand(ctx context.Context, dir string, args ...string) error {
+	cmdArgs := append([]string{"compose"}, args...)
+	cmd := exec.CommandContext(ctx, "docker", cmdArgs...)
+	cmd.Dir = dir
+	cmd.Env = config.DockerEnv(m.cfg.DockerHost)
+	var output bytes.Buffer
+	cmd.Stdout = &output
+	cmd.Stderr = &output
+	if err := cmd.Run(); err != nil {
+		text := strings.TrimSpace(output.String())
+		if text != "" {
+			return fmt.Errorf("docker compose %s failed: %w: %s", strings.Join(args, " "), err, text)
+		}
+		return fmt.Errorf("docker compose %s failed: %w", strings.Join(args, " "), err)
+	}
+	return nil
+}
+
+// defaultReadinessProbe waits for Caddy's loopback admin API to answer HTTP 200.
+func defaultReadinessProbe(ctx context.Context) error {
+	client := &http.Client{Timeout: time.Second}
+	deadline := time.Now().Add(15 * time.Second)
+	for time.Now().Before(deadline) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+CaddyAdminAddr+"/config/", nil)
+		if err != nil {
+			return err
+		}
+		resp, err := client.Do(req)
+		if err == nil {
+			_ = resp.Body.Close()
+			if resp.StatusCode == http.StatusOK {
+				return nil
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(250 * time.Millisecond):
+		}
+	}
+	return fmt.Errorf("Caddy admin API did not become ready at %s", CaddyAdminAddr)
+}
+
+// WriteFiles atomically writes the managed Caddyfile and Compose file and returns the Caddyfile SHA-256.
+func (m *Manager) WriteFiles(state system.State) (string, error) {
+	dir := CaddyDir(m.cfg.DataDir)
+	for _, sub := range []string{dir, filepath.Join(dir, "caddy-data"), filepath.Join(dir, "caddy-config")} {
+		if err := os.MkdirAll(sub, 0o755); err != nil {
+			return "", fmt.Errorf("create core proxy dir %s: %w", sub, err)
+		}
+	}
+	caddyfile := []byte(RenderCaddyfile(state, m.cfg.APIAddr))
+	if err := writeFileAtomic(CaddyfilePath(m.cfg.DataDir), caddyfile, 0o644); err != nil {
+		return "", fmt.Errorf("write Caddyfile: %w", err)
+	}
+	composeYAML := []byte(RenderComposeYAML(m.cfg.DataDir))
+	if err := writeFileAtomic(ComposePath(m.cfg.DataDir), composeYAML, 0o600); err != nil {
+		return "", fmt.Errorf("write Caddy compose file: %w", err)
+	}
+	return system.HashManagedConfig(caddyfile), nil
+}
+
+// Enable hands off :80 from the built-in Go proxy, starts Caddy, and rolls back on failure.
+func (m *Manager) Enable(ctx context.Context) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	snap := m.state.Snapshot()
+	hash, err := m.WriteFiles(snap)
+	if err != nil {
+		return err
+	}
+	if m.onStopGo != nil {
+		if err := m.onStopGo(ctx); err != nil {
+			return fmt.Errorf("stop built-in proxy before starting Caddy: %w", err)
+		}
+	}
+	dir := CaddyDir(m.cfg.DataDir)
+	if err := m.runCmd(ctx, dir, "up", "-d"); err != nil {
+		m.rollbackGoProxy()
+		return err
+	}
+	if err := m.probe(ctx); err != nil {
+		_ = m.runCmd(context.Background(), dir, "down")
+		m.rollbackGoProxy()
+		return fmt.Errorf("Caddy failed readiness check (restored built-in proxy): %w", err)
+	}
+	enabled := true
+	decoupled := false
+	empty := ""
+	if _, err := m.state.UpdateCoreProxy(system.CoreProxyPatch{
+		Enabled:         &enabled,
+		Decoupled:       &decoupled,
+		DecoupledReason: &empty,
+		ManagedHash:     &hash,
+	}); err != nil {
+		return err
+	}
+	return nil
+}
+
+// Disable stops Caddy (preserving CA cert volumes) and reclaims the built-in Go :80 proxy.
+func (m *Manager) Disable(ctx context.Context) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	dir := CaddyDir(m.cfg.DataDir)
+	if _, err := os.Stat(ComposePath(m.cfg.DataDir)); err == nil {
+		if err := m.runCmd(ctx, dir, "down"); err != nil {
+			slog.Warn("could not stop Caddy container during disable", "error", err)
+		}
+	}
+	enabled := false
+	if _, err := m.state.UpdateCoreProxy(system.CoreProxyPatch{
+		Enabled: &enabled,
+	}); err != nil {
+		return err
+	}
+	m.rollbackGoProxy()
+	return nil
+}
+
+// SyncConfig regenerates and reloads the Caddyfile unless disabled, decoupled, or drifted.
+// When on-disk drift is detected, it automatically decouples to preserve manual edits.
+func (m *Manager) SyncConfig(state system.State) {
+	if !state.Settings.CoreProxy.Enabled || state.Settings.CoreProxy.Decoupled {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if state.Settings.CoreProxy.ManagedHash != "" {
+		existing, err := os.ReadFile(CaddyfilePath(m.cfg.DataDir))
+		if err != nil || state.Settings.CoreProxy.HasCoreDrift(existing) {
+			decoupled := true
+			reason := "drift"
+			if _, updateErr := m.state.UpdateCoreProxy(system.CoreProxyPatch{
+				Decoupled:       &decoupled,
+				DecoupledReason: &reason,
+			}); updateErr != nil {
+				slog.Warn("could not persist core proxy drift decouple", "error", updateErr)
+			} else {
+				slog.Warn("detected manual edits to Caddyfile; decoupled core proxy")
+			}
+			return
+		}
+	}
+
+	next := []byte(RenderCaddyfile(state, m.cfg.APIAddr))
+	nextHash := system.HashManagedConfig(next)
+	if nextHash == state.Settings.CoreProxy.ManagedHash {
+		return
+	}
+	if err := writeFileAtomic(CaddyfilePath(m.cfg.DataDir), next, 0o644); err != nil {
+		slog.Warn("could not update managed Caddyfile", "error", err)
+		return
+	}
+	if _, err := m.state.UpdateCoreProxy(system.CoreProxyPatch{ManagedHash: &nextHash}); err != nil {
+		slog.Warn("could not update managed Caddyfile hash", "error", err)
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if err := m.runCmd(ctx, CaddyDir(m.cfg.DataDir), "exec", "-T", "caddy", "caddy", "reload", "--config", "/etc/caddy/Caddyfile"); err != nil {
+		slog.Warn("could not reload Caddy after config update", "error", err)
+	}
+}
+
+// ReadRootCA reads Caddy's public root CA certificate (strictly refusing any private key material).
+func (m *Manager) ReadRootCA() ([]byte, error) {
+	data, err := os.ReadFile(RootCAPath(m.cfg.DataDir))
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, ErrCANotReady
+		}
+		return nil, err
+	}
+	text := string(data)
+	if !strings.Contains(text, "BEGIN CERTIFICATE") || strings.Contains(text, "PRIVATE KEY") {
+		return nil, fmt.Errorf("unexpected root CA file contents")
+	}
+	return data, nil
+}
+
+// rollbackGoProxy restarts Homestead's built-in Go :80 proxy when registered.
+func (m *Manager) rollbackGoProxy() {
+	if m.onStart == nil {
+		return
+	}
+	if err := m.onStart(); err != nil {
+		slog.Error("could not restart built-in Go proxy", "error", err)
+	}
+}
+
+// writeFileAtomic writes content to a sibling temp file, fsyncs, chmods, and renames it in place.
+func writeFileAtomic(path string, content []byte, mode os.FileMode) error {
+	dir := filepath.Dir(path)
+	temp, err := os.CreateTemp(dir, ".core-*.tmp")
+	if err != nil {
+		return err
+	}
+	tempPath := temp.Name()
+	defer os.Remove(tempPath)
+	if err := temp.Chmod(mode); err != nil {
+		_ = temp.Close()
+		return err
+	}
+	if _, err := temp.Write(content); err != nil {
+		_ = temp.Close()
+		return err
+	}
+	if err := temp.Sync(); err != nil {
+		_ = temp.Close()
+		return err
+	}
+	if err := temp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tempPath, path)
+}

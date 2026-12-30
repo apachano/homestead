@@ -1,5 +1,6 @@
 import { createEffect, createSignal, For, onMount, Show, type Accessor, type JSX } from 'solid-js';
 
+import { CATrustPanel } from '@/components/CATrustPanel';
 import { useTheme } from '@/context/ThemeContext';
 import { getSettings, updateSettings } from '@/services/apiClient';
 import { sharedStyles } from '@/styles/sharedStyles';
@@ -57,6 +58,7 @@ interface SettingsPageProps {
   readonly onSaved: (settings: SettingsResponse) => void;
   readonly onResetDismissedBanner: () => void;
   readonly onOpenUpdates: () => void;
+  readonly onOpenCA?: () => void;
   readonly hasDismissedBanner: Accessor<boolean>;
 }
 
@@ -663,6 +665,7 @@ export function SettingsPage(props: SettingsPageProps): JSX.Element {
                       </ul>
                     </div>
                   </section>
+                  <CATrustPanel onOpenStandalone={props.onOpenCA} />
                 </Show>
 
                 <Show when={activeCategory() === 'system'}>

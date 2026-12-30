@@ -56,6 +56,7 @@ type Router struct {
 	mux                 *http.ServeMux
 	static              http.Handler
 	lanAccess           *LANAccess
+	coreManager         CoreProxyManager
 	updater             UpdaterClient
 	checker             UpdateChecker
 	updates             *updateBroker
@@ -170,6 +171,7 @@ func (router *Router) routes() {
 	router.mux.HandleFunc("POST /api/core/enable", router.handleCoreEnable)
 	router.mux.HandleFunc("POST /api/core/disable", router.handleCoreDisable)
 	router.mux.HandleFunc("POST /api/core/decouple", router.handleCoreDecouple)
+	router.mux.HandleFunc("GET /api/core/ca.crt", router.handleCoreRootCA)
 	router.mux.HandleFunc("GET /api/updates/status", router.handleUpdateStatus)
 	router.mux.HandleFunc("POST /api/updates/check", router.handleUpdateCheck)
 	router.mux.HandleFunc("PATCH /api/updates/channel", router.handleUpdateChannel)
@@ -249,23 +251,26 @@ func isSPARoute(path string) bool {
 		path == "/settings" || strings.HasPrefix(path, "/settings/") ||
 		strings.HasPrefix(path, "/apps/") ||
 		strings.HasPrefix(path, "/containers/") ||
-		path == "/updates"
+		path == "/updates" ||
+		path == "/ca"
 }
 
 // checkRequest applies the host, origin, and content-type restrictions.
 func (router *Router) checkRequest(w http.ResponseWriter, r *http.Request) bool {
 	host := requestHostname(r.Host)
-	if !router.isAllowedRequestPort(r) {
+	state := router.state.Snapshot()
+	coreProxyEnabled := state.Settings.CoreProxy.Enabled
+	if !router.isAllowedRequestPortWithProxy(r, coreProxyEnabled) {
 		writeServiceError(w, http.StatusForbidden, "host not allowed")
 		return false
 	}
 	allowedHost := host == "localhost" || host == "127.0.0.1"
-	state := router.state.Snapshot()
 	serverName := state.ServerName
 	if serverName == "" {
 		serverName = system.DefaultServerName
 	}
-	allowedHost = allowedHost || host == serverName+".local"
+	adminHost := host == serverName+".local"
+	allowedHost = allowedHost || adminHost
 	if !allowedHost {
 		if ip, ok := parseRequestIP(host); ok {
 			networks, err := router.lanAccess.networks()
@@ -280,8 +285,20 @@ func (router *Router) checkRequest(w http.ResponseWriter, r *http.Request) bool 
 		writeServiceError(w, http.StatusForbidden, "host not allowed")
 		return false
 	}
+	if coreProxyEnabled && len(r.Header.Values("X-Real-IP")) > 0 {
+		remoteAddr := effectiveRemoteAddr(r.RemoteAddr, r.Header, true)
+		allowed, err := router.lanAccess.isLANAdminRequest(host, remoteAddr, adminHost)
+		if err != nil {
+			writeInternalError(w, err)
+			return false
+		}
+		if !allowed {
+			writeServiceError(w, http.StatusForbidden, "admin access is restricted to the server's private LAN")
+			return false
+		}
+	}
 	if origin := r.Header.Get("Origin"); origin != "" {
-		if !router.isAllowedOrigin(origin, r) {
+		if !router.isAllowedOriginWithProxy(origin, r, coreProxyEnabled) {
 			writeServiceError(w, http.StatusForbidden, "origin not allowed")
 			return false
 		}
@@ -298,6 +315,11 @@ func (router *Router) checkRequest(w http.ResponseWriter, r *http.Request) bool 
 
 // isAllowedRequestPort ensures a request uses an omitted port or a configured listener port.
 func (router *Router) isAllowedRequestPort(r *http.Request) bool {
+	return router.isAllowedRequestPortWithProxy(r, router.state.Snapshot().Settings.CoreProxy.Enabled)
+}
+
+// isAllowedRequestPortWithProxy permits port 443 when the managed Caddy HTTPS proxy is enabled.
+func (router *Router) isAllowedRequestPortWithProxy(r *http.Request, coreProxyEnabled bool) bool {
 	host, port, err := net.SplitHostPort(r.Host)
 	if err != nil {
 		if r.Host == "" {
@@ -319,7 +341,7 @@ func (router *Router) isAllowedRequestPort(r *http.Request) bool {
 	if host == "" {
 		return false
 	}
-	if port == "80" {
+	if port == "80" || (coreProxyEnabled && port == "443") {
 		return true
 	}
 	apiPort := listenerPort(router.cfg.APIAddr)
@@ -339,6 +361,11 @@ func listenerPort(address string) string {
 
 // isAllowedOrigin compares origin scheme and effective port with the request host.
 func (router *Router) isAllowedOrigin(origin string, r *http.Request) bool {
+	return router.isAllowedOriginWithProxy(origin, r, router.state.Snapshot().Settings.CoreProxy.Enabled)
+}
+
+// isAllowedOriginWithProxy trusts X-Forwarded-Proto: https only from loopback when Caddy is enabled.
+func (router *Router) isAllowedOriginWithProxy(origin string, r *http.Request, coreProxyEnabled bool) bool {
 	parsed, err := url.Parse(origin)
 	if err != nil || parsed.Host == "" ||
 		parsed.User != nil || parsed.Path != "" || parsed.RawQuery != "" || parsed.Fragment != "" {
@@ -347,6 +374,11 @@ func (router *Router) isAllowedOrigin(origin string, r *http.Request) bool {
 	scheme := "http"
 	if r.TLS != nil {
 		scheme = "https"
+	} else if coreProxyEnabled && requestIP(r.RemoteAddr).IsLoopback() {
+		protos := r.Header.Values("X-Forwarded-Proto")
+		if len(protos) == 1 && strings.EqualFold(strings.TrimSpace(protos[0]), "https") {
+			scheme = "https"
+		}
 	}
 	if parsed.Scheme != scheme {
 		return false

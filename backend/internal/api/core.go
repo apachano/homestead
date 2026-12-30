@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"io"
 	"log/slog"
@@ -9,8 +10,21 @@ import (
 	"path/filepath"
 	"strings"
 
+	"homestead/internal/core"
 	"homestead/internal/system"
 )
+
+// CoreProxyManager controls the managed Caddy reverse proxy runtime and public root CA reads.
+type CoreProxyManager interface {
+	Enable(context.Context) error
+	Disable(context.Context) error
+	ReadRootCA() ([]byte, error)
+}
+
+// ConfigureCore attaches the managed Caddy reverse proxy controller to the router.
+func (router *Router) ConfigureCore(manager CoreProxyManager) {
+	router.coreManager = manager
+}
 
 // managedCaddyfilePath returns the path to the Manager-owned Caddyfile under DataDir.
 func (router *Router) managedCaddyfilePath() string {
@@ -61,9 +75,16 @@ func (router *Router) handleCoreStatus(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, router.buildCoreStatusResponse())
 }
 
-// handleCoreEnable marks the managed core proxy enabled and clears any prior decoupled state.
-// Runtime Caddy container orchestration and :80/:443 handoff are wired in v0.4.0 PR 3.
-func (router *Router) handleCoreEnable(w http.ResponseWriter, _ *http.Request) {
+// handleCoreEnable starts the managed Caddy reverse proxy when configured and clears decoupled state.
+func (router *Router) handleCoreEnable(w http.ResponseWriter, r *http.Request) {
+	if router.coreManager != nil {
+		if err := router.coreManager.Enable(r.Context()); err != nil {
+			writeServiceError(w, http.StatusBadGateway, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, router.buildCoreStatusResponse())
+		return
+	}
 	enabled := true
 	decoupled := false
 	empty := ""
@@ -78,8 +99,16 @@ func (router *Router) handleCoreEnable(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, router.buildCoreStatusResponse())
 }
 
-// handleCoreDisable marks the managed core proxy disabled without deleting user containers or volumes.
-func (router *Router) handleCoreDisable(w http.ResponseWriter, _ *http.Request) {
+// handleCoreDisable stops the managed Caddy reverse proxy without deleting user containers or volumes.
+func (router *Router) handleCoreDisable(w http.ResponseWriter, r *http.Request) {
+	if router.coreManager != nil {
+		if err := router.coreManager.Disable(r.Context()); err != nil {
+			writeServiceError(w, http.StatusBadGateway, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, router.buildCoreStatusResponse())
+		return
+	}
 	enabled := false
 	if _, err := router.state.UpdateCoreProxy(system.CoreProxyPatch{
 		Enabled: &enabled,
@@ -88,6 +117,29 @@ func (router *Router) handleCoreDisable(w http.ResponseWriter, _ *http.Request) 
 		return
 	}
 	writeJSON(w, http.StatusOK, router.buildCoreStatusResponse())
+}
+
+// handleCoreRootCA serves Caddy's public local root CA certificate for device trust installation.
+func (router *Router) handleCoreRootCA(w http.ResponseWriter, _ *http.Request) {
+	if router.coreManager == nil {
+		writeServiceError(w, http.StatusNotFound, core.ErrCANotReady.Error())
+		return
+	}
+	cert, err := router.coreManager.ReadRootCA()
+	if err != nil {
+		if errors.Is(err, core.ErrCANotReady) {
+			writeServiceError(w, http.StatusNotFound, core.ErrCANotReady.Error())
+			return
+		}
+		writeInternalError(w, err)
+		return
+	}
+	w.Header().Set("Content-Type", "application/x-pem-file")
+	w.Header().Set("Content-Disposition", `attachment; filename="homestead-local-ca.crt"`)
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(cert)
 }
 
 // handleCoreDecouple transfers core proxy ownership to manual control with zero data loss.
