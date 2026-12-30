@@ -224,3 +224,18 @@
   color: var(--color-muted);
   font-size: 0.78rem;
 }
+
+.recoveryCodeBox {
+  display: flex;
+  justify-content: center;
+  font-size: 1.15rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+}
+
+.modalCopy {
+  margin: 0;
+  color: var(--color-muted);
+  font-size: 0.9rem;
+  line-height: 1.45;
+}

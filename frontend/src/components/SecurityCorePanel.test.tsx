@@ -306,5 +306,18 @@ describe('SecurityCorePanel', () => {
         previous_auth_action: 'stop',
       });
     });
+
+    // Verify recovery modal flow when SSO is active.
+    cleanup();
+    authApi.getCoreStatus.mockResolvedValue(offState);
+    render(() => <SecurityCorePanel />);
+    const regenButton = await screen.findByRole('button', { name: 'Regenerate' });
+    fireEvent.click(regenButton);
+    const modal = await screen.findByRole('dialog', { name: 'New recovery code' });
+    expect(modal.textContent).toContain('ABCD-EFGH-JKLM-NPQR');
+    expect(modal.textContent).toContain('once');
+    expect(modal.textContent).toContain('invalidated');
+    fireEvent.click(within(modal).getByRole('button', { name: 'Done' }));
+    expect(screen.queryByRole('dialog', { name: 'New recovery code' })).toBeNull();
   });
 });

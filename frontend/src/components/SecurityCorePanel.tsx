@@ -1,6 +1,7 @@
 import { createSignal, For, onMount, Show, type JSX } from 'solid-js';
 
 import { CATrustPanel } from '@/components/CATrustPanel';
+import { useFocusTrap } from '@/hooks/useFocusTrap';
 import { HomesteadApiError, updateSettings } from '@/services/apiClient';
 import {
   changeAdminPassword,
@@ -52,6 +53,70 @@ function externalHandoffURL(nextMode: ProxyMode, loc: Location): string | undefi
     return `http://${loc.hostname}${loc.pathname}${loc.search}`;
   }
   return undefined;
+}
+
+interface RecoveryCodeModalProps {
+  readonly code: string;
+  readonly copied: boolean;
+  readonly onCopy: () => void;
+  readonly onClose: () => void;
+}
+
+function RecoveryCodeModal(props: RecoveryCodeModalProps): JSX.Element {
+  const dialogRef = useFocusTrap(props.onClose);
+  return (
+    <div
+      class={sharedStyles.modalBackdrop}
+      role="presentation"
+      onClick={(event) => {
+        if (event.target === event.currentTarget) props.onClose();
+      }}
+    >
+      <div
+        ref={dialogRef}
+        class={sharedStyles.modalDialog}
+        role="dialog"
+        aria-modal="true"
+        aria-label="New recovery code"
+      >
+        <div class={sharedStyles.modalHeader}>
+          <div>
+            <p class={sharedStyles.eyebrow}>Recovery</p>
+            <h2>New recovery code</h2>
+          </div>
+          <button
+            type="button"
+            class={sharedStyles.modalCloseButton}
+            aria-label="Close"
+            onClick={props.onClose}
+          >
+            ×
+          </button>
+        </div>
+
+        <p class={styles.modalCopy}>
+          This code is displayed <b>once</b> — store it somewhere safe now.
+        </p>
+        <p class={styles.modalCopy}>
+          Your previous recovery code has been <b>invalidated</b>, and other active sessions were
+          signed out.
+        </p>
+
+        <div class={`${sharedStyles.calloutNotice} ${styles.recoveryCodeBox}`} role="status">
+          <code aria-label="New recovery code">{props.code}</code>
+        </div>
+
+        <div class={sharedStyles.modalActions}>
+          <button type="button" class={sharedStyles.secondaryAction} onClick={props.onCopy}>
+            {props.copied ? 'Copied' : 'Copy code'}
+          </button>
+          <button type="button" class={sharedStyles.primaryAction} onClick={props.onClose}>
+            Done
+          </button>
+        </div>
+      </div>
+    </div>
+  );
 }
 
 /**
@@ -349,12 +414,16 @@ export function SecurityCorePanel(props: SecurityCorePanelProps): JSX.Element {
     try {
       setNewRecoveryCode(await regenerateRecoveryCode());
       setSessions(await listSessions());
-      setNotice('New recovery code generated. Save it now — it will only be shown once.');
     } catch (caughtError) {
       setError(getErrorMessage(caughtError, 'Could not regenerate recovery code'));
     } finally {
       setBusy(false);
     }
+  };
+
+  const closeRecoveryModal = (): void => {
+    setNewRecoveryCode('');
+    setRecoveryCopied(false);
   };
 
   const handleCopyRecovery = async (): Promise<void> => {
@@ -1001,20 +1070,6 @@ export function SecurityCorePanel(props: SecurityCorePanelProps): JSX.Element {
                       Regenerate
                     </button>
                   </div>
-                  <Show when={newRecoveryCode()}>
-                    <div class={sharedStyles.calloutNotice} role="status">
-                      <code aria-label="New recovery code">{newRecoveryCode()}</code>
-                    </div>
-                    <div class={styles.actions}>
-                      <button
-                        type="button"
-                        class={sharedStyles.primaryAction}
-                        onClick={() => void handleCopyRecovery()}
-                      >
-                        {recoveryCopied() ? 'Copied' : 'Copy code'}
-                      </button>
-                    </div>
-                  </Show>
                 </section>
               </Show>
             </>
@@ -1077,6 +1132,17 @@ export function SecurityCorePanel(props: SecurityCorePanelProps): JSX.Element {
       </section>
 
       <CATrustPanel onOpenStandalone={props.onOpenCA} />
+
+      <Show when={newRecoveryCode()}>
+        {(code) => (
+          <RecoveryCodeModal
+            code={code()}
+            copied={recoveryCopied()}
+            onCopy={() => void handleCopyRecovery()}
+            onClose={closeRecoveryModal}
+          />
+        )}
+      </Show>
     </div>
   );
 }
