@@ -124,7 +124,7 @@ func (m *Manager) WriteFiles(state system.State) (string, error) {
 	return system.HashManagedConfig(caddyfile), nil
 }
 
-// Enable hands off :80 from the built-in Go proxy, starts Caddy, and rolls back on failure.
+// Enable hands off :80 from the built-in Go proxy, starts Caddy, and rolls back on any post-handoff failure.
 func (m *Manager) Enable(ctx context.Context) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -140,13 +140,18 @@ func (m *Manager) Enable(ctx context.Context) error {
 		}
 	}
 	dir := CaddyDir(m.cfg.DataDir)
-	if err := m.runCmd(ctx, dir, "up", "-d"); err != nil {
+	rollback := func() {
+		if downErr := m.runCmd(context.Background(), dir, "down"); downErr != nil {
+			slog.Warn("could not stop Caddy during enable rollback", "error", downErr)
+		}
 		m.rollbackGoProxy()
+	}
+	if err := m.runCmd(ctx, dir, "up", "-d"); err != nil {
+		rollback()
 		return err
 	}
 	if err := m.probe(ctx); err != nil {
-		_ = m.runCmd(context.Background(), dir, "down")
-		m.rollbackGoProxy()
+		rollback()
 		return fmt.Errorf("Caddy failed readiness check (restored built-in proxy): %w", err)
 	}
 	enabled := true
@@ -158,12 +163,14 @@ func (m *Manager) Enable(ctx context.Context) error {
 		DecoupledReason: &empty,
 		ManagedHash:     &hash,
 	}); err != nil {
-		return err
+		rollback()
+		return fmt.Errorf("persist enabled core proxy state (restored built-in proxy): %w", err)
 	}
 	return nil
 }
 
-// Disable stops Caddy (preserving CA cert volumes) and reclaims the built-in Go :80 proxy.
+// Disable stops Caddy (preserving CA cert volumes), persists enabled=false, and reclaims the Go :80 proxy.
+// If Caddy cannot be stopped, Disable returns an error without mutating persisted state or starting the Go proxy.
 func (m *Manager) Disable(ctx context.Context) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -171,7 +178,7 @@ func (m *Manager) Disable(ctx context.Context) error {
 	dir := CaddyDir(m.cfg.DataDir)
 	if _, err := os.Stat(ComposePath(m.cfg.DataDir)); err == nil {
 		if err := m.runCmd(ctx, dir, "down"); err != nil {
-			slog.Warn("could not stop Caddy container during disable", "error", err)
+			return fmt.Errorf("stop Caddy container: %w", err)
 		}
 	}
 	enabled := false
@@ -180,12 +187,17 @@ func (m *Manager) Disable(ctx context.Context) error {
 	}); err != nil {
 		return err
 	}
-	m.rollbackGoProxy()
+	if m.onStart != nil {
+		if err := m.onStart(); err != nil {
+			return fmt.Errorf("Caddy stopped and disabled, but built-in proxy failed to start: %w", err)
+		}
+	}
 	return nil
 }
 
 // SyncConfig regenerates and reloads the Caddyfile unless disabled, decoupled, or drifted.
 // When on-disk drift is detected, it automatically decouples to preserve manual edits.
+// ManagedHash is only advanced after Caddy reloads successfully; on reload failure, the previous Caddyfile is restored.
 func (m *Manager) SyncConfig(state system.State) {
 	if !state.Settings.CoreProxy.Enabled || state.Settings.CoreProxy.Decoupled {
 		return
@@ -193,9 +205,10 @@ func (m *Manager) SyncConfig(state system.State) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
+	caddyfilePath := CaddyfilePath(m.cfg.DataDir)
+	existing, readErr := os.ReadFile(caddyfilePath)
 	if state.Settings.CoreProxy.ManagedHash != "" {
-		existing, err := os.ReadFile(CaddyfilePath(m.cfg.DataDir))
-		if err != nil || state.Settings.CoreProxy.HasCoreDrift(existing) {
+		if readErr != nil || state.Settings.CoreProxy.HasCoreDrift(existing) {
 			decoupled := true
 			reason := "drift"
 			if _, updateErr := m.state.UpdateCoreProxy(system.CoreProxyPatch{
@@ -215,18 +228,23 @@ func (m *Manager) SyncConfig(state system.State) {
 	if nextHash == state.Settings.CoreProxy.ManagedHash {
 		return
 	}
-	if err := writeFileAtomic(CaddyfilePath(m.cfg.DataDir), next, 0o644); err != nil {
+	if err := writeFileAtomic(caddyfilePath, next, 0o644); err != nil {
 		slog.Warn("could not update managed Caddyfile", "error", err)
-		return
-	}
-	if _, err := m.state.UpdateCoreProxy(system.CoreProxyPatch{ManagedHash: &nextHash}); err != nil {
-		slog.Warn("could not update managed Caddyfile hash", "error", err)
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	if err := m.runCmd(ctx, CaddyDir(m.cfg.DataDir), "exec", "-T", "caddy", "caddy", "reload", "--config", "/etc/caddy/Caddyfile"); err != nil {
-		slog.Warn("could not reload Caddy after config update", "error", err)
+		slog.Warn("could not reload Caddy after config update; restoring previous Caddyfile", "error", err)
+		if readErr == nil {
+			if restoreErr := writeFileAtomic(caddyfilePath, existing, 0o644); restoreErr != nil {
+				slog.Warn("could not restore previous Caddyfile after reload failure", "error", restoreErr)
+			}
+		}
+		return
+	}
+	if _, err := m.state.UpdateCoreProxy(system.CoreProxyPatch{ManagedHash: &nextHash}); err != nil {
+		slog.Warn("could not update managed Caddyfile hash", "error", err)
 	}
 }
 

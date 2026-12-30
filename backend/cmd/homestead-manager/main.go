@@ -5,7 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"flag"
+	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -151,18 +153,26 @@ func main() {
 		if proxyErr != nil {
 			return proxyErr
 		}
+		listener, listenErr := net.Listen("tcp", cfg.ProxyAddr)
+		if listenErr != nil {
+			return fmt.Errorf("bind proxy listener %s: %w", cfg.ProxyAddr, listenErr)
+		}
 		activeProxy = nextProxy
-		go func(p *api.Proxy) {
+		go func(p *api.Proxy, l net.Listener) {
 			slog.Info("Homestead proxy listening", "address", cfg.ProxyAddr)
-			if listenErr := p.ListenAndServe(); listenErr != nil && listenErr != http.ErrServerClosed {
-				slog.Error("proxy server stopped", "error", listenErr)
+			if serveErr := p.Serve(l); serveErr != nil && serveErr != http.ErrServerClosed {
+				slog.Error("proxy server stopped", "error", serveErr)
 				proxyMu.Lock()
-				if activeProxy == p {
+				stillActive := activeProxy == p
+				if stillActive {
 					activeProxy = nil
 				}
 				proxyMu.Unlock()
+				if stillActive {
+					serverErrs <- serveErr
+				}
 			}
-		}(nextProxy)
+		}(nextProxy, listener)
 		return nil
 	}
 	stopGoProxy := func(shutdownCtx context.Context) error {
@@ -177,8 +187,24 @@ func main() {
 	}
 	coreManager.SetProxyHandoff(stopGoProxy, startGoProxy)
 
-	if err := startGoProxy(); err != nil {
-		slog.Error("could not configure proxy", "error", err)
+	// Reconcile persisted proxy ownership at startup: start Caddy when enabled and not decoupled,
+	// or bind the built-in Go proxy synchronously otherwise.
+	coreSnap := stateStore.Snapshot().Settings.CoreProxy
+	if coreSnap.Enabled && !coreSnap.Decoupled {
+		enableCtx, enableCancel := context.WithTimeout(ctx, 60*time.Second)
+		enableErr := coreManager.Enable(enableCtx)
+		enableCancel()
+		if enableErr != nil {
+			slog.Warn("could not start managed Caddy proxy at startup; falling back to built-in proxy", "error", enableErr)
+			if proxyErr := startGoProxy(); proxyErr != nil {
+				slog.Error("could not bind built-in proxy after Caddy startup failure", "error", proxyErr)
+				os.Exit(1)
+			}
+		} else {
+			slog.Info("managed Caddy reverse proxy reconciled at startup")
+		}
+	} else if err := startGoProxy(); err != nil {
+		slog.Error("could not start built-in proxy", "error", err)
 		os.Exit(1)
 	}
 

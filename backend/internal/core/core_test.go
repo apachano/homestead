@@ -150,3 +150,129 @@ func TestManagerEnableRollbackDriftAndCA(t *testing.T) {
 		t.Fatal("expected ReadRootCA to refuse private key material")
 	}
 }
+
+func TestManagerTransactionalEnableDisableAndReloadRollback(t *testing.T) {
+	dataDir := t.TempDir()
+	state, err := system.NewStateStore(filepath.Join(dataDir, "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := NewManager(config.Config{DataDir: dataDir, APIAddr: "127.0.0.1:8080"}, state)
+
+	var stoppedGo, startedGo int
+	var commands []string
+	m.SetProxyHandoff(
+		func(context.Context) error { stoppedGo++; return nil },
+		func() error { startedGo++; return nil },
+	)
+
+	// 1. compose up -d failure still runs compose down and restores Go proxy.
+	m.runCmd = func(_ context.Context, _ string, args ...string) error {
+		cmd := strings.Join(args, " ")
+		commands = append(commands, cmd)
+		if cmd == "up -d" {
+			return errors.New("partial startup")
+		}
+		return nil
+	}
+	m.probe = func(context.Context) error { return nil }
+	if err := m.Enable(context.Background()); err == nil {
+		t.Fatal("expected Enable error when compose up -d fails")
+	}
+	if stoppedGo != 1 || startedGo != 1 || len(commands) != 2 || commands[0] != "up -d" || commands[1] != "down" {
+		t.Fatalf("expected down+rollback on up -d failure: stopped=%d started=%d cmds=%v", stoppedGo, startedGo, commands)
+	}
+
+	// 2. Successful Enable establishes initial ManagedHash and Caddyfile.
+	commands = nil
+	m.runCmd = func(_ context.Context, _ string, args ...string) error {
+		commands = append(commands, strings.Join(args, " "))
+		return nil
+	}
+	if err := m.Enable(context.Background()); err != nil {
+		t.Fatalf("Enable failed: %v", err)
+	}
+	initialHash := state.Snapshot().Settings.CoreProxy.ManagedHash
+	initialCaddyfile, err := os.ReadFile(CaddyfilePath(dataDir))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 3. Reload failure restores previous Caddyfile and does NOT advance ManagedHash.
+	m.runCmd = func(_ context.Context, _ string, args ...string) error {
+		if strings.Contains(strings.Join(args, " "), "reload") {
+			return errors.New("invalid syntax")
+		}
+		return nil
+	}
+	if err := state.PutApp("jellyfin", system.AppRecord{Domain: "media", Port: 8096, Status: "running"}); err != nil {
+		t.Fatal(err)
+	}
+	m.SyncConfig(state.Snapshot())
+	if gotHash := state.Snapshot().Settings.CoreProxy.ManagedHash; gotHash != initialHash {
+		t.Fatalf("ManagedHash advanced on failed reload: got %q, want %q", gotHash, initialHash)
+	}
+	afterCaddyfile, err := os.ReadFile(CaddyfilePath(dataDir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(afterCaddyfile) != string(initialCaddyfile) {
+		t.Fatalf("Caddyfile was not restored after reload failure:\ngot:\n%s\nwant:\n%s", afterCaddyfile, initialCaddyfile)
+	}
+
+	// 4. Disable fails cleanly without mutating enabled=true or restarting Go proxy when compose down fails.
+	startedBeforeDisable := startedGo
+	m.runCmd = func(_ context.Context, _ string, args ...string) error {
+		if strings.Join(args, " ") == "down" {
+			return errors.New("docker unavailable")
+		}
+		return nil
+	}
+	if err := m.Disable(context.Background()); err == nil {
+		t.Fatal("expected Disable error when compose down fails")
+	}
+	if !state.Snapshot().Settings.CoreProxy.Enabled {
+		t.Fatal("expected Enabled to remain true when compose down fails")
+	}
+	if startedGo != startedBeforeDisable {
+		t.Fatal("Go proxy should not start when Caddy failed to stop")
+	}
+
+	// 5. Disable returns an error if Caddy stops but Go proxy fails to bind.
+	m.runCmd = func(_ context.Context, _ string, _ ...string) error { return nil }
+	m.SetProxyHandoff(
+		func(context.Context) error { return nil },
+		func() error { return errors.New("port 80 in use") },
+	)
+	if err := m.Disable(context.Background()); err == nil {
+		t.Fatal("expected Disable error when Go proxy fails to restart")
+	}
+	if state.Snapshot().Settings.CoreProxy.Enabled {
+		t.Fatal("expected Enabled=false once Caddy stopped successfully")
+	}
+
+	// 6. Enable rolls back Caddy and restarts Go proxy if persisting state fails after startup.
+	statePath := filepath.Join(dataDir, "state.json")
+	if err := os.Remove(statePath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(statePath, "blocker"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	commands = nil
+	startedGo = 0
+	m.SetProxyHandoff(
+		func(context.Context) error { return nil },
+		func() error { startedGo++; return nil },
+	)
+	m.runCmd = func(_ context.Context, _ string, args ...string) error {
+		commands = append(commands, strings.Join(args, " "))
+		return nil
+	}
+	if err := m.Enable(context.Background()); err == nil {
+		t.Fatal("expected Enable error when UpdateCoreProxy persistence fails")
+	}
+	if startedGo != 1 || len(commands) != 2 || commands[0] != "up -d" || commands[1] != "down" {
+		t.Fatalf("expected rollback on state persistence failure: started=%d cmds=%v", startedGo, commands)
+	}
+}
