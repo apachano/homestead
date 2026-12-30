@@ -119,27 +119,35 @@ func (router *Router) readSessionCookie(r *http.Request) string {
 }
 
 func (router *Router) setSessionCookie(w http.ResponseWriter, r *http.Request, token string) {
-	http.SetCookie(w, &http.Cookie{
+	cookie := &http.Cookie{
 		Name:     auth.SessionCookieName,
 		Value:    token,
 		Path:     "/",
 		MaxAge:   int(auth.SessionAbsoluteTTL.Seconds()),
 		HttpOnly: true,
 		SameSite: http.SameSiteLaxMode,
-		Secure:   router.isHTTPSRequest(r),
-	})
+	}
+	// Mark Secure whenever the request uses HTTPS (direct TLS or trusted loopback Caddy).
+	// Plain HTTP LAN fallback (e.g. upgraded servers before enabling Caddy) must still accept the cookie.
+	if router.isHTTPSRequest(r) {
+		cookie.Secure = true
+	}
+	http.SetCookie(w, cookie)
 }
 
 func (router *Router) clearSessionCookie(w http.ResponseWriter, r *http.Request) {
-	http.SetCookie(w, &http.Cookie{
+	cookie := &http.Cookie{
 		Name:     auth.SessionCookieName,
 		Value:    "",
 		Path:     "/",
 		MaxAge:   -1,
 		HttpOnly: true,
 		SameSite: http.SameSiteLaxMode,
-		Secure:   router.isHTTPSRequest(r),
-	})
+	}
+	if router.isHTTPSRequest(r) {
+		cookie.Secure = true
+	}
+	http.SetCookie(w, cookie)
 }
 
 // requireAuth blocks unauthenticated access to protected /api/* routes when auth is configured and required.

@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"sort"
@@ -519,6 +520,9 @@ func verifyPassword(password, encoded string) (bool, error) {
 		case "t":
 			iterations = uint32(val)
 		case "p":
+			if val == 0 || val > math.MaxUint8 {
+				return false, fmt.Errorf("invalid argon2id parallelism value")
+			}
 			threads = uint8(val)
 		}
 	}

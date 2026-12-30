@@ -130,3 +130,12 @@ func TestLimiterSlidingWindow(t *testing.T) {
 		t.Fatal("request after window expiry should be allowed")
 	}
 }
+
+func TestVerifyPasswordRejectsOutOfRangeParallelism(t *testing.T) {
+	if _, err := verifyPassword("password", "$argon2id$v=19$m=65536,t=3,p=256$c2FsdHNhbHRzYWx0c2FsdA$aGFzaA"); err == nil {
+		t.Fatal("expected verifyPassword to reject parallelism > MaxUint8")
+	}
+	if _, err := verifyPassword("password", "$argon2id$v=19$m=65536,t=3,p=0$c2FsdHNhbHRzYWx0c2FsdA$aGFzaA"); err == nil {
+		t.Fatal("expected verifyPassword to reject parallelism == 0")
+	}
+}
