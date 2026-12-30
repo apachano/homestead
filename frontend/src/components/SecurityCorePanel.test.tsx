@@ -135,14 +135,21 @@ describe('SecurityCorePanel', () => {
     });
 
     render(() => <SecurityCorePanel />);
-    const caddyRadio = await screen.findByRole('radio', { name: /Managed Caddy/ });
-    const builtinRadio = screen.getByRole('radio', { name: /Built-in HTTP/ });
+    const caddyRadio = await screen.findByRole('radio', { name: /Default/ });
+    const fallbackRadio = screen.getByRole('radio', { name: /Fallback/ });
     expect(caddyRadio.getAttribute('aria-checked')).toBe('true');
-    expect(builtinRadio.getAttribute('aria-checked')).toBe('false');
+    expect(fallbackRadio.getAttribute('aria-checked')).toBe('false');
+    expect(screen.queryByRole('button', { name: 'Disable Caddy' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Enable Caddy' })).toBeNull();
 
-    fireEvent.click(builtinRadio);
+    fireEvent.click(fallbackRadio);
+    expect(screen.getByRole('dialog', { name: 'Confirm proxy mode change' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Pause Caddy (keep container)' }));
     await waitFor(() => {
-      expect(authApi.updateCoreModes).toHaveBeenCalledWith({ proxy_mode: 'builtin' });
+      expect(authApi.updateCoreModes).toHaveBeenCalledWith({
+        proxy_mode: 'builtin',
+        previous_proxy_action: 'stop',
+      });
     });
   });
 });

@@ -32,9 +32,10 @@ type coreConfigSyncer interface {
 	SyncConfig(system.State)
 }
 
-// coreProxyReleaser stops the managed proxy without restarting Go :80 (for external proxy mode).
-type coreProxyReleaser interface {
-	DisableRelease(context.Context) error
+// coreProxyActionController stops ("stop") or removes ("down") the managed proxy
+// with explicit control over whether the built-in Go :80 fallback restarts.
+type coreProxyActionController interface {
+	DisableWithAction(ctx context.Context, restartBuiltin, removeContainer bool) error
 }
 
 // autheliaUserManager manages non-root file-based Authelia household user entries.
@@ -87,11 +88,12 @@ type enableSafeModeRequest struct {
 }
 
 type updateCoreModesRequest struct {
-	ProxyMode          *string                   `json:"proxy_mode"`
-	AuthProvider       *string                   `json:"auth_provider"`
-	TrustLoopbackProxy *bool                     `json:"trust_loopback_proxy"`
-	ExternalSSO        *system.ExternalSSOConfig `json:"external_sso"`
-	ClearExternalSSO   bool                      `json:"clear_external_sso"`
+	ProxyMode           *string                   `json:"proxy_mode"`
+	AuthProvider        *string                   `json:"auth_provider"`
+	TrustLoopbackProxy  *bool                     `json:"trust_loopback_proxy"`
+	ExternalSSO         *system.ExternalSSOConfig `json:"external_sso"`
+	ClearExternalSSO    bool                      `json:"clear_external_sso"`
+	PreviousProxyAction string                    `json:"previous_proxy_action"`
 }
 
 // buildCoreStatusResponse snapshots persisted Safe Mode, core proxy, and auth bootstrap fields.
@@ -306,6 +308,10 @@ func (router *Router) handleUpdateCoreModes(w http.ResponseWriter, r *http.Reque
 			return
 		}
 	}
+	if req.PreviousProxyAction != "" && req.PreviousProxyAction != "stop" && req.PreviousProxyAction != "remove" {
+		writeServiceError(w, http.StatusUnprocessableEntity, "previous_proxy_action must be stop or remove")
+		return
+	}
 	if err := system.ValidateExternalSSOConfig(req.ExternalSSO); err != nil {
 		writeServiceError(w, http.StatusUnprocessableEntity, err.Error())
 		return
@@ -327,7 +333,7 @@ func (router *Router) handleUpdateCoreModes(w http.ResponseWriter, r *http.Reque
 		writeInternalError(w, err)
 		return
 	}
-	if err := router.reconcileCoreModes(r.Context(), prev, updated); err != nil {
+	if err := router.reconcileCoreModes(r.Context(), prev, updated, req.PreviousProxyAction); err != nil {
 		// Restore previous persisted state so state and running containers do not diverge.
 		_, _ = router.state.UpdateCoreProxy(coreProxyRestorePatch(prev))
 		writeServiceError(w, http.StatusBadGateway, err.Error())
@@ -356,7 +362,7 @@ func coreProxyRestorePatch(prev system.CoreProxySettings) system.CoreProxyPatch 
 
 // reconcileCoreModes brings Caddy and Authelia containers and live Caddy config in sync
 // with a mode transition, rolling back started/stopped services if a later step fails.
-func (router *Router) reconcileCoreModes(ctx context.Context, prev, next system.CoreProxySettings) error {
+func (router *Router) reconcileCoreModes(ctx context.Context, prev, next system.CoreProxySettings, previousProxyAction string) error {
 	var proxyChangedTo string
 	if router.coreManager != nil && (prev.ProxyMode != next.ProxyMode || (next.ProxyMode == system.ProxyModeCaddy && prev.Decoupled)) {
 		if next.ProxyMode == system.ProxyModeCaddy {
@@ -365,23 +371,16 @@ func (router *Router) reconcileCoreModes(ctx context.Context, prev, next system.
 			}
 			proxyChangedTo = system.ProxyModeCaddy
 		} else if prev.ProxyMode == system.ProxyModeCaddy {
-			if next.ProxyMode == system.ProxyModeExternal {
-				if releaser, ok := router.coreManager.(coreProxyReleaser); ok {
-					if err := releaser.DisableRelease(ctx); err != nil {
-						return err
-					}
-					proxyChangedTo = next.ProxyMode
-				} else if err := router.coreManager.Disable(ctx); err != nil {
-					return err
-				} else {
-					proxyChangedTo = next.ProxyMode
-				}
-			} else {
-				if err := router.coreManager.Disable(ctx); err != nil {
+			restartBuiltin := next.ProxyMode == system.ProxyModeBuiltin
+			removeContainer := previousProxyAction != "stop"
+			if actionCtrl, ok := router.coreManager.(coreProxyActionController); ok {
+				if err := actionCtrl.DisableWithAction(ctx, restartBuiltin, removeContainer); err != nil {
 					return err
 				}
-				proxyChangedTo = next.ProxyMode
+			} else if err := router.coreManager.Disable(ctx); err != nil {
+				return err
 			}
+			proxyChangedTo = next.ProxyMode
 		}
 	}
 	if ctrl, ok := router.coreManager.(autheliaController); ok && prev.AuthProvider != next.AuthProvider {

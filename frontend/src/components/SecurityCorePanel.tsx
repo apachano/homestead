@@ -6,7 +6,6 @@ import {
   changeAdminPassword,
   decoupleCoreProxy,
   disableAuthelia,
-  disableCoreProxy,
   enableAuthelia,
   enableCoreProxy,
   enableSafeMode,
@@ -38,6 +37,9 @@ export function SecurityCorePanel(props: SecurityCorePanelProps): JSX.Element {
   const [busy, setBusy] = createSignal(false);
   const [confirmDisableSafeMode, setConfirmDisableSafeMode] = createSignal(false);
   const [showEnableSafeModeModal, setShowEnableSafeModeModal] = createSignal(false);
+  const [pendingProxyMode, setPendingProxyMode] = createSignal<'builtin' | 'external' | undefined>(
+    undefined,
+  );
   const [error, setError] = createSignal('');
   const [notice, setNotice] = createSignal('');
 
@@ -389,14 +391,15 @@ export function SecurityCorePanel(props: SecurityCorePanelProps): JSX.Element {
                     >
                       {(
                         [
-                          { id: 'caddy', title: 'Managed Caddy', desc: 'HTTPS + local CA' },
-                          { id: 'builtin', title: 'Built-in HTTP', desc: 'Go :80 fallback' },
-                          { id: 'external', title: 'External', desc: 'Traefik / NPM' },
+                          { id: 'caddy', title: 'Default', desc: 'Caddy' },
+                          { id: 'builtin', title: 'Fallback', desc: 'HTTP only · no TLS' },
+                          { id: 'external', title: 'Self-Managed', desc: '' },
                         ] as const
                       ).map((option) => {
-                        const active = (): boolean =>
-                          (status().core_proxy.proxy_mode ??
-                            (status().core_proxy.enabled ? 'caddy' : 'builtin')) === option.id;
+                        const currentMode = (): ProxyMode =>
+                          status().core_proxy.proxy_mode ??
+                          (status().core_proxy.enabled ? 'caddy' : 'builtin');
+                        const active = (): boolean => currentMode() === option.id;
                         return (
                           <button
                             type="button"
@@ -406,18 +409,96 @@ export function SecurityCorePanel(props: SecurityCorePanelProps): JSX.Element {
                             disabled={busy()}
                             onClick={() => {
                               if (active()) return;
+                              if (
+                                currentMode() === 'caddy' &&
+                                (option.id === 'builtin' || option.id === 'external')
+                              ) {
+                                setPendingProxyMode(option.id);
+                                return;
+                              }
+                              setPendingProxyMode(undefined);
                               void runCoreAction(
-                                () => updateCoreModes({ proxy_mode: option.id as ProxyMode }),
+                                () => updateCoreModes({ proxy_mode: option.id }),
                                 'Proxy mode updated.',
                               );
                             }}
                           >
                             <span class={styles.optionTitle}>{option.title}</span>
-                            <span class={styles.optionDesc}>{option.desc}</span>
+                            <Show when={option.desc}>
+                              <span class={styles.optionDesc}>{option.desc}</span>
+                            </Show>
                           </button>
                         );
                       })}
                     </div>
+
+                    <Show when={pendingProxyMode()}>
+                      {(targetMode) => (
+                        <div
+                          class={sharedStyles.calloutNotice}
+                          role="dialog"
+                          aria-label="Confirm proxy mode change"
+                        >
+                          <p>
+                            <strong>
+                              Switch to {targetMode() === 'builtin' ? 'Fallback' : 'Self-Managed'}
+                            </strong>
+                          </p>
+                          <p class={styles.hint}>
+                            What would you like to do with the <b>Caddy</b> container? Persistent
+                            data and your local CA certificate are always preserved.
+                          </p>
+                          <div class={styles.actions}>
+                            <button
+                              type="button"
+                              class={sharedStyles.primaryAction}
+                              disabled={busy()}
+                              onClick={() => {
+                                const next = targetMode();
+                                setPendingProxyMode(undefined);
+                                void runCoreAction(
+                                  () =>
+                                    updateCoreModes({
+                                      proxy_mode: next,
+                                      previous_proxy_action: 'stop',
+                                    }),
+                                  'Proxy mode updated. Caddy container paused.',
+                                );
+                              }}
+                            >
+                              Pause Caddy (keep container)
+                            </button>
+                            <button
+                              type="button"
+                              class={sharedStyles.dangerAction}
+                              disabled={busy()}
+                              onClick={() => {
+                                const next = targetMode();
+                                setPendingProxyMode(undefined);
+                                void runCoreAction(
+                                  () =>
+                                    updateCoreModes({
+                                      proxy_mode: next,
+                                      previous_proxy_action: 'remove',
+                                    }),
+                                  'Proxy mode updated. Caddy container removed (data preserved).',
+                                );
+                              }}
+                            >
+                              Delete Caddy (keep data)
+                            </button>
+                            <button
+                              type="button"
+                              class={sharedStyles.secondaryAction}
+                              disabled={busy()}
+                              onClick={() => setPendingProxyMode(undefined)}
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </Show>
                   </Show>
 
                   <Show when={isExternalProxy() && !status().safe_mode}>
@@ -441,50 +522,38 @@ export function SecurityCorePanel(props: SecurityCorePanelProps): JSX.Element {
                     </label>
                   </Show>
 
-                  <Show when={!status().safe_mode}>
+                  <Show when={!status().safe_mode && status().core_proxy.proxy_mode === 'caddy'}>
                     <div class={styles.actions}>
                       <Show
-                        when={status().core_proxy.enabled && !status().core_proxy.decoupled}
+                        when={status().core_proxy.decoupled}
                         fallback={
-                          <Show when={status().core_proxy.proxy_mode === 'caddy'}>
-                            <button
-                              type="button"
-                              class={sharedStyles.primaryAction}
-                              disabled={busy()}
-                              onClick={() =>
-                                void runCoreAction(enableCoreProxy, 'Managed Caddy proxy enabled.')
-                              }
-                            >
-                              Enable Caddy
-                            </button>
-                          </Show>
+                          <button
+                            type="button"
+                            class={sharedStyles.secondaryAction}
+                            disabled={busy()}
+                            onClick={() =>
+                              void runCoreAction(
+                                () => decoupleCoreProxy('manual'),
+                                'Caddy decoupled for manual control with zero data loss.',
+                              )
+                            }
+                          >
+                            Decouple Caddyfile
+                          </button>
                         }
                       >
                         <button
                           type="button"
-                          class={sharedStyles.secondaryAction}
+                          class={sharedStyles.primaryAction}
                           disabled={busy()}
                           onClick={() =>
                             void runCoreAction(
-                              disableCoreProxy,
-                              'Caddy stopped. Data volumes and CA certificate were preserved.',
+                              enableCoreProxy,
+                              'Homestead reclaimed Caddyfile management.',
                             )
                           }
                         >
-                          Disable Caddy
-                        </button>
-                        <button
-                          type="button"
-                          class={sharedStyles.secondaryAction}
-                          disabled={busy()}
-                          onClick={() =>
-                            void runCoreAction(
-                              () => decoupleCoreProxy('manual'),
-                              'Caddy decoupled for manual control with zero data loss.',
-                            )
-                          }
-                        >
-                          Decouple
+                          Reclaim management
                         </button>
                       </Show>
                     </div>

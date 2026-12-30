@@ -53,6 +53,7 @@ export interface UpdateCoreModesRequest {
   readonly trust_loopback_proxy?: boolean;
   readonly external_sso?: ExternalSSOConfig;
   readonly clear_external_sso?: boolean;
+  readonly previous_proxy_action?: 'stop' | 'remove';
 }
 
 /** Payload accepted by POST /api/auth/setup (supports Safe Mode ON/OFF first-run choices). */

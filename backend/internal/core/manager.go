@@ -196,23 +196,29 @@ func (m *Manager) Enable(ctx context.Context) error {
 // Disable stops Caddy (preserving CA cert volumes), persists enabled=false, and reclaims the Go :80 proxy.
 // If Caddy cannot be stopped, Disable returns an error without mutating persisted state or starting the Go proxy.
 func (m *Manager) Disable(ctx context.Context) error {
-	return m.disable(ctx, true)
+	return m.DisableWithAction(ctx, true, true)
 }
 
 // DisableRelease stops Caddy without starting the built-in Go :80 proxy so an external proxy
 // (e.g. Traefik or Nginx Proxy Manager) can bind :80/:443 cleanly without port conflicts.
 func (m *Manager) DisableRelease(ctx context.Context) error {
-	return m.disable(ctx, false)
+	return m.DisableWithAction(ctx, false, true)
 }
 
-func (m *Manager) disable(ctx context.Context, restartBuiltin bool) error {
+// DisableWithAction stops ("stop") or removes ("down") the Caddy container while preserving
+// persistent CA/data directories, and optionally restarts Homestead's built-in Go :80 proxy.
+func (m *Manager) DisableWithAction(ctx context.Context, restartBuiltin, removeContainer bool) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
 	dir := CaddyDir(m.cfg.DataDir)
 	stoppedCaddy := false
+	action := "stop"
+	if removeContainer {
+		action = "down"
+	}
 	if _, err := os.Stat(ComposePath(m.cfg.DataDir)); err == nil {
-		if err := m.runCmd(ctx, dir, "down"); err != nil {
+		if err := m.runCmd(ctx, dir, action); err != nil {
 			return fmt.Errorf("stop Caddy container: %w", err)
 		}
 		stoppedCaddy = true
