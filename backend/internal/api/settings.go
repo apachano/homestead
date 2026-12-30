@@ -108,8 +108,8 @@ func (router *Router) handlePatchSettings(w http.ResponseWriter, r *http.Request
 	}
 	if patch.SafeMode != nil && *patch.SafeMode {
 		coreState := system.NormalizeCoreProxy(router.state.Snapshot().Settings.CoreProxy)
-		if coreState.ProxyMode != system.ProxyModeCaddy || coreState.AuthProvider != system.AuthProviderAuthelia || coreState.Decoupled {
-			writeServiceError(w, http.StatusUnprocessableEntity, "Safe Mode requires managed Caddy and Authelia to be active; use /api/core/safe-mode/enable to turn them on together")
+		if coreState.ProxyMode != system.ProxyModeCaddy || coreState.AuthProvider != system.AuthProviderRauthy || coreState.Decoupled {
+			writeServiceError(w, http.StatusUnprocessableEntity, "Safe Mode requires managed Caddy and Rauthy to be active; use /api/core/safe-mode/enable to turn them on together")
 			return
 		}
 	}

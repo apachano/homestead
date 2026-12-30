@@ -17,17 +17,17 @@ import (
 )
 
 type fakeCoreProxyManager struct {
-	enableErr          error
-	disableErr         error
-	enableAutheliaErr  error
-	disableAutheliaErr error
-	caBytes            []byte
-	caErr              error
-	enabled            int
-	disabled           int
-	autheliaEnabled    int
-	autheliaDisabled   int
-	synced             int
+	enableErr     error
+	disableErr    error
+	enableSSOErr  error
+	disableSSOErr error
+	caBytes       []byte
+	caErr         error
+	enabled       int
+	disabled      int
+	ssoEnabled    int
+	ssoDisabled   int
+	synced        int
 }
 
 func (f *fakeCoreProxyManager) Enable(context.Context) error {
@@ -40,14 +40,14 @@ func (f *fakeCoreProxyManager) Disable(context.Context) error {
 	return f.disableErr
 }
 
-func (f *fakeCoreProxyManager) EnableAuthelia(context.Context) error {
-	f.autheliaEnabled++
-	return f.enableAutheliaErr
+func (f *fakeCoreProxyManager) EnableSSO(context.Context, string, string) error {
+	f.ssoEnabled++
+	return f.enableSSOErr
 }
 
-func (f *fakeCoreProxyManager) DisableAuthelia(context.Context) error {
-	f.autheliaDisabled++
-	return f.disableAutheliaErr
+func (f *fakeCoreProxyManager) DisableSSO(context.Context, bool) error {
+	f.ssoDisabled++
+	return f.disableSSOErr
 }
 
 func (f *fakeCoreProxyManager) SyncConfig(system.State) {
@@ -360,12 +360,12 @@ func TestCoreModesAndGuidedSafeModeEnable(t *testing.T) {
 		}
 	}
 
-	// Switching away from Caddy + Authelia stops both services.
+	// Switching away from Caddy + Rauthy stops both services.
 	if rec := sendJSON(http.MethodPost, "/api/core/modes", `{"proxy_mode":"external","auth_provider":"external","trust_loopback_proxy":true,"external_sso":{"forward_auth_addr":"127.0.0.1:9000","manager_group":"homestead-managers","admin_portal_url":"https://sso.example.com"}}`); rec.Code != http.StatusOK {
 		t.Fatalf("modes external = %d: %s", rec.Code, rec.Body.String())
 	}
-	if fake.disabled != 1 || fake.autheliaDisabled != 1 {
-		t.Fatalf("expected Caddy and Authelia stopped on mode switch, got disabled=%d autheliaDisabled=%d", fake.disabled, fake.autheliaDisabled)
+	if fake.disabled != 1 || fake.ssoDisabled != 1 {
+		t.Fatalf("expected Caddy and Rauthy stopped on mode switch, got disabled=%d ssoDisabled=%d", fake.disabled, fake.ssoDisabled)
 	}
 
 	// Failed reconciliation rolls back persisted state.
@@ -386,7 +386,7 @@ func TestCoreModesAndGuidedSafeModeEnable(t *testing.T) {
 		t.Fatalf("expected Caddy enabled and config synced, got enabled=%d synced=%d", fake.enabled, fake.synced)
 	}
 
-	// PATCH safe_mode=true fails with 422 while modes aren't Caddy+Authelia.
+	// PATCH safe_mode=true fails with 422 while modes aren't Caddy+Rauthy.
 	if rec := sendJSON(http.MethodPatch, "/api/settings", `{"safe_mode":true}`); rec.Code != http.StatusUnprocessableEntity {
 		t.Fatalf("PATCH safe_mode=true while external = %d, want 422", rec.Code)
 	}
@@ -399,7 +399,7 @@ func TestCoreModesAndGuidedSafeModeEnable(t *testing.T) {
 		t.Fatalf("safe-mode/enable with confirm = %d: %s", rec.Code, rec.Body.String())
 	}
 	after := router.state.Snapshot().Settings
-	if !after.SafeMode || after.CoreProxy.ProxyMode != system.ProxyModeCaddy || after.CoreProxy.AuthProvider != system.AuthProviderAuthelia {
+	if !after.SafeMode || after.CoreProxy.ProxyMode != system.ProxyModeCaddy || after.CoreProxy.AuthProvider != system.AuthProviderRauthy {
 		t.Fatalf("unexpected state after guided enable: %+v", after)
 	}
 }
@@ -477,7 +477,7 @@ func TestCoreModeRollbackRestoresEnabled(t *testing.T) {
 		t.Fatal(err)
 	}
 	fake := &statefulDisableProxyManager{
-		fakeCoreProxyManager: &fakeCoreProxyManager{disableAutheliaErr: errors.New("authelia stop failed")},
+		fakeCoreProxyManager: &fakeCoreProxyManager{disableSSOErr: errors.New("sso stop failed")},
 		store:                router.state,
 	}
 	router.ConfigureCore(fake)
@@ -489,10 +489,10 @@ func TestCoreModeRollbackRestoresEnabled(t *testing.T) {
 	router.ServeHTTP(rec, req)
 
 	if rec.Code != http.StatusBadGateway {
-		t.Fatalf("expected 502 when DisableAuthelia fails, got %d: %s", rec.Code, rec.Body.String())
+		t.Fatalf("expected 502 when DisableSSO fails, got %d: %s", rec.Code, rec.Body.String())
 	}
 	got := router.state.Snapshot().Settings.CoreProxy
-	if !got.Enabled || got.ProxyMode != system.ProxyModeCaddy || !got.AutheliaEnabled || got.AuthProvider != system.AuthProviderAuthelia {
-		t.Fatalf("expected Enabled, AutheliaEnabled, ProxyMode, and AuthProvider restored after rollback, got %+v", got)
+	if !got.Enabled || got.ProxyMode != system.ProxyModeCaddy || !got.SSOEnabled || got.AuthProvider != system.AuthProviderRauthy {
+		t.Fatalf("expected Enabled, SSOEnabled, ProxyMode, and AuthProvider restored after rollback, got %+v", got)
 	}
 }

@@ -18,7 +18,7 @@ import (
 	"homestead/internal/system"
 )
 
-//go:embed catalog/caddy/manifest.json catalog/caddy/docker-compose.yml
+//go:embed catalog/caddy/manifest.json catalog/caddy/docker-compose.yml catalog/rauthy/manifest.json catalog/rauthy/docker-compose.yml catalog/rauthy/config.toml catalog/rauthy/bootstrap/clients.json catalog/rauthy/bootstrap/groups.json
 var coreCatalog embed.FS
 
 var secretNamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_]{0,31}$`)
@@ -132,7 +132,10 @@ func PrepareCoreApp(appDir string, manifest AppManifest, serverName string, extr
 			return nil, fmt.Errorf("read config template %s: %w", srcPath, readErr)
 		}
 		rendered := substituteEnv(string(raw), env)
-		target := filepath.Join(appDir, filepath.Base(rel))
+		target := filepath.Join(appDir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
+			return nil, fmt.Errorf("create config dir for %s: %w", rel, err)
+		}
 		if err := writeFileAtomic(target, []byte(rendered), 0o600); err != nil {
 			return nil, fmt.Errorf("write config %s for %s: %w", rel, manifest.ID, err)
 		}

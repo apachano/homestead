@@ -250,6 +250,98 @@ func (m *Manager) DisableWithAction(ctx context.Context, restartBuiltin, removeC
 	return nil
 }
 
+// SSODir returns the persistent directory for the managed SSO app bundle (e.g. "rauthy").
+func SSODir(dataDir, appID string) string {
+	return filepath.Join(CaddyDir(dataDir), appID)
+}
+
+// EnableSSO prepares the managed SSO app bundle via the generic core runner, starts its container,
+// persists sso_enabled=true and sso_app_id, and triggers a Caddy reload.
+// Plaintext passwords are never passed or stored; bootstrapPasswordHash must be an Argon2id PHC string.
+func (m *Manager) EnableSSO(ctx context.Context, bootstrapEmail, bootstrapPasswordHash string) error {
+	const ssoAppID = system.AuthProviderRauthy
+	manifest, err := LoadCoreManifest(ssoAppID)
+	if err != nil {
+		return err
+	}
+	m.mu.Lock()
+	snap := m.state.Snapshot()
+	dir := SSODir(m.cfg.DataDir, ssoAppID)
+	dataSubdir := filepath.Join(dir, "data")
+	if err := os.MkdirAll(dataSubdir, 0o700); err != nil {
+		m.mu.Unlock()
+		return fmt.Errorf("create SSO data dir %s: %w", dataSubdir, err)
+	}
+	email := strings.TrimSpace(bootstrapEmail)
+	if email == "" {
+		email = "admin@localhost"
+	}
+	pwLine := ""
+	if trimmedHash := strings.TrimSpace(bootstrapPasswordHash); trimmedHash != "" {
+		pwLine = "password_argon2id = '" + trimmedHash + "'"
+	}
+	if _, err := PrepareCoreApp(dir, manifest, snap.ServerName, map[string]string{
+		"HOMESTEAD_BOOTSTRAP_EMAIL":         email,
+		"HOMESTEAD_BOOTSTRAP_PASSWORD_LINE": pwLine,
+	}); err != nil {
+		m.mu.Unlock()
+		return err
+	}
+	if err := m.runCmd(ctx, dir, "up", "-d"); err != nil {
+		_ = m.runCmd(context.Background(), dir, "down")
+		m.mu.Unlock()
+		return err
+	}
+	enabled := true
+	appID := manifest.ID
+	if _, err := m.state.UpdateCoreProxy(system.CoreProxyPatch{
+		SSOEnabled: &enabled,
+		SSOAppID:   &appID,
+	}); err != nil {
+		_ = m.runCmd(context.Background(), dir, "down")
+		m.mu.Unlock()
+		return fmt.Errorf("persist sso_enabled state: %w", err)
+	}
+	m.mu.Unlock()
+	m.SyncConfig(m.state.Snapshot())
+	return nil
+}
+
+// DisableSSO stops ("stop") or removes ("down") the managed SSO container while preserving
+// persistent data and secrets, persists sso_enabled=false, and reloads Caddy.
+func (m *Manager) DisableSSO(ctx context.Context, removeContainer bool) error {
+	const ssoAppID = system.AuthProviderRauthy
+	m.mu.Lock()
+	dir := SSODir(m.cfg.DataDir, ssoAppID)
+	composeFile := filepath.Join(dir, "docker-compose.yml")
+	stopped := false
+	action := "stop"
+	if removeContainer {
+		action = "down"
+	}
+	if _, err := os.Stat(composeFile); err == nil {
+		if err := m.runCmd(ctx, dir, action); err != nil {
+			m.mu.Unlock()
+			return fmt.Errorf("stop SSO container: %w", err)
+		}
+		stopped = true
+	}
+	enabled := false
+	if _, err := m.state.UpdateCoreProxy(system.CoreProxyPatch{SSOEnabled: &enabled}); err != nil {
+		if stopped {
+			if upErr := m.runCmd(context.Background(), dir, "up", "-d"); upErr != nil {
+				m.mu.Unlock()
+				return fmt.Errorf("persist sso_enabled=false (%w) and restart SSO (%v)", err, upErr)
+			}
+		}
+		m.mu.Unlock()
+		return fmt.Errorf("persist sso_enabled=false: %w", err)
+	}
+	m.mu.Unlock()
+	m.SyncConfig(m.state.Snapshot())
+	return nil
+}
+
 // SyncConfig regenerates and reloads the Caddyfile unless disabled, decoupled, or drifted.
 // When on-disk drift is detected, it automatically decouples to preserve manual edits.
 // ManagedHash is only advanced after Caddy reloads successfully; on reload failure, the previous Caddyfile is restored.

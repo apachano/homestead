@@ -1,0 +1,48 @@
+{
+  "id": "rauthy",
+  "name": "Rauthy",
+  "description": "Standalone OIDC, Passkey, and SSO provider with built-in Admin and Account UIs.",
+  "category": "Core",
+  "version": "0.38.5",
+  "role": "sso-provider",
+  "compose_file": "docker-compose.yml",
+  "config_files": ["config.toml", "bootstrap/clients.json", "bootstrap/groups.json"],
+  "secrets": [
+    {
+      "name": "enc_key",
+      "format": "base64_32",
+      "prefix": "hs1/"
+    },
+    {
+      "name": "oidc_client_secret",
+      "format": "hex_32"
+    },
+    {
+      "name": "raft_secret",
+      "format": "hex_32"
+    },
+    {
+      "name": "api_secret",
+      "format": "hex_32"
+    }
+  ],
+  "routes": [
+    {
+      "host": "rauthy",
+      "path": "",
+      "port": 9091,
+      "enabled": true
+    }
+  ],
+  "provides": {
+    "sso": {
+      "issuer_url": "https://rauthy.local/auth/v1",
+      "internal_base_url": "http://127.0.0.1:9091/auth/v1",
+      "client_id": "homestead",
+      "manager_groups": ["homestead-managers", "admins"],
+      "manager_roles": ["rauthy_admin"],
+      "admin_portal_url": "https://rauthy.local/auth/v1/admin",
+      "account_portal_url": "https://rauthy.local/auth/v1/account"
+    }
+  }
+}

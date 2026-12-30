@@ -1,16 +1,16 @@
 import { createSignal, For, onMount, Show, type JSX } from 'solid-js';
 
 import { CATrustPanel } from '@/components/CATrustPanel';
+import { RecoveryCodeModal } from '@/components/RecoveryCodeModal';
 import { HomesteadApiError, updateSettings } from '@/services/apiClient';
 import {
   changeAdminPassword,
   decoupleCoreProxy,
-  disableAuthelia,
-  enableAuthelia,
   enableCoreProxy,
   enableSafeMode,
   getCoreStatus,
   listSessions,
+  regenerateRecoveryCode,
   revokeOtherSessions,
   revokeSession,
   updateCoreModes,
@@ -22,7 +22,6 @@ import styles from './SecurityCorePanel.module.css';
 
 interface SecurityCorePanelProps {
   readonly onOpenCA?: (() => void) | undefined;
-  readonly onOpenUsers?: (() => void) | undefined;
   readonly onCoreChanged?: ((status: CoreStatusResponse) => void) | undefined;
 }
 
@@ -70,10 +69,17 @@ export function SecurityCorePanel(props: SecurityCorePanelProps): JSX.Element {
   const [pendingProxyMode, setPendingProxyMode] = createSignal<'builtin' | 'external' | undefined>(
     undefined,
   );
+  const [pendingAuthMode, setPendingAuthMode] = createSignal<'external' | 'none' | undefined>(
+    undefined,
+  );
+  const [newRecoveryCode, setNewRecoveryCode] = createSignal('');
   const [error, setError] = createSignal('');
   const [notice, setNotice] = createSignal('');
   const [handoffLink, setHandoffLink] = createSignal('');
 
+  const [extIssuerURL, setExtIssuerURL] = createSignal('');
+  const [extClientID, setExtClientID] = createSignal('');
+  const [extClientSecret, setExtClientSecret] = createSignal('');
   const [extAddr, setExtAddr] = createSignal('');
   const [extURI, setExtURI] = createSignal('/api/authz/forward-auth');
   const [extPortalURL, setExtPortalURL] = createSignal('');
@@ -85,6 +91,9 @@ export function SecurityCorePanel(props: SecurityCorePanelProps): JSX.Element {
 
   const syncStatus = (next: CoreStatusResponse): void => {
     setCoreStatus(next);
+    setExtIssuerURL(next.core_proxy.external_sso?.issuer_url ?? '');
+    setExtClientID(next.core_proxy.external_sso?.client_id ?? '');
+    setExtClientSecret(next.core_proxy.external_sso?.client_secret ?? '');
     setExtAddr(next.core_proxy.external_sso?.forward_auth_addr ?? '');
     setExtURI(next.core_proxy.external_sso?.forward_auth_uri ?? '/api/authz/forward-auth');
     setExtPortalURL(next.core_proxy.external_sso?.admin_portal_url ?? '');
@@ -229,7 +238,7 @@ export function SecurityCorePanel(props: SecurityCorePanelProps): JSX.Element {
     try {
       syncStatus(await enableSafeMode(replacingExternal));
       setShowEnableSafeModeModal(false);
-      setNotice('Safe Mode enabled with managed Caddy and Authelia.');
+      setNotice('Safe Mode enabled with managed Caddy and Rauthy.');
     } catch (caughtError) {
       setError(getErrorMessage(caughtError, 'Could not enable Safe Mode'));
     } finally {
@@ -247,7 +256,7 @@ export function SecurityCorePanel(props: SecurityCorePanelProps): JSX.Element {
     if (
       status &&
       (status.core_proxy.proxy_mode !== 'caddy' ||
-        status.core_proxy.auth_provider !== 'authelia' ||
+        status.core_proxy.auth_provider !== 'rauthy' ||
         status.core_proxy.decoupled)
     ) {
       setShowEnableSafeModeModal(true);
@@ -264,6 +273,9 @@ export function SecurityCorePanel(props: SecurityCorePanelProps): JSX.Element {
         updateCoreModes({
           auth_provider: 'external',
           external_sso: {
+            issuer_url: extIssuerURL().trim(),
+            client_id: extClientID().trim(),
+            client_secret: extClientSecret().trim(),
             forward_auth_addr: extAddr().trim(),
             forward_auth_uri: extURI().trim() || '/api/authz/forward-auth',
             admin_portal_url: extPortalURL().trim(),
@@ -329,12 +341,22 @@ export function SecurityCorePanel(props: SecurityCorePanelProps): JSX.Element {
     }
   };
 
-  const authBadgeLabel = (status: CoreStatusResponse): string => {
-    const provider =
-      status.core_proxy.auth_provider ?? (status.core_proxy.authelia_enabled ? 'authelia' : 'none');
-    if (provider === 'authelia') return 'Managed Authelia';
-    if (provider === 'external') return 'External SSO';
-    return 'None';
+  const handleRegenerateRecovery = async (): Promise<void> => {
+    setBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      setNewRecoveryCode(await regenerateRecoveryCode());
+      setSessions(await listSessions());
+    } catch (caughtError) {
+      setError(getErrorMessage(caughtError, 'Could not regenerate recovery code'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const closeRecoveryModal = (): void => {
+    setNewRecoveryCode('');
   };
 
   return (
@@ -369,9 +391,10 @@ export function SecurityCorePanel(props: SecurityCorePanelProps): JSX.Element {
         {(status) => {
           const isExternalProxy = (): boolean => status().core_proxy.proxy_mode === 'external';
           const isExternalSSO = (): boolean => status().core_proxy.auth_provider === 'external';
-          const isAuthelia = (): boolean =>
+          const isRauthy = (): boolean =>
             (status().core_proxy.auth_provider ??
-              (status().core_proxy.authelia_enabled ? 'authelia' : 'none')) === 'authelia';
+              (status().core_proxy.sso_enabled ? 'rauthy' : 'none')) === 'rauthy';
+          const isSSOActive = (): boolean => isRauthy() || isExternalSSO();
           const replacingExternal = (): boolean => isExternalProxy() || isExternalSSO();
 
           return (
@@ -381,7 +404,7 @@ export function SecurityCorePanel(props: SecurityCorePanelProps): JSX.Element {
                   <div>
                     <h3>Safe Mode</h3>
                     <p class={styles.hint}>
-                      Locks managed Caddy HTTPS and Authelia on and protects both containers from
+                      Locks managed Caddy HTTPS and Rauthy SSO on and protects both containers from
                       accidental deletion.
                     </p>
                   </div>
@@ -405,7 +428,7 @@ export function SecurityCorePanel(props: SecurityCorePanelProps): JSX.Element {
                   <div class={sharedStyles.calloutNotice} role="alert">
                     <p>
                       Turning off <b>Safe Mode</b> unlocks switching or uninstalling Caddy and
-                      Authelia. Existing app containers and data volumes will <b>not</b> be deleted.
+                      Rauthy. Existing app containers and data volumes will <b>not</b> be deleted.
                     </p>
                     <div class={styles.actions}>
                       <button
@@ -439,13 +462,13 @@ export function SecurityCorePanel(props: SecurityCorePanelProps): JSX.Element {
                     </p>
                     <p class={styles.hint}>
                       Homestead will automatically switch reverse proxy to <b>Managed Caddy</b> and
-                      SSO to <b>Managed Authelia</b>, starting any stopped default container.
+                      SSO to <b>Managed Rauthy</b>, starting any stopped default container.
                     </p>
                     <Show when={replacingExternal()}>
                       <p class={styles.hint}>
                         <b>Warning:</b> You currently have an <b>external</b> provider configured.
                         Continuing will replace those external settings with Homestead-managed
-                        Caddy/Authelia (no app data or volumes are deleted).
+                        Caddy/Rauthy (no app data or volumes are deleted).
                       </p>
                     </Show>
                     <div class={styles.actions}>
@@ -664,191 +687,319 @@ export function SecurityCorePanel(props: SecurityCorePanelProps): JSX.Element {
                 </section>
               </Show>
 
-              <section class={styles.card} aria-label="Household SSO">
-                <div class={styles.cardHeader}>
-                  <div>
-                    <h3>Household SSO</h3>
-                    <p class={styles.hint}>
-                      Provides Passkeys, 2FA, and opt-in app protection. Manager&apos;s break-glass
-                      password always stays independent.
-                    </p>
+              <Show
+                when={
+                  !status().safe_mode || status().drift_detected || status().core_proxy.decoupled
+                }
+              >
+                <section class={styles.card} aria-label="Household SSO">
+                  <div class={styles.cardHeader}>
+                    <div>
+                      <h3>Household SSO</h3>
+                      <p class={styles.hint}>
+                        Provides OIDC, Passkeys, avatars, and opt-in app protection.
+                      </p>
+                    </div>
                   </div>
-                  <span class={isAuthelia() ? styles.statusActive : styles.statusBadge}>
-                    {authBadgeLabel(status())}
-                  </span>
-                </div>
 
-                <Show when={!status().safe_mode}>
-                  <div class={styles.field}>
-                    <label for="sec-auth-provider">Auth provider</label>
-                    <select
-                      id="sec-auth-provider"
-                      value={status().core_proxy.auth_provider ?? 'none'}
-                      disabled={busy()}
-                      onChange={(event) =>
-                        void runCoreAction(
-                          () =>
-                            updateCoreModes({
-                              auth_provider: event.currentTarget.value as AuthProvider,
-                            }),
-                          'Auth provider updated.',
-                        )
-                      }
+                  <Show when={!status().safe_mode}>
+                    <div
+                      class={styles.optionGroup}
+                      role="radiogroup"
+                      aria-label="Household SSO provider"
                     >
-                      <option value="authelia">Managed Authelia (Passkeys &amp; 2FA)</option>
-                      <option value="external">External SSO (forward_auth)</option>
-                      <option value="none">None (local admin only)</option>
-                    </select>
-                  </div>
-                </Show>
+                      {(
+                        [
+                          { id: 'rauthy', title: 'Default', desc: 'Rauthy' },
+                          { id: 'external', title: 'Self-Managed', desc: '' },
+                          { id: 'none', title: 'Off', desc: 'Local password only' },
+                        ] as const
+                      ).map((option) => {
+                        const currentProvider = (): AuthProvider =>
+                          status().core_proxy.auth_provider ??
+                          (status().core_proxy.sso_enabled ? 'rauthy' : 'none');
+                        const active = (): boolean => currentProvider() === option.id;
+                        return (
+                          <button
+                            type="button"
+                            role="radio"
+                            aria-checked={active()}
+                            class={active() ? styles.optionButtonActive : styles.optionButton}
+                            disabled={busy()}
+                            onClick={() => {
+                              if (active()) return;
+                              if (
+                                currentProvider() === 'rauthy' &&
+                                (option.id === 'external' || option.id === 'none')
+                              ) {
+                                setPendingAuthMode(option.id);
+                                return;
+                              }
+                              setPendingAuthMode(undefined);
+                              void runCoreAction(
+                                () => updateCoreModes({ auth_provider: option.id }),
+                                'SSO provider updated.',
+                              );
+                            }}
+                          >
+                            <span class={styles.optionTitle}>{option.title}</span>
+                            <Show when={option.desc}>
+                              <span class={styles.optionDesc}>{option.desc}</span>
+                            </Show>
+                          </button>
+                        );
+                      })}
+                    </div>
 
-                <Show when={isExternalSSO() && !status().safe_mode}>
-                  <form
-                    class={styles.formGrid}
-                    onSubmit={(event) => void handleSaveExternalSSO(event)}
-                  >
-                    <div class={styles.field}>
-                      <label for="ext-sso-addr">Forward-auth address</label>
-                      <input
-                        id="ext-sso-addr"
-                        placeholder="127.0.0.1:9000"
-                        value={extAddr()}
-                        disabled={busy()}
-                        onInput={(event) => setExtAddr(event.currentTarget.value)}
-                      />
-                    </div>
-                    <div class={styles.field}>
-                      <label for="ext-sso-uri">Verify URI</label>
-                      <input
-                        id="ext-sso-uri"
-                        placeholder="/outpost.goauthentik.io/auth/caddy"
-                        value={extURI()}
-                        disabled={busy()}
-                        onInput={(event) => setExtURI(event.currentTarget.value)}
-                      />
-                    </div>
-                    <div class={styles.field}>
-                      <label for="ext-sso-portal">Admin portal URL (optional)</label>
-                      <input
-                        id="ext-sso-portal"
-                        placeholder="https://auth.example.com/if/admin/"
-                        value={extPortalURL()}
-                        disabled={busy()}
-                        onInput={(event) => setExtPortalURL(event.currentTarget.value)}
-                      />
-                    </div>
-                    <div class={styles.field}>
-                      <label for="ext-sso-group">Manager group name</label>
-                      <input
-                        id="ext-sso-group"
-                        value={extManagerGroup()}
-                        disabled={busy()}
-                        onInput={(event) => setExtManagerGroup(event.currentTarget.value)}
-                      />
-                    </div>
+                    <Show when={pendingAuthMode()}>
+                      {(targetAuth) => (
+                        <div
+                          class={sharedStyles.calloutNotice}
+                          role="dialog"
+                          aria-label="Confirm SSO mode change"
+                        >
+                          <p>
+                            <strong>
+                              Switch SSO to {targetAuth() === 'external' ? 'Self-Managed' : 'Off'}
+                            </strong>
+                          </p>
+                          <p class={styles.hint}>
+                            What would you like to do with the <b>Rauthy</b> container? Persistent
+                            data and encryption keys are always preserved.
+                          </p>
+                          <div class={styles.actions}>
+                            <button
+                              type="button"
+                              class={sharedStyles.primaryAction}
+                              disabled={busy()}
+                              onClick={() => {
+                                const next = targetAuth();
+                                setPendingAuthMode(undefined);
+                                void runCoreAction(
+                                  () =>
+                                    updateCoreModes({
+                                      auth_provider: next,
+                                      previous_auth_action: 'stop',
+                                    }),
+                                  'SSO provider updated. Rauthy container paused.',
+                                );
+                              }}
+                            >
+                              Pause Rauthy (keep container)
+                            </button>
+                            <button
+                              type="button"
+                              class={sharedStyles.dangerAction}
+                              disabled={busy()}
+                              onClick={() => {
+                                const next = targetAuth();
+                                setPendingAuthMode(undefined);
+                                void runCoreAction(
+                                  () =>
+                                    updateCoreModes({
+                                      auth_provider: next,
+                                      previous_auth_action: 'remove',
+                                    }),
+                                  'SSO provider updated. Rauthy container removed (data preserved).',
+                                );
+                              }}
+                            >
+                              Delete Rauthy (keep data)
+                            </button>
+                            <button
+                              type="button"
+                              class={sharedStyles.secondaryAction}
+                              disabled={busy()}
+                              onClick={() => setPendingAuthMode(undefined)}
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </Show>
+                  </Show>
+
+                  <Show when={isExternalSSO() && !status().safe_mode}>
+                    <form
+                      class={styles.formGrid}
+                      onSubmit={(event) => void handleSaveExternalSSO(event)}
+                    >
+                      <div class={styles.field}>
+                        <label for="ext-oidc-issuer">OIDC issuer URL</label>
+                        <input
+                          id="ext-oidc-issuer"
+                          placeholder="https://sso.example.com"
+                          value={extIssuerURL()}
+                          disabled={busy()}
+                          onInput={(event) => setExtIssuerURL(event.currentTarget.value)}
+                        />
+                      </div>
+                      <div class={styles.field}>
+                        <label for="ext-oidc-client-id">OIDC client ID</label>
+                        <input
+                          id="ext-oidc-client-id"
+                          placeholder="homestead"
+                          value={extClientID()}
+                          disabled={busy()}
+                          onInput={(event) => setExtClientID(event.currentTarget.value)}
+                        />
+                      </div>
+                      <div class={styles.field}>
+                        <label for="ext-oidc-client-secret">OIDC client secret</label>
+                        <input
+                          id="ext-oidc-client-secret"
+                          type="password"
+                          autocomplete="off"
+                          value={extClientSecret()}
+                          disabled={busy()}
+                          onInput={(event) => setExtClientSecret(event.currentTarget.value)}
+                        />
+                      </div>
+                      <div class={styles.field}>
+                        <label for="ext-sso-addr">Forward-auth address (optional)</label>
+                        <input
+                          id="ext-sso-addr"
+                          placeholder="127.0.0.1:9000"
+                          value={extAddr()}
+                          disabled={busy()}
+                          onInput={(event) => setExtAddr(event.currentTarget.value)}
+                        />
+                      </div>
+                      <div class={styles.field}>
+                        <label for="ext-sso-uri">Verify URI</label>
+                        <input
+                          id="ext-sso-uri"
+                          placeholder="/outpost.goauthentik.io/auth/caddy"
+                          value={extURI()}
+                          disabled={busy()}
+                          onInput={(event) => setExtURI(event.currentTarget.value)}
+                        />
+                      </div>
+                      <div class={styles.field}>
+                        <label for="ext-sso-portal">Admin portal URL (optional)</label>
+                        <input
+                          id="ext-sso-portal"
+                          placeholder="https://auth.example.com/if/admin/"
+                          value={extPortalURL()}
+                          disabled={busy()}
+                          onInput={(event) => setExtPortalURL(event.currentTarget.value)}
+                        />
+                      </div>
+                      <div class={styles.field}>
+                        <label for="ext-sso-group">Manager group name</label>
+                        <input
+                          id="ext-sso-group"
+                          value={extManagerGroup()}
+                          disabled={busy()}
+                          onInput={(event) => setExtManagerGroup(event.currentTarget.value)}
+                        />
+                      </div>
+                      <div class={styles.actions}>
+                        <button type="submit" class={sharedStyles.primaryAction} disabled={busy()}>
+                          Save external SSO
+                        </button>
+                      </div>
+                    </form>
+                  </Show>
+
+                  <Show when={isRauthy()}>
                     <div class={styles.actions}>
-                      <button type="submit" class={sharedStyles.primaryAction} disabled={busy()}>
-                        Save external SSO
-                      </button>
+                      <a
+                        class={sharedStyles.primaryAction}
+                        href="https://rauthy.local/auth/v1/admin"
+                        target="_blank"
+                        rel="noreferrer"
+                      >
+                        Open Rauthy Admin UI ↗
+                      </a>
                     </div>
-                  </form>
-                </Show>
+                  </Show>
+                </section>
+              </Show>
 
-                <div class={styles.actions}>
-                  <Show when={isAuthelia()}>
+              <Show
+                when={isSSOActive()}
+                fallback={
+                  <section class={styles.card} aria-label="Change Admin Password">
+                    <div class={styles.cardHeader}>
+                      <div>
+                        <h3>Local Admin Password</h3>
+                        <p class={styles.hint}>
+                          Stored as an Argon2id hash in a separate 0600 file.
+                        </p>
+                      </div>
+                    </div>
+                    <form
+                      class={styles.formGrid}
+                      onSubmit={(event) => void handleChangePassword(event)}
+                    >
+                      <div class={styles.field}>
+                        <label for="sec-current-password">Current password</label>
+                        <input
+                          id="sec-current-password"
+                          type="password"
+                          autocomplete="current-password"
+                          value={currentPassword()}
+                          disabled={busy()}
+                          onInput={(event) => setCurrentPassword(event.currentTarget.value)}
+                        />
+                      </div>
+                      <div class={styles.field}>
+                        <label for="sec-new-password">New password</label>
+                        <input
+                          id="sec-new-password"
+                          type="password"
+                          autocomplete="new-password"
+                          value={newPassword()}
+                          disabled={busy()}
+                          onInput={(event) => setNewPassword(event.currentTarget.value)}
+                        />
+                      </div>
+                      <div class={styles.field}>
+                        <label for="sec-confirm-password">Confirm new password</label>
+                        <input
+                          id="sec-confirm-password"
+                          type="password"
+                          autocomplete="new-password"
+                          value={confirmNewPassword()}
+                          disabled={busy()}
+                          onInput={(event) => setConfirmNewPassword(event.currentTarget.value)}
+                        />
+                      </div>
+                      <div class={styles.actions}>
+                        <button type="submit" class={sharedStyles.primaryAction} disabled={busy()}>
+                          Update password
+                        </button>
+                      </div>
+                    </form>
+                  </section>
+                }
+              >
+                <section class={styles.card} aria-label="Recovery Code">
+                  <div class={styles.cardHeader}>
+                    <div>
+                      <h3>Recovery Code</h3>
+                      <p class={styles.hint}>
+                        Store this somewhere safe, you can use it to get back in if you&apos;re ever
+                        locked out.
+                      </p>
+                    </div>
                     <button
                       type="button"
                       class={sharedStyles.secondaryAction}
-                      disabled={busy() || status().safe_mode}
-                      onClick={() =>
-                        void runCoreAction(
-                          disableAuthelia,
-                          'Authelia stopped. Users and secrets were preserved.',
-                        )
-                      }
-                    >
-                      Disable Authelia
-                    </button>
-                    <Show when={props.onOpenUsers}>
-                      <button
-                        type="button"
-                        class={sharedStyles.primaryAction}
-                        onClick={props.onOpenUsers}
-                      >
-                        Manage users →
-                      </button>
-                    </Show>
-                  </Show>
-                  <Show when={!isAuthelia() && !status().safe_mode && !isExternalSSO()}>
-                    <button
-                      type="button"
-                      class={sharedStyles.primaryAction}
                       disabled={busy()}
-                      onClick={() =>
-                        void runCoreAction(enableAuthelia, 'Authelia container started.')
-                      }
+                      onClick={() => void handleRegenerateRecovery()}
                     >
-                      Enable Authelia
+                      Regenerate
                     </button>
-                  </Show>
-                </div>
-              </section>
+                  </div>
+                </section>
+              </Show>
             </>
           );
         }}
       </Show>
-
-      <section class={styles.card} aria-label="Change Admin Password">
-        <div class={styles.cardHeader}>
-          <div>
-            <h3>Local Break-Glass Password</h3>
-            <p class={styles.hint}>
-              Stored as an Argon2id hash in a separate 0600 file. Lets you recover Homestead even if
-              Authelia or Docker is stopped.
-            </p>
-          </div>
-        </div>
-        <form class={styles.formGrid} onSubmit={(event) => void handleChangePassword(event)}>
-          <div class={styles.field}>
-            <label for="sec-current-password">Current password</label>
-            <input
-              id="sec-current-password"
-              type="password"
-              autocomplete="current-password"
-              value={currentPassword()}
-              disabled={busy()}
-              onInput={(event) => setCurrentPassword(event.currentTarget.value)}
-            />
-          </div>
-          <div class={styles.field}>
-            <label for="sec-new-password">New password</label>
-            <input
-              id="sec-new-password"
-              type="password"
-              autocomplete="new-password"
-              value={newPassword()}
-              disabled={busy()}
-              onInput={(event) => setNewPassword(event.currentTarget.value)}
-            />
-          </div>
-          <div class={styles.field}>
-            <label for="sec-confirm-password">Confirm new password</label>
-            <input
-              id="sec-confirm-password"
-              type="password"
-              autocomplete="new-password"
-              value={confirmNewPassword()}
-              disabled={busy()}
-              onInput={(event) => setConfirmNewPassword(event.currentTarget.value)}
-            />
-          </div>
-          <div class={styles.actions}>
-            <button type="submit" class={sharedStyles.primaryAction} disabled={busy()}>
-              Update password
-            </button>
-          </div>
-        </form>
-      </section>
 
       <section class={styles.card} aria-label="Active Sessions">
         <div class={styles.cardHeader}>
@@ -905,6 +1056,17 @@ export function SecurityCorePanel(props: SecurityCorePanelProps): JSX.Element {
       </section>
 
       <CATrustPanel onOpenStandalone={props.onOpenCA} />
+
+      <Show when={newRecoveryCode()}>
+        {(code) => (
+          <RecoveryCodeModal
+            code={code()}
+            confirmLabel="Done"
+            showInvalidatedNotice
+            onConfirm={closeRecoveryModal}
+          />
+        )}
+      </Show>
     </div>
   );
 }

@@ -31,6 +31,13 @@ type ssoSessionCreator interface {
 	CreateSSOSession(username, clientIP, userAgent string) (string, auth.SessionInfo, error)
 }
 
+// recoveryCodeStore is implemented by auth.Store to issue, verify, and rotate break-glass recovery codes.
+type recoveryCodeStore interface {
+	SetupWithRecoveryCode(clientIP, userAgent string) (string, auth.SessionInfo, string, error)
+	LoginWithRecoveryCode(code, clientIP, userAgent string) (string, auth.SessionInfo, error)
+	RegenerateRecoveryCode(keepSessionID string) (string, error)
+}
+
 // ConfigureAuth attaches the local admin auth store and enables session enforcement.
 func (router *Router) ConfigureAuth(store AuthStore) {
 	router.auth = store
@@ -45,9 +52,8 @@ type authStatusResponse struct {
 }
 
 type authPasswordRequest struct {
-	Password     string `json:"password"`
-	Username     string `json:"username,omitempty"`
-	DisplayName  string `json:"display_name,omitempty"`
+	Password     string `json:"password,omitempty"`
+	RecoveryCode string `json:"recovery_code,omitempty"`
 	Email        string `json:"email,omitempty"`
 	SafeMode     *bool  `json:"safe_mode,omitempty"`
 	ProxyMode    string `json:"proxy_mode,omitempty"`
@@ -60,7 +66,12 @@ type changePasswordRequest struct {
 }
 
 type authSessionResponse struct {
-	Session auth.SessionInfo `json:"session"`
+	Session      auth.SessionInfo `json:"session"`
+	RecoveryCode string           `json:"recovery_code,omitempty"`
+}
+
+type recoveryCodeResponse struct {
+	RecoveryCode string `json:"recovery_code"`
 }
 
 type authSessionsResponse struct {
@@ -81,7 +92,7 @@ func isPublicAPIPath(method, path string) bool {
 	if (path == "/api/auth/setup" || path == "/api/auth/login" || path == "/api/auth/logout") && method == http.MethodPost {
 		return true
 	}
-	if path == "/api/auth/sso/login" && method == http.MethodGet {
+	if (path == "/api/auth/sso/login" || path == "/api/auth/oidc/login" || path == "/api/auth/oidc/callback") && method == http.MethodGet {
 		return true
 	}
 	return false
@@ -213,7 +224,11 @@ func (router *Router) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, resp)
 }
 
-// handleAuthSetup creates the single local admin password once and starts an authenticated session.
+// handleAuthSetup configures initial authentication once:
+//   - When SSO (Rauthy or external) is active, it bootstraps Rauthy with an Argon2id hash of the
+//     supplied password (plaintext is never stored) and stores a one-time break-glass recovery code
+//     in auth.json, returning it once in the response.
+//   - When auth_provider is "none", it stores the supplied password as the local admin password.
 func (router *Router) handleAuthSetup(w http.ResponseWriter, r *http.Request) {
 	if router.auth == nil {
 		writeServiceError(w, http.StatusServiceUnavailable, "authentication store is not configured")
@@ -226,7 +241,44 @@ func (router *Router) handleAuthSetup(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		return
 	}
-	token, info, err := router.auth.Setup(req.Password, router.clientIPForRequest(r), r.UserAgent())
+	// Resolve target provider before creating auth.json so we store the right break-glass credential.
+	prevCore := system.NormalizeCoreProxy(router.state.Snapshot().Settings.CoreProxy)
+	targetProxy := prevCore.ProxyMode
+	targetProvider := prevCore.AuthProvider
+	targetSafeMode := router.state.Snapshot().Settings.SafeMode
+	if req.SafeMode != nil {
+		targetSafeMode = *req.SafeMode
+		if !targetSafeMode {
+			if req.ProxyMode == system.ProxyModeCaddy || req.ProxyMode == system.ProxyModeBuiltin || req.ProxyMode == system.ProxyModeExternal {
+				targetProxy = req.ProxyMode
+			}
+			if req.AuthProvider == system.AuthProviderRauthy || req.AuthProvider == system.AuthProviderExternal || req.AuthProvider == system.AuthProviderNone {
+				targetProvider = req.AuthProvider
+			}
+		} else {
+			targetProxy = system.ProxyModeCaddy
+			targetProvider = system.AuthProviderRauthy
+		}
+	}
+	useSSO := targetProvider == system.AuthProviderRauthy || targetProvider == system.AuthProviderExternal
+	if len(req.Password) < auth.MinPasswordLength || len(req.Password) > auth.MaxPasswordBytes {
+		writeServiceError(w, http.StatusUnprocessableEntity, auth.ErrWeakPassword.Error())
+		return
+	}
+
+	var token string
+	var info auth.SessionInfo
+	var recoveryCode string
+	if useSSO {
+		rcStore, ok := router.auth.(recoveryCodeStore)
+		if !ok {
+			writeServiceError(w, http.StatusServiceUnavailable, "recovery code store is not configured")
+			return
+		}
+		token, info, recoveryCode, err = rcStore.SetupWithRecoveryCode(router.clientIPForRequest(r), r.UserAgent())
+	} else {
+		token, info, err = router.auth.Setup(req.Password, router.clientIPForRequest(r), r.UserAgent())
+	}
 	if err != nil {
 		switch {
 		case errors.Is(err, auth.ErrAlreadyInitialized):
@@ -242,58 +294,45 @@ func (router *Router) handleAuthSetup(w http.ResponseWriter, r *http.Request) {
 		writeInternalError(w, err)
 		return
 	}
-	// Apply initial Safe Mode / provider choices if supplied by the first-run setup wizard.
+
+	lifecycleCtx, cancel := coreLifecycleContext(r)
+	defer cancel()
 	if req.SafeMode != nil {
-		if !*req.SafeMode {
-			prevCore := system.NormalizeCoreProxy(router.state.Snapshot().Settings.CoreProxy)
-			safeOff := false
-			_, _ = router.state.UpdateSettings(system.SettingsPatch{SafeMode: &safeOff})
-			patch := system.CoreProxyPatch{}
-			if req.ProxyMode == system.ProxyModeCaddy || req.ProxyMode == system.ProxyModeBuiltin || req.ProxyMode == system.ProxyModeExternal {
-				pm := req.ProxyMode
-				patch.ProxyMode = &pm
+		if _, setErr := router.state.UpdateSettings(system.SettingsPatch{SafeMode: &targetSafeMode}); setErr != nil {
+			slog.Warn("could not persist setup safe_mode choice", "error", setErr)
+		}
+		if nextCore, updateErr := router.state.UpdateCoreProxy(system.CoreProxyPatch{
+			ProxyMode:    &targetProxy,
+			AuthProvider: &targetProvider,
+		}); updateErr != nil {
+			slog.Warn("could not persist setup core mode choices", "error", updateErr)
+		} else {
+			// Skip starting Rauthy inside reconcileCoreModes so we bootstrap it once below with the chosen password hash.
+			reconcileNext := nextCore
+			if targetProvider == system.AuthProviderRauthy {
+				reconcileNext.AuthProvider = prevCore.AuthProvider
 			}
-			if req.AuthProvider == system.AuthProviderAuthelia || req.AuthProvider == system.AuthProviderExternal || req.AuthProvider == system.AuthProviderNone {
-				ap := req.AuthProvider
-				patch.AuthProvider = &ap
-			}
-			if patch.ProxyMode != nil || patch.AuthProvider != nil {
-				if nextCore, updateErr := router.state.UpdateCoreProxy(patch); updateErr != nil {
-					slog.Warn("could not persist setup core mode choices", "error", updateErr)
-				} else if recErr := router.reconcileCoreModes(r.Context(), prevCore, nextCore, ""); recErr != nil {
-					slog.Warn("could not reconcile core services after setup mode choices", "error", recErr)
-				}
+			if recErr := router.reconcileCoreModes(lifecycleCtx, prevCore, reconcileNext, "", ""); recErr != nil {
+				slog.Warn("could not reconcile core services after setup mode choices", "error", recErr)
 			}
 		}
 	}
-	// When Authelia is active and the setup form provided a username, also seed the manager account.
-	if usersMgr, ok := router.coreManager.(autheliaUserManager); ok && strings.TrimSpace(req.Username) != "" {
-		if router.state.Snapshot().Settings.CoreProxy.AuthProvider == system.AuthProviderAuthelia {
-			email := strings.TrimSpace(req.Email)
-			if email == "" {
-				email = strings.ToLower(strings.TrimSpace(req.Username)) + "@" + router.state.Snapshot().ServerName + ".local"
-			}
-			if _, putErr := usersMgr.PutAutheliaUser(core.UpsertAutheliaUserRequest{
-				Username:    req.Username,
-				DisplayName: req.DisplayName,
-				Email:       email,
-				Password:    req.Password,
-				Groups:      []string{system.DefaultManagerGroup, "admins"},
-			}); putErr != nil {
-				slog.Warn("could not seed initial Authelia user during setup", "username", req.Username, "error", putErr)
-			} else if ctrl, hasCtrl := router.coreManager.(autheliaController); hasCtrl && router.state.Snapshot().Settings.CoreProxy.AutheliaEnabled {
-				if err := ctrl.EnableAuthelia(r.Context()); err != nil {
-					slog.Warn("could not start Authelia after setup", "username", req.Username, "error", err)
-				}
+	if targetProvider == system.AuthProviderRauthy {
+		if ctrl, hasCtrl := router.coreManager.(ssoController); hasCtrl {
+			bootstrapHash, hashErr := auth.HashPassword(req.Password)
+			if hashErr != nil {
+				slog.Warn("could not hash Rauthy bootstrap password", "error", hashErr)
+			} else if err := ctrl.EnableSSO(lifecycleCtx, req.Email, bootstrapHash); err != nil {
+				slog.Warn("could not start Rauthy after setup", "error", err)
 			}
 		}
 	}
 	router.setSessionCookie(w, r, token)
-	writeJSON(w, http.StatusOK, authSessionResponse{Session: info})
+	writeJSON(w, http.StatusOK, authSessionResponse{Session: info, RecoveryCode: recoveryCode})
 }
 
-// handleAuthSSOLogin accepts a loopback-trusted forward_auth identity (Remote-User / Remote-Groups)
-// from Authelia or an external SSO provider and mints a normal Homestead Manager session cookie.
+// handleAuthSSOLogin accepts a loopback-trusted forward_auth identity (Remote-User / Remote-Groups / Remote-Roles)
+// from Rauthy or an external SSO provider and mints a normal Homestead Manager session cookie.
 func (router *Router) handleAuthSSOLogin(w http.ResponseWriter, r *http.Request) {
 	if router.auth == nil {
 		writeServiceError(w, http.StatusServiceUnavailable, "authentication store is not configured")
@@ -322,7 +361,20 @@ func (router *Router) handleAuthSSOLogin(w http.ResponseWriter, r *http.Request)
 	if coreSettings.AuthProvider == system.AuthProviderExternal && coreSettings.ExternalSSO != nil && strings.TrimSpace(coreSettings.ExternalSSO.ManagerGroup) != "" {
 		requiredGroup = strings.TrimSpace(coreSettings.ExternalSSO.ManagerGroup)
 	}
-	if !hasSSOGroup(r.Header.Get("Remote-Groups"), requiredGroup) && !hasSSOGroup(r.Header.Get("Remote-Groups"), "admins") {
+	authorized := hasSSOGroup(r.Header.Get("Remote-Groups"), requiredGroup) ||
+		hasSSOGroup(r.Header.Get("Remote-Groups"), "admins") ||
+		(coreSettings.AuthProvider == system.AuthProviderRauthy && hasSSOGroup(r.Header.Get("Remote-Roles"), "rauthy_admin"))
+	if !authorized {
+		if manifest, err := core.LoadCoreManifest(system.AuthProviderRauthy); err == nil && manifest.Provides.SSO != nil && coreSettings.AuthProvider == system.AuthProviderRauthy {
+			for _, role := range manifest.Provides.SSO.ManagerRoles {
+				if hasSSOGroup(r.Header.Get("Remote-Roles"), role) {
+					authorized = true
+					break
+				}
+			}
+		}
+	}
+	if !authorized {
 		writeServiceError(w, http.StatusForbidden, "user does not have Homestead Manager access")
 		return
 	}
@@ -348,7 +400,7 @@ func hasSSOGroup(header, target string) bool {
 	return false
 }
 
-// handleAuthLogin verifies the local admin password and issues an opaque session cookie.
+// handleAuthLogin verifies the local admin password or break-glass recovery code and issues a session cookie.
 func (router *Router) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 	if router.auth == nil {
 		writeServiceError(w, http.StatusServiceUnavailable, "authentication store is not configured")
@@ -361,7 +413,18 @@ func (router *Router) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		return
 	}
-	token, info, err := router.auth.Login(req.Password, router.clientIPForRequest(r), r.UserAgent())
+	var token string
+	var info auth.SessionInfo
+	if strings.TrimSpace(req.RecoveryCode) != "" {
+		rcStore, ok := router.auth.(recoveryCodeStore)
+		if !ok {
+			writeServiceError(w, http.StatusServiceUnavailable, "recovery code login is not configured")
+			return
+		}
+		token, info, err = rcStore.LoginWithRecoveryCode(req.RecoveryCode, router.clientIPForRequest(r), r.UserAgent())
+	} else {
+		token, info, err = router.auth.Login(req.Password, router.clientIPForRequest(r), r.UserAgent())
+	}
 	if err != nil {
 		switch {
 		case errors.Is(err, auth.ErrNotInitialized):
@@ -375,6 +438,29 @@ func (router *Router) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	router.setSessionCookie(w, r, token)
 	writeJSON(w, http.StatusOK, authSessionResponse{Session: info})
+}
+
+// handleAuthRegenerateRecovery rotates the break-glass recovery code and returns the new code once.
+func (router *Router) handleAuthRegenerateRecovery(w http.ResponseWriter, r *http.Request) {
+	if router.auth == nil {
+		writeServiceError(w, http.StatusServiceUnavailable, "authentication store is not configured")
+		return
+	}
+	rcStore, ok := router.auth.(recoveryCodeStore)
+	if !ok {
+		writeServiceError(w, http.StatusServiceUnavailable, "recovery code rotation is not configured")
+		return
+	}
+	currentID := ""
+	if info, err := router.auth.ValidateSession(router.readSessionCookie(r)); err == nil {
+		currentID = info.ID
+	}
+	code, err := rcStore.RegenerateRecoveryCode(currentID)
+	if err != nil {
+		writeInternalError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, recoveryCodeResponse{RecoveryCode: code})
 }
 
 // handleAuthLogout removes the current session server-side and clears the session cookie.

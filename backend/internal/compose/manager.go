@@ -758,7 +758,7 @@ func (manager *Manager) UpdateDomain(name, domain string, port int) error {
 	return manager.state.PutApp(name, app)
 }
 
-// UpdateAppSSO toggles opt-in Authelia forward_auth protection for a managed app route.
+// UpdateAppSSO toggles opt-in forward_auth SSO protection for a managed app route.
 func (manager *Manager) UpdateAppSSO(name string, requireSSO bool) error {
 	lock := manager.lock(name)
 	if !lock.TryLock() {

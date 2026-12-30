@@ -72,13 +72,17 @@ func RenderCaddyfile(state system.State, apiAddr string) string {
 
 	// Collect explicit enabled routes grouped by target host ("" = serverName).
 	routesByHost := make(map[string][]system.Route)
-	if state.Settings.CoreProxy.AutheliaEnabled || state.Settings.CoreProxy.AuthProvider == system.AuthProviderAuthelia {
-		routesByHost[""] = append(routesByHost[""], system.Route{
-			Host:    "",
-			Path:    "/auth",
-			Port:    9091,
-			Enabled: true,
-		})
+	if state.Settings.CoreProxy.SSOEnabled || state.Settings.CoreProxy.AuthProvider == system.AuthProviderRauthy {
+		if manifest, err := LoadCoreManifest(system.AuthProviderRauthy); err == nil {
+			for _, route := range manifest.Routes {
+				if route.Enabled && system.ValidateRoute(route) == nil {
+					routesByHost[strings.ToLower(strings.TrimSpace(route.Host))] = append(
+						routesByHost[strings.ToLower(strings.TrimSpace(route.Host))],
+						route,
+					)
+				}
+			}
+		}
 	}
 	appNames := make([]string, 0, len(state.Apps))
 	for name := range state.Apps {
@@ -224,10 +228,7 @@ func writeSubpathHandle(b *strings.Builder, path, target string, useSSO bool, ss
 }
 
 func resolveSSOConfig(core system.CoreProxySettings) (addr, uri string, headers []string) {
-	defaultHeaders := []string{"Remote-User", "Remote-Groups", "Remote-Name", "Remote-Email"}
-	if core.AutheliaEnabled || core.AuthProvider == system.AuthProviderAuthelia {
-		return AutheliaAddr, "/auth/api/authz/forward-auth", defaultHeaders
-	}
+	defaultHeaders := []string{"Remote-User", "Remote-Groups", "Remote-Roles", "Remote-Email"}
 	if core.AuthProvider == system.AuthProviderExternal && core.ExternalSSO != nil && strings.TrimSpace(core.ExternalSSO.ForwardAuthAddr) != "" {
 		// Re-validate defensively so a manually edited state.json can never inject Caddy directives.
 		if err := system.ValidateExternalSSOConfig(core.ExternalSSO); err != nil {

@@ -1,0 +1,16 @@
+services:
+  rauthy:
+    image: ghcr.io/sebadob/rauthy:0.38.5
+    container_name: homestead-rauthy
+    restart: unless-stopped
+    network_mode: host
+    user: "${HOMESTEAD_UID}:${HOMESTEAD_GID}"
+    security_opt:
+      - no-new-privileges:true
+    labels:
+      io.appliance.managed: "true"
+      io.appliance.role: "core-auth"
+    volumes:
+      - "${HOMESTEAD_DATA_DIR}/config.toml:/app/config.toml:ro"
+      - "${HOMESTEAD_DATA_DIR}/bootstrap:/app/bootstrap:ro"
+      - "${HOMESTEAD_DATA_DIR}/data:/app/data"

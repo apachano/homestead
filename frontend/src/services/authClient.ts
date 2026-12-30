@@ -2,11 +2,10 @@ import { HomesteadApiError } from '@/services/apiClient';
 import type {
   AuthSession,
   AuthStatus,
-  AutheliaUser,
   CoreStatusResponse,
   SetupAdminRequest,
+  SetupAdminResponse,
   UpdateCoreModesRequest,
-  UpsertAutheliaUserRequest,
 } from '@/types/authTypes';
 import { isRecord } from '@/utils/typeGuards';
 
@@ -47,15 +46,14 @@ export async function getAuthStatus(): Promise<AuthStatus> {
   return (await response.json()) as AuthStatus;
 }
 
-/** Sets the initial local admin password (and optional Safe Mode / Authelia manager account) once. */
+/** Sets initial authentication (local password or Rauthy bootstrap + one-time recovery code). */
 export async function setupAdminPassword(
   passwordOrRequest: string | SetupAdminRequest,
-): Promise<AuthSession> {
+): Promise<SetupAdminResponse> {
   const body =
     typeof passwordOrRequest === 'string' ? { password: passwordOrRequest } : passwordOrRequest;
   const response = await sendAuthJSON('POST', '/api/auth/setup', body);
-  const data = (await response.json()) as { readonly session: AuthSession };
-  return data.session;
+  return (await response.json()) as SetupAdminResponse;
 }
 
 /** Signs in with the local admin password. */
@@ -63,6 +61,20 @@ export async function loginWithPassword(password: string): Promise<AuthSession> 
   const response = await sendAuthJSON('POST', '/api/auth/login', { password });
   const data = (await response.json()) as { readonly session: AuthSession };
   return data.session;
+}
+
+/** Signs in with the break-glass recovery code when SSO is active. */
+export async function loginWithRecoveryCode(recoveryCode: string): Promise<AuthSession> {
+  const response = await sendAuthJSON('POST', '/api/auth/login', { recovery_code: recoveryCode });
+  const data = (await response.json()) as { readonly session: AuthSession };
+  return data.session;
+}
+
+/** Rotates the break-glass recovery code and returns the new code once. */
+export async function regenerateRecoveryCode(): Promise<string> {
+  const response = await sendAuthJSON('POST', '/api/auth/recovery/regenerate', {});
+  const data = (await response.json()) as { readonly recovery_code: string };
+  return data.recovery_code;
 }
 
 /** Signs out the current session server-side and clears the session cookie. */
@@ -99,7 +111,7 @@ export async function changeAdminPassword(
   });
 }
 
-/** Fetches Safe Mode, Caddy, Authelia, and config drift status. */
+/** Fetches Safe Mode, Caddy, Rauthy SSO, and config drift status. */
 export async function getCoreStatus(): Promise<CoreStatusResponse> {
   const response = await fetch('/api/core/status', { credentials: 'same-origin' });
   if (!response.ok) throw new Error('Could not load core service status');
@@ -124,39 +136,19 @@ export async function decoupleCoreProxy(reason = 'manual'): Promise<CoreStatusRe
   return (await response.json()) as CoreStatusResponse;
 }
 
-/** Enables the managed Authelia SSO, Passkey, and 2FA container. */
-export async function enableAuthelia(): Promise<CoreStatusResponse> {
-  const response = await sendAuthJSON('POST', '/api/core/authelia/enable');
+/** Enables the managed SSO container (Rauthy). */
+export async function enableSSO(): Promise<CoreStatusResponse> {
+  const response = await sendAuthJSON('POST', '/api/core/sso/enable');
   return (await response.json()) as CoreStatusResponse;
 }
 
-/** Disables the managed Authelia container while preserving users and secrets. */
-export async function disableAuthelia(): Promise<CoreStatusResponse> {
-  const response = await sendAuthJSON('POST', '/api/core/authelia/disable');
+/** Disables the managed SSO container (Rauthy) while preserving data and secrets. */
+export async function disableSSO(): Promise<CoreStatusResponse> {
+  const response = await sendAuthJSON('POST', '/api/core/sso/disable');
   return (await response.json()) as CoreStatusResponse;
 }
 
-/** Lists configured Authelia household users without password hashes. */
-export async function listAutheliaUsers(): Promise<AutheliaUser[]> {
-  const response = await fetch('/api/core/authelia/users', { credentials: 'same-origin' });
-  if (!response.ok) throw new Error('Could not load Authelia users');
-  const data = (await response.json()) as { readonly users: AutheliaUser[] };
-  return data.users;
-}
-
-/** Creates or updates an Authelia household user account. */
-export async function saveAutheliaUser(request: UpsertAutheliaUserRequest): Promise<AutheliaUser> {
-  const response = await sendAuthJSON('POST', '/api/core/authelia/users', request);
-  const data = (await response.json()) as { readonly user: AutheliaUser };
-  return data.user;
-}
-
-/** Removes an Authelia household user account by username. */
-export async function deleteAutheliaUser(username: string): Promise<void> {
-  await sendAuthJSON('DELETE', `/api/core/authelia/users/${encodeURIComponent(username)}`);
-}
-
-/** Atomically enables managed Caddy + Authelia (when needed) and turns Safe Mode ON. */
+/** Atomically enables managed Caddy + Rauthy (when needed) and turns Safe Mode ON. */
 export async function enableSafeMode(confirmReplaceExternal = false): Promise<CoreStatusResponse> {
   const response = await sendAuthJSON('POST', '/api/core/safe-mode/enable', {
     confirm_replace_external: confirmReplaceExternal,

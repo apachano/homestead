@@ -29,10 +29,13 @@ type ProvidesProxy struct {
 	Adapter  string `json:"adapter"`   // Reload protocol identifier (e.g. "caddy-admin-api").
 }
 
-// ProvidesSSO declares generic forward_auth SSO target metadata copied into Homestead Settings.
+// ProvidesSSO declares generic OIDC and optional forward_auth SSO target metadata copied into Homestead Settings.
 type ProvidesSSO struct {
-	ForwardAuthAddr  string   `json:"forward_auth_addr"`            // Loopback host:port answering forward_auth checks.
-	ForwardAuthURI   string   `json:"forward_auth_uri"`             // Relative verification URI starting with "/".
+	IssuerURL        string   `json:"issuer_url,omitempty"`         // Public OIDC issuer URL (e.g. "https://rauthy.local/auth/v1").
+	InternalBaseURL  string   `json:"internal_base_url,omitempty"`  // Optional loopback HTTP base for token/userinfo calls.
+	ClientID         string   `json:"client_id,omitempty"`          // OIDC client identifier (e.g. "homestead").
+	ForwardAuthAddr  string   `json:"forward_auth_addr,omitempty"`  // Optional loopback host:port for legacy non-OIDC forward_auth.
+	ForwardAuthURI   string   `json:"forward_auth_uri,omitempty"`   // Relative verification URI starting with "/".
 	CopyHeaders      []string `json:"copy_headers,omitempty"`       // Verified identity headers copied to upstreams.
 	ManagerGroups    []string `json:"manager_groups,omitempty"`     // SSO groups granting Homestead Manager access.
 	ManagerRoles     []string `json:"manager_roles,omitempty"`      // SSO roles granting Homestead Manager access.
