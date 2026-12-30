@@ -50,7 +50,7 @@ func Start(interfaceAllowlist string, initial system.State) (*Server, error) {
 	registry.SetState(initial)
 
 	lc := net.ListenConfig{
-		Control: setReuseAddrPort,
+		Control: setReuseAddr,
 	}
 	rawConn, err := lc.ListenPacket(context.Background(), "udp4", fmt.Sprintf("0.0.0.0:%d", mdnsPort))
 	if err != nil {
@@ -92,19 +92,13 @@ func Start(interfaceAllowlist string, initial system.State) (*Server, error) {
 	return s, nil
 }
 
-// setReuseAddrPort allows coexisting with avahi-daemon and other mDNS listeners on UDP :5353.
-func setReuseAddrPort(_, _ string, c syscall.RawConn) error {
+// setReuseAddr allows coexisting with avahi-daemon and other mDNS listeners on UDP :5353.
+// SO_REUSEPORT is intentionally omitted so Linux delivers every multicast datagram to all
+// joined sockets instead of load-balancing across them.
+func setReuseAddr(_, _ string, c syscall.RawConn) error {
 	var sockErr error
 	if err := c.Control(func(fd uintptr) {
-		if err := syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_REUSEADDR, 1); err != nil {
-			sockErr = err
-			return
-		}
-		// SO_REUSEPORT = 15 on Linux; allows multiple processes to share :5353.
-		const soReusePort = 15
-		if err := syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, soReusePort, 1); err != nil {
-			sockErr = err
-		}
+		sockErr = syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_REUSEADDR, 1)
 	}); err != nil {
 		return err
 	}

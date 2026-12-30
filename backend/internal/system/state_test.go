@@ -458,3 +458,27 @@ func TestStateStoreNotifyChangeDropsStaleOutOfOrderSnapshots(t *testing.T) {
 		t.Fatalf("seen = %v, want [newest final]", seen)
 	}
 }
+
+func TestStateStoreNotifyChangeAllowsReentrantMutation(t *testing.T) {
+	store, err := NewStateStore(filepath.Join(t.TempDir(), "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var seen []string
+	triggered := false
+	store.SetOnChange(func(snap State) {
+		seen = append(seen, snap.ServerName)
+		if !triggered {
+			triggered = true
+			if err := store.RenameServer("nested"); err != nil {
+				t.Errorf("reentrant RenameServer failed: %v", err)
+			}
+		}
+	})
+	if err := store.RenameServer("outer"); err != nil {
+		t.Fatal(err)
+	}
+	if len(seen) != 2 || seen[0] != "outer" || seen[1] != "nested" {
+		t.Fatalf("seen = %v, want [outer nested]", seen)
+	}
+}

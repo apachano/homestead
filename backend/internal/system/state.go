@@ -238,14 +238,24 @@ type State struct {
 	ImportedProjects map[string]ImportedProject `json:"imported_projects"`
 }
 
+// pendingChange stores the latest queued change notification awaiting delivery.
+type pendingChange struct {
+	seq      uint64
+	snap     State
+	callback func(State)
+}
+
 // StateStore provides synchronized, atomic state persistence.
 type StateStore struct {
 	path                string
 	mutex               sync.RWMutex
 	notifyMu            sync.Mutex
+	notifying           bool
+	pendingNotify       *pendingChange
+	lastQueuedVersion   uint64
+	lastNotifiedVersion uint64
 	state               State
 	version             uint64
-	lastNotifiedVersion uint64
 	onChange            func(State)
 }
 
@@ -277,19 +287,35 @@ func (store *StateStore) snapshotLocked() State {
 	return result
 }
 
-// notifyChange delivers a captured snapshot in monotonic mutation order without
-// holding store.mutex, preventing stale callbacks from overwriting newer state.
+// notifyChange delivers captured snapshots serially in monotonic mutation order without
+// holding store.mutex or notifyMu while running the callback, making reentrant mutations
+// inside callbacks deadlock-free.
 func (store *StateStore) notifyChange(seq uint64, snap State, callback func(State)) {
 	if callback == nil {
 		return
 	}
 	store.notifyMu.Lock()
-	defer store.notifyMu.Unlock()
-	if seq <= store.lastNotifiedVersion {
+	if seq <= store.lastQueuedVersion {
+		store.notifyMu.Unlock()
 		return
 	}
-	store.lastNotifiedVersion = seq
-	callback(snap)
+	store.lastQueuedVersion = seq
+	store.pendingNotify = &pendingChange{seq: seq, snap: snap, callback: callback}
+	if store.notifying {
+		store.notifyMu.Unlock()
+		return
+	}
+	store.notifying = true
+	for store.pendingNotify != nil {
+		next := store.pendingNotify
+		store.pendingNotify = nil
+		store.lastNotifiedVersion = next.seq
+		store.notifyMu.Unlock()
+		next.callback(next.snap)
+		store.notifyMu.Lock()
+	}
+	store.notifying = false
+	store.notifyMu.Unlock()
 }
 
 // NewStateStore loads state or creates the default state.
