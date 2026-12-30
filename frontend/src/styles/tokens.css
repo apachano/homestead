@@ -9,6 +9,8 @@
   --color-muted: #a7b0bf;
   --color-border: #394458;
   --color-primary: #4f46e5;
+  --color-link: #60a5fa;
+  --color-link-hover: #93c5fd;
   --color-danger: #dc2626;
   --color-running: #16a34a;
   --color-warning: #d97706;
@@ -27,6 +29,8 @@
   --color-text: #0f172a;
   --color-muted: #64748b;
   --color-border: #cbd5e1;
+  --color-link: #2563eb;
+  --color-link-hover: #1d4ed8;
 }
 
 * {
@@ -40,6 +44,13 @@ body {
   background: var(--color-surface);
   color: var(--color-text);
   font-family: Inter, system-ui, sans-serif;
+}
+a:where(:link, :visited) {
+  color: var(--color-link);
+  text-underline-offset: 2px;
+}
+a:where(:hover, :focus-visible) {
+  color: var(--color-link-hover);
 }
 button,
 input,
