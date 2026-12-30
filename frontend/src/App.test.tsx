@@ -1446,15 +1446,17 @@ describe('application lifecycle controls', () => {
 
     render(() => <App />);
     const coreButton = await screen.findByRole('button', { name: 'View Core Services details' });
-    expect(screen.getByText('2/3 running')).toBeTruthy();
+    expect(screen.getByText('2/2 running')).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'View homestead-caddy details' })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'View homestead-rauthy details' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'View rauthy details' })).toBeTruthy();
+    expect(
+      screen.getByRole('link', { name: /home\.local\/auth\/v1\/admin/ }).getAttribute('href'),
+    ).toBe('https://home.local/auth/v1/admin');
 
     fireEvent.click(coreButton);
     const dialog = await screen.findByRole('dialog', { name: 'Core Services' });
     expect(within(dialog).getByText('System · Docker API proxy')).toBeTruthy();
     expect(within(dialog).getByText('Core Proxy · Local HTTPS')).toBeTruthy();
-    expect(within(dialog).getByText('Core Auth · Rauthy SSO & Passkeys')).toBeTruthy();
 
     fireEvent.click(within(dialog).getByRole('button', { name: 'Security & Core settings →' }));
     expect(window.location.pathname).toBe('/settings/security');
@@ -1469,7 +1471,7 @@ describe('application lifecycle controls', () => {
     window.history.replaceState(null, '', '/');
     render(() => <App />);
     await screen.findByRole('button', { name: 'View homestead-caddy details' });
-    expect(screen.getByRole('button', { name: 'View homestead-rauthy details' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'View rauthy details' })).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'View Core Services details' })).toBeNull();
   });
 });

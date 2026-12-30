@@ -48,9 +48,6 @@ describe('routes', () => {
     expect(parseRoute('/ca')).toEqual({
       page: 'ca',
     });
-    expect(parseRoute('/users')).toEqual({
-      page: 'users',
-    });
   });
 
   it('builds canonical paths round-tripping route state', () => {
@@ -59,7 +56,6 @@ describe('routes', () => {
     expect(buildRoutePath({ page: 'marketplace', marketplaceID: 'nginx-demo' })).toBe(
       '/marketplace/nginx-demo',
     );
-    expect(buildRoutePath({ page: 'users' })).toBe('/users');
     expect(buildRoutePath({ page: 'settings', settingsCategory: 'theme' })).toBe('/settings/theme');
     expect(buildRoutePath({ page: 'ca' })).toBe('/ca');
     expect(buildRoutePath({ page: 'dashboard', appName: 'media', detailsTab: 'primary' })).toBe(

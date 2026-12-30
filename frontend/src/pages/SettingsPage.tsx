@@ -60,7 +60,6 @@ interface SettingsPageProps {
   readonly onResetDismissedBanner: () => void;
   readonly onOpenUpdates: () => void;
   readonly onOpenCA?: () => void;
-  readonly onOpenUsers?: () => void;
   readonly onCoreChanged?: (status: import('@/types/authTypes').CoreStatusResponse) => void;
   readonly hasDismissedBanner: Accessor<boolean>;
 }
@@ -630,7 +629,6 @@ export function SettingsPage(props: SettingsPageProps): JSX.Element {
                   </header>
                   <SecurityCorePanel
                     onOpenCA={props.onOpenCA}
-                    onOpenUsers={props.onOpenUsers}
                     onCoreChanged={props.onCoreChanged}
                   />
                 </Show>

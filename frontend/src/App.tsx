@@ -17,7 +17,6 @@ import { UpdateModal } from '@/modals/UpdateModal';
 import { AuthPage } from '@/pages/AuthPage';
 import { MarketplacePage } from '@/pages/MarketplacePage';
 import { SettingsPage } from '@/pages/SettingsPage';
-import { UsersPage } from '@/pages/UsersPage';
 import { getAuthStatus, getCoreStatus, logoutSession } from '@/services/authClient';
 import type { AuthProvider, AuthStatus, CoreStatusResponse } from '@/types/authTypes';
 import {
@@ -185,15 +184,15 @@ function HomesteadApp(): JSX.Element {
   /** Returns discovered containers belonging to a Compose project name. */
   const containersForProject = (projectName: string): ContainerTelemetry[] =>
     containers.filter((container) => container.project_name === projectName);
-  /** Identifies isolated core/system containers grouped while Safe Mode is enabled. */
+  /** Identifies isolated core/system containers grouped into Core Services while Safe Mode is enabled. */
   const isCoreContainer = (container: ContainerTelemetry): boolean => {
     const clean = container.name.replace(/^\//, '');
-    return (
-      clean.startsWith('homestead-docker-socket-proxy') ||
-      clean === 'homestead-caddy' ||
-      clean === 'homestead-rauthy'
-    );
+    return clean.startsWith('homestead-docker-socket-proxy') || clean === 'homestead-caddy';
   };
+  /** Rauthy SSO container displayed as its own application card in the dashboard grid. */
+  const rauthyContainer = createMemo<ContainerTelemetry | undefined>(() =>
+    containers.find((container) => container.name.replace(/^\//, '') === 'homestead-rauthy'),
+  );
   /** Sorted core service containers displayed in the grouped Core Services card/modal. */
   const coreContainers = createMemo<ContainerTelemetry[]>(() =>
     containers.filter(isCoreContainer).sort((left, right) => left.name.localeCompare(right.name)),
@@ -206,9 +205,11 @@ function HomesteadApp(): JSX.Element {
   const coreAllRunning = createMemo<boolean>(
     () => coreContainers().length > 0 && coreRunningCount() === coreContainers().length,
   );
-  /** Container IDs grouped into the top Core Services card while Safe Mode is active. */
+  /** Container IDs hidden from the bottom inventory because they are represented by top cards. */
   const groupedCoreContainerIDs = createMemo<ReadonlySet<string>>(() => {
     const ids = new Set<string>();
+    const rauthy = rauthyContainer();
+    if (rauthy) ids.add(rauthy.id);
     if (!safeMode()) return ids;
     for (const container of coreContainers()) ids.add(container.id);
     return ids;
@@ -957,13 +958,11 @@ function HomesteadApp(): JSX.Element {
               <h1>
                 {page() === 'marketplace'
                   ? 'Marketplace'
-                  : page() === 'users'
-                    ? 'Users'
-                    : page() === 'settings'
-                      ? 'Settings'
-                      : page() === 'ca'
-                        ? 'Local HTTPS Certificate'
-                        : system().server_name || 'homestead'}
+                  : page() === 'settings'
+                    ? 'Settings'
+                    : page() === 'ca'
+                      ? 'Local HTTPS Certificate'
+                      : system().server_name || 'homestead'}
               </h1>
             </div>
             <nav class={styles.navigation} aria-label="Main navigation">
@@ -983,16 +982,6 @@ function HomesteadApp(): JSX.Element {
               >
                 Marketplace
               </button>
-              <Show when={authProvider() !== 'none'}>
-                <button
-                  type="button"
-                  class={page() === 'users' ? styles.navButtonActive : styles.navButton}
-                  aria-current={page() === 'users' ? 'page' : undefined}
-                  onClick={() => navigate('users')}
-                >
-                  Users
-                </button>
-              </Show>
             </nav>
             <div class={styles.headerActions}>
               <HeaderMenu
@@ -1045,31 +1034,16 @@ function HomesteadApp(): JSX.Element {
                   <Show
                     when={page() === 'ca'}
                     fallback={
-                      <Show
-                        when={page() === 'users'}
-                        fallback={
-                          <SettingsPage
-                            category={settingsCategory}
-                            onCategoryChange={handleSettingsCategoryChange}
-                            onSaved={handleSettingsSaved}
-                            onResetDismissedBanner={handleResetDismissedUpdate}
-                            onOpenUpdates={openUpdatesModal}
-                            onOpenCA={() => navigate('ca')}
-                            onOpenUsers={() => navigate('users')}
-                            onCoreChanged={syncCoreStatus}
-                            hasDismissedBanner={() => dismissedUpdateVersion() !== ''}
-                          />
-                        }
-                      >
-                        <UsersPage
-                          serverName={() => system().server_name || 'homestead'}
-                          onOpenSecurity={() => {
-                            setSettingsCategory('security');
-                            setPage('settings');
-                            syncUrl({ page: 'settings', settingsCategory: 'security' });
-                          }}
-                        />
-                      </Show>
+                      <SettingsPage
+                        category={settingsCategory}
+                        onCategoryChange={handleSettingsCategoryChange}
+                        onSaved={handleSettingsSaved}
+                        onResetDismissedBanner={handleResetDismissedUpdate}
+                        onOpenUpdates={openUpdatesModal}
+                        onOpenCA={() => navigate('ca')}
+                        onCoreChanged={syncCoreStatus}
+                        hasDismissedBanner={() => dismissedUpdateVersion() !== ''}
+                      />
                     }
                   >
                     <CATrustPanel standalone />
@@ -1210,6 +1184,64 @@ function HomesteadApp(): JSX.Element {
                   );
                 }}
               </For>
+              <Show when={rauthyContainer() || authProvider() === 'rauthy'}>
+                <article
+                  class={`${styles.card} ${rauthyContainer() ? styles.clickableCard : ''}`}
+                  onClick={() => {
+                    const container = rauthyContainer();
+                    if (container) openContainerDetails(container, 'primary');
+                  }}
+                >
+                  <div class={styles.cardHeader}>
+                    <button
+                      type="button"
+                      class={styles.appTitleButton}
+                      aria-label="View rauthy details"
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        const container = rauthyContainer();
+                        if (container) openContainerDetails(container, 'primary');
+                      }}
+                    >
+                      rauthy
+                    </button>
+                    <span
+                      class={
+                        rauthyContainer()?.status === 'running'
+                          ? styles.statusRunning
+                          : styles.status
+                      }
+                    >
+                      {rauthyContainer()?.status ?? 'not started'}
+                    </span>
+                  </div>
+                  <p>
+                    <b>Admin UI:</b>{' '}
+                    <a
+                      href={`https://${system().server_name || 'homestead'}.local/auth/v1/admin`}
+                      target="_blank"
+                      rel="noreferrer"
+                      onClick={(event) => event.stopPropagation()}
+                    >
+                      {system().server_name || 'homestead'}.local/auth/v1/admin ↗
+                    </a>
+                  </p>
+                  <p>
+                    <b>Account:</b>{' '}
+                    <a
+                      href={`https://${system().server_name || 'homestead'}.local/auth/v1/account`}
+                      target="_blank"
+                      rel="noreferrer"
+                      onClick={(event) => event.stopPropagation()}
+                    >
+                      Passkeys &amp; profile ↗
+                    </a>
+                  </p>
+                  <p>
+                    <b>Source:</b> Bundled SSO{safeMode() ? ' (Protected)' : ''}
+                  </p>
+                </article>
+              </Show>
               <Show when={safeMode() && coreContainers().length > 0}>
                 <article
                   class={`${styles.card} ${styles.clickableCard}`}

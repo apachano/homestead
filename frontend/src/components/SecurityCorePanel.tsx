@@ -21,7 +21,6 @@ import styles from './SecurityCorePanel.module.css';
 
 interface SecurityCorePanelProps {
   readonly onOpenCA?: (() => void) | undefined;
-  readonly onOpenUsers?: (() => void) | undefined;
   readonly onCoreChanged?: ((status: CoreStatusResponse) => void) | undefined;
 }
 
@@ -871,15 +870,16 @@ export function SecurityCorePanel(props: SecurityCorePanelProps): JSX.Element {
                     </form>
                   </Show>
 
-                  <Show when={isRauthy() && props.onOpenUsers}>
+                  <Show when={isRauthy()}>
                     <div class={styles.actions}>
-                      <button
-                        type="button"
+                      <a
                         class={sharedStyles.primaryAction}
-                        onClick={props.onOpenUsers}
+                        href={`https://${window.location.hostname || 'homestead.local'}/auth/v1/admin`}
+                        target="_blank"
+                        rel="noreferrer"
                       >
-                        Open Rauthy portals →
-                      </button>
+                        Open Rauthy Admin UI ↗
+                      </a>
                     </div>
                   </Show>
                 </section>
