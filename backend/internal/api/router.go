@@ -116,6 +116,11 @@ type importManager interface {
 	Import(context.Context, string) (system.ImportedProject, string, error)
 }
 
+// importPreviewer is implemented by import managers that support dry-run import inspection.
+type importPreviewer interface {
+	ImportPreview(context.Context, string) (docker.ImportPreview, error)
+}
+
 // importComposeReader reads the stored normalized Compose document for an imported project.
 type importComposeReader interface {
 	ReadImportedCompose(string) (string, error)
@@ -185,6 +190,7 @@ func (router *Router) routes() {
 	router.mux.HandleFunc("POST /api/core/modes", router.handleUpdateCoreModes)
 	router.mux.HandleFunc("POST /api/core/sso/enable", router.handleSSOEnable)
 	router.mux.HandleFunc("POST /api/core/sso/disable", router.handleSSODisable)
+	router.mux.HandleFunc("POST /api/core/system/{id}/promote", router.handlePromoteSystemApp)
 	router.mux.HandleFunc("GET /api/core/ca.crt", router.handleCoreRootCA)
 	router.mux.HandleFunc("GET /api/auth/status", router.handleAuthStatus)
 	router.mux.HandleFunc("POST /api/auth/setup", router.handleAuthSetup)
@@ -218,6 +224,7 @@ func (router *Router) routes() {
 	router.mux.HandleFunc("GET /api/containers/{id}/details", router.handleContainerDetails)
 	router.mux.HandleFunc("GET /api/containers/{id}/compose", router.handleGetContainerCompose)
 	router.mux.HandleFunc("DELETE /api/containers/{id}", router.handleDeleteContainer)
+	router.mux.HandleFunc("GET /api/containers/{id}/import-preview", router.handleImportPreview)
 	router.mux.HandleFunc("POST /api/containers/{id}/import", router.handleImportContainer)
 	router.mux.HandleFunc("GET /api/apps/{name}/logs", router.handleAppLogs)
 	router.mux.HandleFunc("GET /api/apps/{name}/compose", router.handleGetAppCompose)
@@ -512,6 +519,10 @@ type appResponse struct {
 	UpdateError                 string `json:"update_error,omitempty"`
 	OperationInProgress         bool   `json:"operation_in_progress"`
 	Source                      string `json:"source,omitempty"`
+	Origin                      string `json:"origin,omitempty"`
+	ComposeProject              string `json:"compose_project,omitempty"`
+	OriginalComposeFile         string `json:"original_compose_file,omitempty"`
+	RestartPolicy               string `json:"restart_policy,omitempty"`
 	MarketplaceID               string `json:"marketplace_id,omitempty"`
 	MarketplaceVersion          string `json:"marketplace_version,omitempty"`
 	MarketplaceLatestVersion    string `json:"marketplace_latest_version,omitempty"`
@@ -528,12 +539,24 @@ func (router *Router) handleApps(w http.ResponseWriter, r *http.Request) {
 		if source == "" {
 			source = "custom"
 		}
+		origin := app.Origin
+		if origin == "" {
+			if source == "marketplace" {
+				origin = "marketplace"
+			} else {
+				origin = "deploy"
+			}
+		}
 		resp := appResponse{
 			AppName: name, Domain: app.Domain, Port: app.Port,
 			Status: app.Status, LastError: app.LastError,
 			UpdateError:         app.UpdateError,
 			OperationInProgress: router.manager.IsBusy(name),
 			Source:              source,
+			Origin:              origin,
+			ComposeProject:      system.EffectiveComposeProject(name, app),
+			OriginalComposeFile: app.OriginalComposeFile,
+			RestartPolicy:       router.manager.ReadRestartPolicy(name),
 			MarketplaceID:       app.MarketplaceID,
 			MarketplaceVersion:  app.MarketplaceVersion,
 			RequireSSO:          app.RequireSSO,
@@ -639,9 +662,19 @@ func (router *Router) checkSafeModeCoreProtection(w http.ResponseWriter, r *http
 				writeServiceError(w, http.StatusForbidden, "docker-socket-proxy is a required system container and cannot be "+verb)
 				return false
 			}
-			if safeMode && (name == core.CaddyContainerName || name == "homestead-rauthy") {
-				writeServiceError(w, http.StatusForbidden, "Safe Mode protects "+name+"; turn off Safe Mode in Settings -> Security & Core to "+action+" it")
-				return false
+			if name == core.CaddyContainerName || name == "homestead-rauthy" {
+				appID := "caddy"
+				if name == "homestead-rauthy" {
+					appID = "rauthy"
+				}
+				if safeMode {
+					writeServiceError(w, http.StatusForbidden, "Safe Mode protects "+name+"; turn off Safe Mode in Settings -> Security & Core to "+action+" it")
+					return false
+				}
+				if _, promoted := router.state.Snapshot().Apps[appID]; !promoted {
+					writeServiceError(w, http.StatusForbidden, "Migrate "+appID+" from System to Marketplace before modifying or removing it")
+					return false
+				}
 			}
 			break
 		}
@@ -726,8 +759,32 @@ func (router *Router) containerLifecycle(
 	writeJSON(w, http.StatusAccepted, map[string]string{"status": "accepted"})
 }
 
-// handleImportContainer stores an existing, valid Compose project in Homestead.
+// handleImportPreview inspects a Compose-backed Foreign container without modifying state.
+func (router *Router) handleImportPreview(w http.ResponseWriter, r *http.Request) {
+	if router.state.Snapshot().Settings.SafeMode {
+		writeServiceError(w, http.StatusForbidden, "turn off Safe Mode before importing foreign containers")
+		return
+	}
+	previewer, ok := router.imports.(importPreviewer)
+	if !ok {
+		writeServiceError(w, http.StatusServiceUnavailable, "import preview is not configured")
+		return
+	}
+	id := r.PathValue("id")
+	preview, err := previewer.ImportPreview(r.Context(), id)
+	if err != nil {
+		writeDockerError(w, err, "could not preview Docker Compose import", "container_id", id)
+		return
+	}
+	writeJSON(w, http.StatusOK, preview)
+}
+
+// handleImportContainer copies an existing, valid Compose project into Homestead Managed apps.
 func (router *Router) handleImportContainer(w http.ResponseWriter, r *http.Request) {
+	if router.state.Snapshot().Settings.SafeMode {
+		writeServiceError(w, http.StatusForbidden, "turn off Safe Mode before importing foreign containers")
+		return
+	}
 	id := r.PathValue("id")
 	project, projectName, err := router.imports.Import(r.Context(), id)
 	if err != nil {
@@ -810,6 +867,10 @@ func (router *Router) handleGetAppCompose(w http.ResponseWriter, r *http.Request
 		writeInternalError(w, err)
 		return
 	}
+	if file.Writable && router.state.Snapshot().Settings.SafeMode {
+		file.Writable = false
+		file.ReadOnlyReason = "Safe Mode is enabled — turn off Safe Mode to edit Compose files"
+	}
 	writeJSON(w, http.StatusOK, file)
 }
 
@@ -818,8 +879,12 @@ type updateComposeRequest struct {
 	Compose string `json:"compose"`
 }
 
-// handleUpdateAppCompose validates and asynchronously applies an updated Compose file for a custom app.
+// handleUpdateAppCompose validates and asynchronously applies an updated Compose file for a Managed app.
 func (router *Router) handleUpdateAppCompose(w http.ResponseWriter, r *http.Request) {
+	if router.state.Snapshot().Settings.SafeMode {
+		writeServiceError(w, http.StatusForbidden, "turn off Safe Mode before editing Compose files")
+		return
+	}
 	request, err := decodeJSON[updateComposeRequest](w, r)
 	if err != nil {
 		return
@@ -833,6 +898,10 @@ func (router *Router) handleUpdateAppCompose(w http.ResponseWriter, r *http.Requ
 
 // handleDeploy validates a Compose request and schedules its deployment.
 func (router *Router) handleDeploy(w http.ResponseWriter, r *http.Request) {
+	if router.state.Snapshot().Settings.SafeMode {
+		writeServiceError(w, http.StatusForbidden, "turn off Safe Mode before deploying custom Compose stacks")
+		return
+	}
 	request, err := decodeJSON[compose.DeployRequest](w, r)
 	if err != nil {
 		return
@@ -947,8 +1016,12 @@ func (router *Router) handleUpdateContainer(w http.ResponseWriter, r *http.Reque
 	writeJSON(w, http.StatusAccepted, map[string]string{"status": "updating"})
 }
 
-// handleUpdateApp asynchronously pulls and recreates a custom app stack.
+// handleUpdateApp asynchronously pulls and recreates a Managed app stack.
 func (router *Router) handleUpdateApp(w http.ResponseWriter, r *http.Request) {
+	if router.state.Snapshot().Settings.SafeMode {
+		writeServiceError(w, http.StatusForbidden, "turn off Safe Mode before updating Managed apps")
+		return
+	}
 	if err := router.manager.Update(r.PathValue("name")); err != nil {
 		writeManagerError(w, err)
 		return
@@ -987,8 +1060,12 @@ func (router *Router) handleUpgradeMarketplaceApp(w http.ResponseWriter, r *http
 	})
 }
 
-// handleDetachApp converts a Marketplace-managed app into a custom app.
+// handleDetachApp migrates a Marketplace app into a Managed app (one-way).
 func (router *Router) handleDetachApp(w http.ResponseWriter, r *http.Request) {
+	if router.state.Snapshot().Settings.SafeMode {
+		writeServiceError(w, http.StatusForbidden, "turn off Safe Mode before migrating apps to Managed")
+		return
+	}
 	if err := router.manager.Detach(r.PathValue("name")); err != nil {
 		writeManagerError(w, err)
 		return

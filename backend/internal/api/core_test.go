@@ -550,3 +550,71 @@ func TestExternalSSOClientSecretRedactedAndPreserved(t *testing.T) {
 		t.Fatalf("expected 422 for http issuer_url without allow_insecure, got %d: %s", rec3.Code, rec3.Body.String())
 	}
 }
+
+func TestPromoteSystemAppToMarketplaceAndSafeModeGuards(t *testing.T) {
+	router, _ := newSettingsTestRouter(t, false)
+	caddyDir := filepath.Join(router.cfg.DataDir, "core")
+	if err := os.MkdirAll(caddyDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(caddyDir, "docker-compose.yml"), []byte("services:\n  caddy:\n    image: caddy:2.10-alpine\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// docker-socket-proxy stays System permanently, even with Safe Mode off.
+	safeOff := false
+	reqProxy := httptest.NewRequest(http.MethodPost, "/api/core/system/docker-socket-proxy/promote", bytes.NewBufferString(`{"confirm":true}`))
+	reqProxy.Host = "localhost:8080"
+	reqProxy.Header.Set("Content-Type", "application/json")
+	recProxy := httptest.NewRecorder()
+	router.ServeHTTP(recProxy, reqProxy)
+	if recProxy.Code != http.StatusForbidden {
+		t.Fatalf("promote socket-proxy = %d, want 403", recProxy.Code)
+	}
+
+	// Blocked while Safe Mode is ON.
+	reqSafe := httptest.NewRequest(http.MethodPost, "/api/core/system/caddy/promote", bytes.NewBufferString(`{"confirm":true}`))
+	reqSafe.Host = "localhost:8080"
+	reqSafe.Header.Set("Content-Type", "application/json")
+	recSafe := httptest.NewRecorder()
+	router.ServeHTTP(recSafe, reqSafe)
+	if recSafe.Code != http.StatusForbidden {
+		t.Fatalf("promote caddy with Safe Mode on = %d, want 403", recSafe.Code)
+	}
+
+	// Deploy Stack and Import are also blocked while Safe Mode is ON.
+	reqDeploy := httptest.NewRequest(http.MethodPost, "/api/apps", bytes.NewBufferString(`{"app_name":"demo","compose":"services:\n  web:\n    image: nginx:alpine\n","domain":"demo","port":8080}`))
+	reqDeploy.Host = "localhost:8080"
+	reqDeploy.Header.Set("Content-Type", "application/json")
+	recDeploy := httptest.NewRecorder()
+	router.ServeHTTP(recDeploy, reqDeploy)
+	if recDeploy.Code != http.StatusForbidden {
+		t.Fatalf("deploy stack with Safe Mode on = %d, want 403", recDeploy.Code)
+	}
+
+	// With Safe Mode OFF, requires confirm=true then promotes caddy -> Marketplace.
+	if _, err := router.state.UpdateSettings(system.SettingsPatch{SafeMode: &safeOff}); err != nil {
+		t.Fatal(err)
+	}
+	reqNoConfirm := httptest.NewRequest(http.MethodPost, "/api/core/system/caddy/promote", bytes.NewBufferString(`{"confirm":false}`))
+	reqNoConfirm.Host = "localhost:8080"
+	reqNoConfirm.Header.Set("Content-Type", "application/json")
+	recNoConfirm := httptest.NewRecorder()
+	router.ServeHTTP(recNoConfirm, reqNoConfirm)
+	if recNoConfirm.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("promote without confirm = %d, want 422", recNoConfirm.Code)
+	}
+
+	reqOK := httptest.NewRequest(http.MethodPost, "/api/core/system/caddy/promote", bytes.NewBufferString(`{"confirm":true}`))
+	reqOK.Host = "localhost:8080"
+	reqOK.Header.Set("Content-Type", "application/json")
+	recOK := httptest.NewRecorder()
+	router.ServeHTTP(recOK, reqOK)
+	if recOK.Code != http.StatusOK {
+		t.Fatalf("promote caddy = %d: %s", recOK.Code, recOK.Body.String())
+	}
+	app, ok := router.state.Snapshot().Apps["caddy"]
+	if !ok || app.Source != "marketplace" || app.Origin != "system" || app.ComposeProject != "core" {
+		t.Fatalf("unexpected promoted caddy record: %+v", app)
+	}
+}

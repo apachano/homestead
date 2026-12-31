@@ -403,16 +403,29 @@ func ValidateSettingsPatch(patch SettingsPatch) error {
 
 // AppRecord describes persisted application metadata.
 type AppRecord struct {
-	Domain             string  `json:"domain"`
-	Port               int     `json:"port"`
-	Routes             []Route `json:"routes,omitempty"`
-	Status             string  `json:"status"`
-	LastError          string  `json:"last_error"`
-	UpdateError        string  `json:"update_error,omitempty"`
-	Source             string  `json:"source,omitempty"`
-	MarketplaceID      string  `json:"marketplace_id,omitempty"`
-	MarketplaceVersion string  `json:"marketplace_version,omitempty"`
-	RequireSSO         bool    `json:"require_sso,omitempty"`
+	Domain              string  `json:"domain"`
+	Port                int     `json:"port"`
+	Routes              []Route `json:"routes,omitempty"`
+	Status              string  `json:"status"`
+	LastError           string  `json:"last_error"`
+	UpdateError         string  `json:"update_error,omitempty"`
+	Source              string  `json:"source,omitempty"`
+	Origin              string  `json:"origin,omitempty"`
+	ComposeProject      string  `json:"compose_project,omitempty"`
+	OriginalComposeFile string  `json:"original_compose_file,omitempty"`
+	MarketplaceID       string  `json:"marketplace_id,omitempty"`
+	MarketplaceVersion  string  `json:"marketplace_version,omitempty"`
+	RequireSSO          bool    `json:"require_sso,omitempty"`
+}
+
+// EffectiveComposeProject returns the Docker Compose project name owning an app's containers.
+// Deployed apps default to "homestead-<appName>"; imported and promoted system apps preserve
+// their original Compose project name so existing containers are never duplicated or recreated.
+func EffectiveComposeProject(appName string, app AppRecord) string {
+	if trimmed := strings.TrimSpace(app.ComposeProject); trimmed != "" {
+		return trimmed
+	}
+	return "homestead-" + appName
 }
 
 // ImportedProject records a Compose project adopted from an existing container.

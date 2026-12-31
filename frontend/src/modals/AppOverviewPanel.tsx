@@ -15,6 +15,7 @@ interface AppOverviewPanelProps {
   readonly pendingContainers: Accessor<Record<string, ContainerOperation>>;
   readonly dockerReachable: Accessor<boolean>;
   readonly busy: Accessor<boolean>;
+  readonly safeMode?: Accessor<boolean>;
   readonly actionError?: Accessor<string> | undefined;
   readonly actionNotice?: Accessor<string> | undefined;
   readonly onStart?: () => void;
@@ -120,6 +121,8 @@ export function AppOverviewPanel(props: AppOverviewPanelProps): JSX.Element {
     }
   };
 
+  const isSafeModeOn = (): boolean => props.safeMode?.() === true;
+
   const sortedContainers = (): ContainerTelemetry[] =>
     [...props.containers()].sort(
       (left, right) => left.name.localeCompare(right.name) || left.id.localeCompare(right.id),
@@ -219,6 +222,17 @@ export function AppOverviewPanel(props: AppOverviewPanelProps): JSX.Element {
               />{' '}
               Require SSO (opt-in; leave unchecked for mobile apps like Jellyfin or Home Assistant)
             </label>
+            <Show when={app().restart_policy}>
+              <p class={styles.mutedMessage}>
+                Restart policy: <code>{app().restart_policy}</code> (read-only)
+              </p>
+            </Show>
+            <Show when={app().original_compose_file}>
+              <p class={styles.mutedMessage}>
+                Imported from <code>{app().original_compose_file}</code> (original file is no longer
+                read by Homestead).
+              </p>
+            </Show>
             <Show when={hasUnsavedChanges() || isSaving()}>
               <button
                 type="button"
@@ -441,11 +455,16 @@ export function AppOverviewPanel(props: AppOverviewPanelProps): JSX.Element {
                       class={sharedStyles.secondaryAction}
                       title={
                         app().source === 'marketplace'
-                          ? 'Managed by Marketplace — use app upgrades or detach to customize'
-                          : undefined
+                          ? 'Managed by Marketplace — use app upgrades or migrate to Managed to customize'
+                          : isSafeModeOn()
+                            ? 'Turn off Safe Mode in Settings → Security & Core to update Managed apps'
+                            : undefined
                       }
                       disabled={
-                        props.busy() || !props.dockerReachable() || app().source === 'marketplace'
+                        props.busy() ||
+                        !props.dockerReachable() ||
+                        app().source === 'marketplace' ||
+                        isSafeModeOn()
                       }
                       onClick={props.onUpdate}
                     >
@@ -458,11 +477,15 @@ export function AppOverviewPanel(props: AppOverviewPanelProps): JSX.Element {
                     <button
                       type="button"
                       class={sharedStyles.secondaryAction}
-                      title="Convert to a custom app so you can edit Compose and refresh images"
-                      disabled={props.busy()}
+                      title={
+                        isSafeModeOn()
+                          ? 'Turn off Safe Mode in Settings → Security & Core to migrate apps to Managed'
+                          : 'Convert to a Managed app so you can edit Compose and refresh images'
+                      }
+                      disabled={props.busy() || isSafeModeOn()}
                       onClick={() => setIsConfirmingDetach(true)}
                     >
-                      Detach / Customize
+                      Migrate to Managed
                     </button>
                   </Show>
                 </>
@@ -481,9 +504,9 @@ export function AppOverviewPanel(props: AppOverviewPanelProps): JSX.Element {
         <Show when={props.app?.()?.source === 'marketplace' && isConfirmingDetach()}>
           <div class={sharedStyles.calloutNotice} role="alert">
             <p class={styles.mutedMessage}>
-              Detaching converts <b>{props.app?.()?.app_name}</b> into a custom app. You will be
-              able to edit its Compose file and refresh container images directly, and future
-              Marketplace catalog upgrades will no longer overwrite it.
+              Migrating converts <b>{props.app?.()?.app_name}</b> into a <b>Managed</b> app
+              (one-way). You will be able to edit its Compose file and refresh container images
+              directly, and future Marketplace catalog upgrades will no longer overwrite it.
             </p>
             <div class={styles.actions}>
               <button
@@ -492,7 +515,7 @@ export function AppOverviewPanel(props: AppOverviewPanelProps): JSX.Element {
                 disabled={isDetaching()}
                 onClick={() => void handleConfirmDetach()}
               >
-                {isDetaching() ? 'Detaching...' : 'Confirm detach'}
+                {isDetaching() ? 'Migrating...' : 'Confirm migration'}
               </button>
               <button
                 type="button"

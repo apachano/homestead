@@ -13,6 +13,7 @@ export interface DeleteTarget {
   readonly name: string;
   readonly id?: string | undefined;
   readonly projectName?: string | undefined;
+  readonly origin?: 'deploy' | 'import' | 'marketplace' | 'system' | undefined;
   readonly image?: string | undefined;
   readonly containerCount?: number | undefined;
 }
@@ -93,7 +94,13 @@ export function DeleteContainerModal(props: DeleteContainerModalProps): JSX.Elem
           </p>
         </Show>
 
-        <Show when={props.target.kind === 'managed-app'}>
+        <Show
+          when={
+            props.target.kind === 'managed-app' &&
+            props.target.origin !== 'import' &&
+            props.target.origin !== 'system'
+          }
+        >
           <div class={`${sharedStyles.calloutDanger} ${styles.calloutStack}`} role="alert">
             <strong>All app data and volumes will be permanently deleted.</strong>
             <ul class={styles.riskList}>
@@ -104,7 +111,13 @@ export function DeleteContainerModal(props: DeleteContainerModalProps): JSX.Elem
           </div>
         </Show>
 
-        <Show when={props.target.kind === 'imported-app'}>
+        <Show
+          when={
+            props.target.kind === 'imported-app' ||
+            (props.target.kind === 'managed-app' &&
+              (props.target.origin === 'import' || props.target.origin === 'system'))
+          }
+        >
           <div class={`${sharedStyles.calloutNotice} ${styles.calloutStack}`} role="alert">
             <strong>Imported app — external files and volumes are preserved.</strong>
             <ul class={styles.riskList}>

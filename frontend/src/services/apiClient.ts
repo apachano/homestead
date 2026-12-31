@@ -2,6 +2,7 @@ import type {
   AppComposeFile,
   AppLogs,
   AppStack,
+  ImportPreview,
   ImportedApp,
   MarketplaceApp,
   SystemState,
@@ -253,6 +254,37 @@ export async function getAppCompose(
  */
 export async function updateAppCompose(appName: string, compose: string): Promise<void> {
   await mutate('PUT', `/api/apps/${encodeURIComponent(appName)}/compose`, { compose });
+}
+
+export async function getImportPreview(
+  containerID: string,
+  signal?: AbortSignal,
+): Promise<ImportPreview> {
+  const request: RequestInit = {};
+  if (signal) request.signal = signal;
+  const response = await fetch(
+    `/api/containers/${encodeURIComponent(containerID)}/import-preview`,
+    request,
+  );
+  if (!response.ok) {
+    const responseBody = await response.text();
+    let payload: unknown;
+    try {
+      payload = JSON.parse(responseBody);
+    } catch {
+      payload = undefined;
+    }
+    const details = isRecord(payload) && isRecord(payload.error) ? payload.error : undefined;
+    throw new Error(
+      typeof details?.message === 'string' ? details.message : 'Could not inspect import',
+    );
+  }
+  return (await response.json()) as ImportPreview;
+}
+
+/** Migrates a System container (caddy or rauthy) to Marketplace mode after explicit confirmation. */
+export async function promoteSystemApp(id: 'caddy' | 'rauthy'): Promise<void> {
+  await mutate('POST', `/api/core/system/${encodeURIComponent(id)}/promote`, { confirm: true });
 }
 
 /**

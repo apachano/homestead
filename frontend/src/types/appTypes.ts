@@ -23,11 +23,30 @@ export interface AppStack {
   readonly update_error?: string;
   readonly operation_in_progress: boolean;
   readonly source?: 'marketplace' | 'custom';
+  readonly origin?: 'deploy' | 'import' | 'marketplace' | 'system';
+  readonly compose_project?: string;
+  readonly original_compose_file?: string;
+  readonly restart_policy?: string;
   readonly marketplace_id?: string;
   readonly marketplace_version?: string;
   readonly marketplace_latest_version?: string;
   readonly marketplace_upgrade_available?: boolean;
   readonly require_sso?: boolean;
+}
+
+/** Dry-run preview shown in the Import confirmation modal before adopting a Foreign Compose stack. */
+export interface ImportPreview {
+  readonly container_id: string;
+  readonly project_name: string;
+  readonly suggested_app_name: string;
+  readonly source_files?: readonly string[];
+  readonly project_dir?: string;
+  readonly resolved_mounts?: readonly string[];
+  readonly env_files?: readonly string[];
+  readonly host_features?: readonly string[];
+  readonly restart_policy?: string;
+  readonly can_import: boolean;
+  readonly blocked_reason?: string;
 }
 
 /** Imported external Compose project surfaced alongside Homestead apps. */

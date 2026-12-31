@@ -17,6 +17,7 @@ const api = vi.hoisted(() => ({
   getContainerLogs: vi.fn(),
   getContainers: vi.fn(),
   getImportCompose: vi.fn(),
+  getImportPreview: vi.fn(),
   getImportedApps: vi.fn(),
   getMarketplace: vi.fn(),
   getSettings: vi.fn(),
@@ -24,6 +25,7 @@ const api = vi.hoisted(() => ({
   getUpdateStatus: vi.fn(),
   importContainer: vi.fn(),
   installMarketplaceApp: vi.fn(),
+  promoteSystemApp: vi.fn(),
   restartApp: vi.fn(),
   restartContainer: vi.fn(),
   startApp: vi.fn(),
@@ -65,6 +67,17 @@ describe('application lifecycle controls', () => {
       auth: { initialized: true, require_auth: false },
       drift_detected: false,
     });
+    api.getImportPreview.mockResolvedValue({
+      container_id: 'a1b2c3d4e5f6',
+      project_name: 'outside',
+      suggested_app_name: 'outside',
+      source_files: ['/srv/outside/docker-compose.yml'],
+      resolved_mounts: ['/srv/outside/data'],
+      env_files: [],
+      host_features: [],
+      can_import: true,
+    });
+    api.promoteSystemApp.mockResolvedValue(undefined);
     authApi.listSessions.mockResolvedValue([]);
     api.getSystem.mockResolvedValue({
       server_name: 'home',
@@ -507,6 +520,12 @@ describe('application lifecycle controls', () => {
   });
 
   it('offers import only for foreign containers with a Compose source', async () => {
+    authApi.getCoreStatus.mockResolvedValue({
+      safe_mode: false,
+      core_proxy: { enabled: true, sso_enabled: false, decoupled: false },
+      auth: { initialized: true, require_auth: false },
+      drift_detected: false,
+    });
     api.getContainers.mockResolvedValue([
       {
         id: 'a1b2c3d4e5f6',
@@ -553,9 +572,19 @@ describe('application lifecycle controls', () => {
     await fireEvent.click(
       within(importModal).getByRole('button', { name: 'Import importable-web' }),
     );
+    const confirmDialog = await screen.findByRole('dialog', { name: 'Import importable-web?' });
+    await waitFor(() =>
+      expect(
+        (within(confirmDialog).getByRole('button', { name: 'Confirm import' }) as HTMLButtonElement)
+          .disabled,
+      ).toBe(false),
+    );
+    await fireEvent.click(within(confirmDialog).getByRole('button', { name: 'Confirm import' }));
 
     await waitFor(() => expect(api.importContainer).toHaveBeenCalledWith('a1b2c3d4e5f6'));
-    await fireEvent.click(within(importModal).getByRole('button', { name: 'Close' }));
+    if (screen.queryByRole('dialog', { name: 'importable-web' })) {
+      await fireEvent.click(within(importModal).getByRole('button', { name: 'Close' }));
+    }
 
     api.getContainerDetails.mockResolvedValueOnce({
       id: 'b1c2d3e4f5a6',
@@ -582,7 +611,13 @@ describe('application lifecycle controls', () => {
     });
   });
 
-  it('shows Importing on the import button and keeps lifecycle labels unchanged', async () => {
+  it('shows Importing on the import confirmation modal while importing', async () => {
+    authApi.getCoreStatus.mockResolvedValue({
+      safe_mode: false,
+      core_proxy: { enabled: true, sso_enabled: false, decoupled: false },
+      auth: { initialized: true, require_auth: false },
+      drift_detected: false,
+    });
     api.getContainers.mockResolvedValue([
       {
         id: 'a1b2c3d4e5f6',
@@ -605,14 +640,13 @@ describe('application lifecycle controls', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'View importable-web details' }));
     const modal = await screen.findByRole('dialog', { name: 'importable-web' });
     await fireEvent.click(within(modal).getByRole('button', { name: 'Import importable-web' }));
+    const confirmDialog = await screen.findByRole('dialog', { name: 'Import importable-web?' });
+    const confirmBtn = await within(confirmDialog).findByRole('button', { name: 'Confirm import' });
+    await waitFor(() => expect((confirmBtn as HTMLButtonElement).disabled).toBe(false));
+    await fireEvent.click(confirmBtn);
 
-    const importButton = await within(modal).findByRole('button', {
-      name: 'Importing importable-web',
-    });
-    const lifecycleButton = within(modal).getByRole('button', { name: 'Stop importable-web' });
-    expect(importButton.textContent).toBe('Importing...');
-    expect(lifecycleButton.textContent).toBe('Stop');
-    expect((lifecycleButton as HTMLButtonElement).disabled).toBe(true);
+    const importingBtn = await within(confirmDialog).findByRole('button', { name: 'Importing...' });
+    expect((importingBtn as HTMLButtonElement).disabled).toBe(true);
   });
 
   it('disables Stop for Homestead infrastructure containers', async () => {
@@ -751,8 +785,16 @@ describe('application lifecycle controls', () => {
   });
 
   it('shows inline validation errors inside the deploy modal without a page-level banner', async () => {
+    authApi.getCoreStatus.mockResolvedValue({
+      safe_mode: false,
+      core_proxy: { enabled: true, sso_enabled: false, decoupled: false },
+      auth: { initialized: true, require_auth: false },
+      drift_detected: false,
+    });
     render(() => <App />);
-    fireEvent.click(await screen.findByRole('button', { name: '+ Deploy Stack' }));
+    const deployBtn = await screen.findByRole('button', { name: '+ Deploy Stack' });
+    await waitFor(() => expect((deployBtn as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(deployBtn);
 
     const dialog = await screen.findByRole('dialog', { name: 'Deploy Compose Stack' });
     fireEvent.click(within(dialog).getByRole('button', { name: 'Deploy' }));
@@ -1090,7 +1132,13 @@ describe('application lifecycle controls', () => {
     expect(within(modal).getByText('updating').className).toContain('statusPillUpdating');
   });
 
-  it('shows Marketplace upgrade badge, confirms upgrade, and detaches inline', async () => {
+  it('shows Marketplace upgrade badge, confirms upgrade, and migrates to Managed inline', async () => {
+    authApi.getCoreStatus.mockResolvedValue({
+      safe_mode: false,
+      core_proxy: { enabled: true, sso_enabled: false, decoupled: false },
+      auth: { initialized: true, require_auth: false },
+      drift_detected: false,
+    });
     api.getApps.mockResolvedValue([
       {
         app_name: 'nginx-demo',
@@ -1116,14 +1164,14 @@ describe('application lifecycle controls', () => {
       (within(modal).getByRole('button', { name: 'Update app' }) as HTMLButtonElement).disabled,
     ).toBe(true);
 
-    // Inline detach confirmation (cancel, then confirm)
-    fireEvent.click(within(modal).getByRole('button', { name: 'Detach / Customize' }));
-    expect(within(modal).getByRole('button', { name: 'Confirm detach' })).toBeTruthy();
+    // Inline Migrate to Managed confirmation (cancel, then confirm)
+    fireEvent.click(within(modal).getByRole('button', { name: 'Migrate to Managed' }));
+    expect(within(modal).getByRole('button', { name: 'Confirm migration' })).toBeTruthy();
     fireEvent.click(within(modal).getByRole('button', { name: 'Cancel' }));
     expect(api.detachApp).not.toHaveBeenCalled();
 
-    fireEvent.click(within(modal).getByRole('button', { name: 'Detach / Customize' }));
-    fireEvent.click(within(modal).getByRole('button', { name: 'Confirm detach' }));
+    fireEvent.click(within(modal).getByRole('button', { name: 'Migrate to Managed' }));
+    fireEvent.click(within(modal).getByRole('button', { name: 'Confirm migration' }));
     await waitFor(() => expect(api.detachApp).toHaveBeenCalledWith('nginx-demo'));
 
     // Marketplace upgrade confirmation modal
@@ -1177,7 +1225,13 @@ describe('application lifecycle controls', () => {
     ).toBe(false);
   });
 
-  it('transitions modal on import, derives imported status, hides managed containers by default, and shows short IDs', async () => {
+  it('confirms import via modal, hides managed containers by default, and supports Safe Mode gating', async () => {
+    authApi.getCoreStatus.mockResolvedValue({
+      safe_mode: false,
+      core_proxy: { enabled: true, sso_enabled: false, decoupled: false },
+      auth: { initialized: true, require_auth: false },
+      drift_detected: false,
+    });
     const importedContainer = {
       id: '1111222233334444',
       name: 'pantry-web',
@@ -1206,7 +1260,30 @@ describe('application lifecycle controls', () => {
       network_rx_bytes: 0,
       network_tx_bytes: 0,
     };
-    api.getApps.mockResolvedValue([]);
+    api.getImportPreview.mockResolvedValueOnce({
+      container_id: '1111222233334444',
+      project_name: 'pantry',
+      suggested_app_name: 'pantry',
+      source_files: ['/srv/pantry/docker-compose.yml'],
+      resolved_mounts: ['/srv/pantry/data'],
+      env_files: ['/srv/pantry/.env'],
+      host_features: ['shm_size'],
+      can_import: true,
+    });
+    api.getApps.mockResolvedValueOnce([]).mockResolvedValue([
+      {
+        app_name: 'pantry',
+        domain: 'pantry',
+        port: 0,
+        status: 'running',
+        last_error: '',
+        operation_in_progress: false,
+        source: 'custom',
+        origin: 'import',
+        compose_project: 'pantry',
+        original_compose_file: '/srv/pantry/docker-compose.yml',
+      },
+    ]);
     api.getContainers
       .mockResolvedValueOnce([importedContainer, standaloneContainer])
       .mockResolvedValue([
@@ -1218,13 +1295,11 @@ describe('application lifecycle controls', () => {
         },
         standaloneContainer,
       ]);
-    api.getImportedApps
-      .mockResolvedValueOnce([])
-      .mockResolvedValue([{ project_name: 'pantry', app_name: '', container_count: 1 }]);
+    api.getImportedApps.mockResolvedValue([]);
     api.importContainer.mockResolvedValue({
       status: 'imported',
       project_name: 'pantry',
-      app_name: '',
+      app_name: 'pantry',
     });
 
     render(() => <App />);
@@ -1232,15 +1307,13 @@ describe('application lifecycle controls', () => {
     const containerModal = await screen.findByRole('dialog', { name: 'pantry-web' });
     fireEvent.click(within(containerModal).getByRole('button', { name: 'Import pantry-web' }));
 
-    const importedModal = await screen.findByRole('dialog', { name: 'pantry' });
-    expect(within(importedModal).getByRole('status').textContent).toContain(
-      'Imported into Homestead',
-    );
-    expect(within(importedModal).getAllByText('running')).toHaveLength(2);
-    expect(within(importedModal).getByText('ID: 111122223333')).toBeTruthy();
-    fireEvent.click(within(importedModal).getByRole('button', { name: 'Close' }));
+    const confirmModal = await screen.findByRole('dialog', { name: 'Import pantry-web?' });
+    expect(await within(confirmModal).findByText(/shm_size/)).toBeTruthy();
+    expect(within(confirmModal).getByText(/left untouched and no longer read/)).toBeTruthy();
+    fireEvent.click(within(confirmModal).getByRole('button', { name: 'Confirm import' }));
+    await waitFor(() => expect(api.importContainer).toHaveBeenCalledWith('1111222233334444'));
 
-    expect(screen.getByText('Imported')).toBeTruthy();
+    await waitFor(() => expect(screen.getByText('Managed (Imported)')).toBeTruthy());
     const inventory = screen.getByRole('region', {
       name: 'Containers from Homestead and other Docker projects',
     });

@@ -26,6 +26,7 @@ interface AppDetailsModalProps {
   readonly pendingContainers: Accessor<Record<string, ContainerOperation>>;
   readonly dockerReachable: Accessor<boolean>;
   readonly busy: Accessor<boolean>;
+  readonly safeMode?: Accessor<boolean>;
   readonly status?: Accessor<AppStatus>;
   readonly actionError?: Accessor<string>;
   readonly actionNotice?: Accessor<string>;
@@ -42,6 +43,7 @@ interface AppDetailsModalProps {
   readonly onDeleteContainer?: (container: ContainerTelemetry) => void;
   readonly onUpdateContainer?: (container: ContainerTelemetry) => void;
   readonly onImportContainer?: (containerID: string) => void;
+  readonly onPromoteSystemApp?: (id: 'caddy' | 'rauthy') => Promise<void>;
   readonly onSaveConfiguration?: (
     domain: string,
     port: number,
@@ -84,15 +86,20 @@ export function AppDetailsModal(props: AppDetailsModalProps): JSX.Element {
 
   const isContainerView = (): boolean => props.container !== undefined;
   const isManaged = (): boolean => props.app !== undefined;
-  const primaryLabel = (): string => (isContainerView() ? 'Details' : 'Configuration');
+  const isForeignContainer = (): boolean =>
+    isContainerView() && props.container?.().origin === 'foreign';
+  const showConfigurationTab = (): boolean => !isForeignContainer();
   const isRauthyContainer = (): boolean =>
     isContainerView() && props.container?.().name.replace(/^\//, '') === 'homestead-rauthy';
   const eyebrow = (): string => {
-    if (isManaged() || isRauthyContainer()) return 'Application';
-    if (isContainerView()) {
-      return props.container?.().origin === 'foreign' ? 'Unmanaged Container' : 'Container';
+    if (isRauthyContainer()) return 'System';
+    if (isManaged()) {
+      return props.app?.().source === 'marketplace' ? 'Marketplace' : 'Managed';
     }
-    return 'Imported Application';
+    if (isContainerView()) {
+      return props.container?.().origin === 'foreign' ? 'Foreign' : 'System';
+    }
+    return 'Managed (Imported)';
   };
   const title = (): string => {
     if (isRauthyContainer()) return 'rauthy';
@@ -109,21 +116,22 @@ export function AppDetailsModal(props: AppDetailsModalProps): JSX.Element {
     props.app?.().app_name ?? props.importedApp?.().project_name ?? props.container?.().id ?? '';
   let tabListElement: HTMLDivElement | undefined;
 
-  const availableTabs: readonly DetailsTab[] = ['primary', 'compose', 'logs'];
+  const availableTabs = (): readonly DetailsTab[] =>
+    showConfigurationTab() ? ['primary', 'compose', 'logs'] : ['primary', 'compose', 'logs'];
 
   /** Implements roving keyboard navigation across visible tabs per the ARIA tab pattern. */
   const handleTabKeydown = (event: KeyboardEvent): void => {
-    const currentIndex = availableTabs.indexOf(activeTab());
+    const tabs = availableTabs();
+    const currentIndex = tabs.indexOf(activeTab());
     let nextIndex = currentIndex;
-    if (event.key === 'ArrowRight') nextIndex = (currentIndex + 1) % availableTabs.length;
-    else if (event.key === 'ArrowLeft')
-      nextIndex = (currentIndex - 1 + availableTabs.length) % availableTabs.length;
+    if (event.key === 'ArrowRight') nextIndex = (currentIndex + 1) % tabs.length;
+    else if (event.key === 'ArrowLeft') nextIndex = (currentIndex - 1 + tabs.length) % tabs.length;
     else if (event.key === 'Home') nextIndex = 0;
-    else if (event.key === 'End') nextIndex = availableTabs.length - 1;
+    else if (event.key === 'End') nextIndex = tabs.length - 1;
     else return;
 
     event.preventDefault();
-    const nextTab = availableTabs[nextIndex];
+    const nextTab = tabs[nextIndex];
     if (!nextTab) return;
     selectTab(nextTab);
     tabListElement?.querySelector<HTMLButtonElement>(`#${nextTab}-tab`)?.focus();
@@ -213,7 +221,7 @@ export function AppDetailsModal(props: AppDetailsModalProps): JSX.Element {
             class={activeTab() === 'primary' ? styles.activeTab : styles.tab}
             onClick={() => selectTab('primary')}
           >
-            {primaryLabel()}
+            {isContainerView() ? 'Details' : 'Configuration'}
           </button>
           <button
             type="button"
@@ -259,6 +267,7 @@ export function AppDetailsModal(props: AppDetailsModalProps): JSX.Element {
                     pendingContainers={props.pendingContainers}
                     dockerReachable={props.dockerReachable}
                     busy={props.busy}
+                    {...(props.safeMode ? { safeMode: props.safeMode } : {})}
                     actionError={props.actionError}
                     actionNotice={props.actionNotice}
                     {...(props.onStart ? { onStart: props.onStart } : {})}
@@ -290,12 +299,16 @@ export function AppDetailsModal(props: AppDetailsModalProps): JSX.Element {
                     container={containerAccessor()}
                     pending={props.pendingContainers}
                     dockerReachable={props.dockerReachable}
+                    {...(props.safeMode ? { safeMode: props.safeMode } : {})}
                     actionError={props.actionError}
                     onStart={props.onStartContainer}
                     onStop={props.onStopContainer}
                     onRestart={props.onRestartContainer}
                     onUpdate={props.onUpdateContainer}
                     onImport={(id) => props.onImportContainer?.(id)}
+                    {...(props.onPromoteSystemApp
+                      ? { onPromoteSystemApp: props.onPromoteSystemApp }
+                      : {})}
                     onDelete={(target) => props.onDeleteContainer?.(target)}
                   />
                 )}

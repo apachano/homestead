@@ -495,3 +495,82 @@ func (router *Router) handleCoreDecouple(w http.ResponseWriter, r *http.Request)
 	}
 	writeJSON(w, http.StatusOK, router.buildCoreStatusResponse())
 }
+
+type promoteSystemAppRequest struct {
+	Confirm bool `json:"confirm"`
+}
+
+// handlePromoteSystemApp performs the explicit System -> Marketplace migration step for
+// caddy or rauthy when Safe Mode is off. docker-socket-proxy stays System permanently.
+func (router *Router) handlePromoteSystemApp(w http.ResponseWriter, r *http.Request) {
+	id := strings.ToLower(strings.TrimSpace(r.PathValue("id")))
+	if strings.HasPrefix(id, "docker-socket-proxy") || (id != "caddy" && id != "rauthy") {
+		writeServiceError(w, http.StatusForbidden, "only caddy or rauthy can be migrated from System to Marketplace; docker-socket-proxy stays locked")
+		return
+	}
+	snap := router.state.Snapshot()
+	if snap.Settings.SafeMode {
+		writeServiceError(w, http.StatusForbidden, "turn off Safe Mode before migrating System apps to Marketplace")
+		return
+	}
+	req, err := decodeJSON[promoteSystemAppRequest](w, r)
+	if err != nil {
+		return
+	}
+	if !req.Confirm {
+		writeServiceError(w, http.StatusUnprocessableEntity, "explicit confirmation is required to migrate a System app to Marketplace")
+		return
+	}
+	if _, exists := snap.Apps[id]; exists {
+		writeServiceError(w, http.StatusConflict, id+" is already migrated to Marketplace")
+		return
+	}
+
+	var srcDir, projectName string
+	switch id {
+	case "caddy":
+		srcDir = core.CaddyDir(router.cfg.DataDir)
+		projectName = "core"
+	case "rauthy":
+		srcDir = core.SSODir(router.cfg.DataDir, system.AuthProviderRauthy)
+		projectName = "rauthy"
+	}
+	composeSrc := filepath.Join(srcDir, "docker-compose.yml")
+	rawCompose, readErr := os.ReadFile(composeSrc)
+	if readErr != nil {
+		writeServiceError(w, http.StatusNotFound, "could not find Compose file for "+id)
+		return
+	}
+	dstDir := filepath.Join(router.cfg.DataDir, "apps", id)
+	if err := os.MkdirAll(dstDir, 0o700); err != nil {
+		writeInternalError(w, err)
+		return
+	}
+	if err := os.WriteFile(filepath.Join(dstDir, "docker-compose.yml"), rawCompose, 0o600); err != nil {
+		writeInternalError(w, err)
+		return
+	}
+	if envData, envErr := os.ReadFile(filepath.Join(srcDir, ".env")); envErr == nil {
+		_ = os.WriteFile(filepath.Join(dstDir, ".env"), envData, 0o600)
+	}
+	record := system.AppRecord{
+		Domain:              id,
+		Port:                0,
+		Routes:              []system.Route{},
+		Status:              "running",
+		Source:              "marketplace",
+		Origin:              "system",
+		ComposeProject:      projectName,
+		MarketplaceID:       id,
+		OriginalComposeFile: composeSrc,
+	}
+	if err := router.state.PutApp(id, record); err != nil {
+		writeInternalError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{
+		"status":   "promoted",
+		"app_name": id,
+		"source":   "marketplace",
+	})
+}

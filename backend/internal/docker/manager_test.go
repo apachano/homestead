@@ -613,13 +613,13 @@ func TestImportStoresAndTracksComposeProject(t *testing.T) {
 	if projectName != "outside" {
 		t.Fatalf("project name = %q, want outside", projectName)
 	}
-	composePath := filepath.Join(manager.cfg.DataDir, "imports", project.AppName, "docker-compose.yml")
+	composePath := filepath.Join(manager.cfg.DataDir, "apps", project.AppName, "docker-compose.yml")
 	storedCompose, err := os.ReadFile(composePath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(storedCompose) != normalizedCompose {
-		t.Fatalf("stored Compose = %q, want %q", storedCompose, normalizedCompose)
+	if !strings.Contains(string(storedCompose), "image: nginx") {
+		t.Fatalf("stored Compose missing service image:\n%s", storedCompose)
 	}
 	fileInfo, err := os.Stat(composePath)
 	if err != nil {
@@ -628,8 +628,12 @@ func TestImportStoresAndTracksComposeProject(t *testing.T) {
 	if fileInfo.Mode().Perm() != 0o600 {
 		t.Fatalf("Compose permissions = %o, want 600", fileInfo.Mode().Perm())
 	}
-	if manager.state.Snapshot().ImportedProjects[projectName] != project {
-		t.Fatalf("project was not persisted: %+v", manager.state.Snapshot().ImportedProjects)
+	app, exists := manager.state.Snapshot().Apps[project.AppName]
+	if !exists {
+		t.Fatalf("imported app was not persisted in Apps: %+v", manager.state.Snapshot().Apps)
+	}
+	if app.Origin != "import" || app.Source != "custom" || app.ComposeProject != projectName || app.OriginalComposeFile != composeFile {
+		t.Fatalf("unexpected imported AppRecord: %+v", app)
 	}
 }
 
