@@ -1,4 +1,4 @@
-import { createSignal, Show, type Accessor, type JSX } from 'solid-js';
+import { createEffect, createSignal, Show, type Accessor, type JSX } from 'solid-js';
 
 import { StatusBadge } from '@/components/StatusBadge';
 import { useFocusTrap } from '@/hooks/useFocusTrap';
@@ -7,13 +7,13 @@ import type { AppStack, AppStatus, ImportedApp } from '@/types/appTypes';
 import type { ContainerOperation, ContainerTelemetry } from '@/types/containerTypes';
 import { deriveImportedStatus, type ImportedStackStatus } from '@/utils/containerStatus';
 import { AppComposePanel } from './AppComposePanel';
+import { AppConfigurationPanel } from './AppConfigurationPanel';
 import styles from './AppDetailsModal.module.css';
+import { AppDetailsPanel } from './AppDetailsPanel';
 import { AppLogsPanel } from './AppLogsPanel';
-import { AppOverviewPanel } from './AppOverviewPanel';
-import { ContainerDetailsPanel } from './ContainerDetailsPanel';
 
 /** Which tab should be active when opening the unified details modal. */
-export type DetailsTab = 'primary' | 'compose' | 'logs';
+export type DetailsTab = 'details' | 'configuration' | 'compose' | 'logs';
 
 /** Discriminated target displayed inside the unified details modal. */
 interface AppDetailsModalProps {
@@ -58,15 +58,16 @@ interface AppDetailsModalProps {
 }
 
 /**
- * Unified details modal reused for managed apps, imported Compose projects, and
- * individual unmanaged/standalone/infrastructure containers.
- * - Managed / Imported apps show Configuration | Compose | Logs.
- * - Unmanaged containers show Details | Compose (read-only/blank) | Logs.
+ * Unified details modal reused for Marketplace, Managed, Imported, System, and Foreign targets.
+ * - Details tab is always shown with containers list and lifecycle actions.
+ * - Configuration tab is shown for eligible modes (Marketplace, Managed, Imported).
+ * - Compose tab is hidden while Safe Mode is enabled (read-only for System/Marketplace/Foreign).
+ * - Logs tab is always shown.
  * @param props - Target metadata, matched containers, initial tab, and lifecycle callbacks.
  * @returns Details dialog element.
  */
 export function AppDetailsModal(props: AppDetailsModalProps): JSX.Element {
-  const [activeTab, setActiveTab] = createSignal<DetailsTab>(props.initialTab ?? 'primary');
+  const [activeTab, setActiveTab] = createSignal<DetailsTab>(props.initialTab ?? 'details');
   const [selectedLogContainerID, setSelectedLogContainerID] = createSignal('');
   const setDialogElement = useFocusTrap(props.onClose);
 
@@ -88,9 +89,9 @@ export function AppDetailsModal(props: AppDetailsModalProps): JSX.Element {
 
   const isContainerView = (): boolean => props.container !== undefined;
   const isManaged = (): boolean => props.app !== undefined;
-  const isForeignContainer = (): boolean =>
-    isContainerView() && props.container?.().origin === 'foreign';
-  const showConfigurationTab = (): boolean => !isForeignContainer();
+  const isSafeModeOn = (): boolean => props.safeMode?.() === true;
+  const showConfigurationTab = (): boolean => !isContainerView();
+  const showComposeTab = (): boolean => !isSafeModeOn();
   const isRauthyContainer = (): boolean =>
     isContainerView() && props.container?.().name.replace(/^\//, '') === 'homestead-rauthy';
   const eyebrow = (): string => {
@@ -105,6 +106,14 @@ export function AppDetailsModal(props: AppDetailsModalProps): JSX.Element {
   };
   const title = (): string => {
     if (isRauthyContainer()) return 'rauthy';
+    if (
+      isContainerView() &&
+      props.container?.().origin === 'foreign' &&
+      props.container?.().project_name &&
+      props.containers().length > 1
+    ) {
+      return props.container?.().project_name ?? '';
+    }
     return (
       props.app?.().app_name ?? props.importedApp?.().project_name ?? props.container?.().name ?? ''
     );
@@ -118,8 +127,20 @@ export function AppDetailsModal(props: AppDetailsModalProps): JSX.Element {
     props.app?.().app_name ?? props.importedApp?.().project_name ?? props.container?.().id ?? '';
   let tabListElement: HTMLDivElement | undefined;
 
-  const availableTabs = (): readonly DetailsTab[] =>
-    showConfigurationTab() ? ['primary', 'compose', 'logs'] : ['primary', 'compose', 'logs'];
+  const availableTabs = (): readonly DetailsTab[] => {
+    const tabs: DetailsTab[] = ['details'];
+    if (showConfigurationTab()) tabs.push('configuration');
+    if (showComposeTab()) tabs.push('compose');
+    tabs.push('logs');
+    return tabs;
+  };
+
+  createEffect((): void => {
+    const tabs = availableTabs();
+    if (!tabs.includes(activeTab())) {
+      selectTab('details');
+    }
+  });
 
   /** Implements roving keyboard navigation across visible tabs per the ARIA tab pattern. */
   const handleTabKeydown = (event: KeyboardEvent): void => {
@@ -154,49 +175,54 @@ export function AppDetailsModal(props: AppDetailsModalProps): JSX.Element {
             <p class={sharedStyles.eyebrow}>{eyebrow()}</p>
             <h2 id="app-details-title">{title()}</h2>
           </div>
-          <Show
-            when={props.status}
-            fallback={
-              <Show
-                when={props.container?.()}
-                fallback={((): JSX.Element => {
-                  const importedStatus = (): ImportedStackStatus =>
-                    deriveImportedStatus(props.containers(), props.pendingContainers());
-                  const pillClass = (): string | undefined => {
-                    if (importedStatus() === 'updating') return styles.statusPillUpdating;
-                    if (importedStatus() === 'running') return styles.statusPillRunning;
-                    return styles.statusPill;
-                  };
-                  return <span class={pillClass()}>{importedStatus()}</span>;
-                })()}
-              >
-                {(container) => {
-                  const isUpdating = (): boolean =>
-                    container().update_in_progress === true ||
-                    props.pendingContainers()[container().id] === 'updating';
-                  const statusPillClass = (): string | undefined => {
-                    if (isUpdating()) return styles.statusPillUpdating;
-                    if (container().status === 'running') return styles.statusPillRunning;
-                    return styles.statusPill;
-                  };
-                  return (
-                    <span class={statusPillClass()}>
-                      {isUpdating() ? 'updating' : container().status}
-                    </span>
-                  );
-                }}
-              </Show>
-            }
-          >
-            {(status) => (
-              <>
-                <Show when={props.app?.()?.update_error}>
-                  <span class={styles.statusPillFailed}>Update failed</span>
+          <div class={styles.headerStatus}>
+            <Show
+              when={props.status}
+              fallback={
+                <Show
+                  when={props.container?.()}
+                  fallback={((): JSX.Element => {
+                    const importedStatus = (): ImportedStackStatus =>
+                      deriveImportedStatus(props.containers(), props.pendingContainers());
+                    const pillClass = (): string | undefined => {
+                      if (importedStatus() === 'updating') return styles.statusPillUpdating;
+                      if (importedStatus() === 'running') return styles.statusPillRunning;
+                      return styles.statusPill;
+                    };
+                    return <span class={pillClass()}>{importedStatus()}</span>;
+                  })()}
+                >
+                  {(container) => {
+                    const displayStatus = (): string => {
+                      if (props.containers().length > 1) {
+                        return deriveImportedStatus(props.containers(), props.pendingContainers());
+                      }
+                      const isUpdating =
+                        container().update_in_progress === true ||
+                        props.pendingContainers()[container().id] === 'updating';
+                      return isUpdating ? 'updating' : container().status;
+                    };
+                    const statusPillClass = (): string | undefined => {
+                      const status = displayStatus();
+                      if (status === 'updating') return styles.statusPillUpdating;
+                      if (status === 'running') return styles.statusPillRunning;
+                      return styles.statusPill;
+                    };
+                    return <span class={statusPillClass()}>{displayStatus()}</span>;
+                  }}
                 </Show>
-                <StatusBadge status={status()} busy={props.busy} />
-              </>
-            )}
-          </Show>
+              }
+            >
+              {(status) => (
+                <>
+                  <Show when={props.app?.()?.update_error}>
+                    <span class={styles.statusPillFailed}>Update failed</span>
+                  </Show>
+                  <StatusBadge status={status()} busy={props.busy} />
+                </>
+              )}
+            </Show>
+          </div>
           <button
             type="button"
             class={sharedStyles.modalCloseButton}
@@ -215,28 +241,44 @@ export function AppDetailsModal(props: AppDetailsModalProps): JSX.Element {
         >
           <button
             type="button"
-            id="primary-tab"
+            id="details-tab"
             role="tab"
-            tabIndex={activeTab() === 'primary' ? 0 : -1}
-            aria-selected={activeTab() === 'primary'}
-            aria-controls="primary-panel"
-            class={activeTab() === 'primary' ? styles.activeTab : styles.tab}
-            onClick={() => selectTab('primary')}
+            tabIndex={activeTab() === 'details' ? 0 : -1}
+            aria-selected={activeTab() === 'details'}
+            aria-controls="details-panel"
+            class={activeTab() === 'details' ? styles.activeTab : styles.tab}
+            onClick={() => selectTab('details')}
           >
-            {isContainerView() ? 'Details' : 'Configuration'}
+            Details
           </button>
-          <button
-            type="button"
-            id="compose-tab"
-            role="tab"
-            tabIndex={activeTab() === 'compose' ? 0 : -1}
-            aria-selected={activeTab() === 'compose'}
-            aria-controls="compose-panel"
-            class={activeTab() === 'compose' ? styles.activeTab : styles.tab}
-            onClick={() => selectTab('compose')}
-          >
-            Compose
-          </button>
+          <Show when={showConfigurationTab()}>
+            <button
+              type="button"
+              id="configuration-tab"
+              role="tab"
+              tabIndex={activeTab() === 'configuration' ? 0 : -1}
+              aria-selected={activeTab() === 'configuration'}
+              aria-controls="configuration-panel"
+              class={activeTab() === 'configuration' ? styles.activeTab : styles.tab}
+              onClick={() => selectTab('configuration')}
+            >
+              Configuration
+            </button>
+          </Show>
+          <Show when={showComposeTab()}>
+            <button
+              type="button"
+              id="compose-tab"
+              role="tab"
+              tabIndex={activeTab() === 'compose' ? 0 : -1}
+              aria-selected={activeTab() === 'compose'}
+              aria-controls="compose-panel"
+              class={activeTab() === 'compose' ? styles.activeTab : styles.tab}
+              onClick={() => selectTab('compose')}
+            >
+              Compose
+            </button>
+          </Show>
           <button
             type="button"
             id="logs-tab"
@@ -252,96 +294,92 @@ export function AppDetailsModal(props: AppDetailsModalProps): JSX.Element {
         </div>
         <div class={styles.tabContent}>
           <div
-            id="primary-panel"
-            class={styles.configurationPanel}
-            role="tabpanel"
-            aria-labelledby="primary-tab"
-            hidden={activeTab() !== 'primary'}
-          >
-            <Show when={activeTab() === 'primary'}>
-              <Show
-                when={props.container}
-                fallback={
-                  <AppOverviewPanel
-                    {...(props.app ? { app: props.app } : {})}
-                    {...(props.importedApp ? { importedApp: props.importedApp } : {})}
-                    containers={props.containers}
-                    pendingContainers={props.pendingContainers}
-                    dockerReachable={props.dockerReachable}
-                    busy={props.busy}
-                    {...(props.safeMode ? { safeMode: props.safeMode } : {})}
-                    {...(props.onRequestDisableSafeMode
-                      ? { onRequestDisableSafeMode: props.onRequestDisableSafeMode }
-                      : {})}
-                    actionError={props.actionError}
-                    actionNotice={props.actionNotice}
-                    {...(props.onStart ? { onStart: props.onStart } : {})}
-                    {...(props.onStop ? { onStop: props.onStop } : {})}
-                    {...(props.onRestart ? { onRestart: props.onRestart } : {})}
-                    {...(props.onUpdate ? { onUpdate: props.onUpdate } : {})}
-                    {...(props.onUpgradeMarketplace
-                      ? { onUpgradeMarketplace: props.onUpgradeMarketplace }
-                      : {})}
-                    {...(props.onDetach ? { onDetach: props.onDetach } : {})}
-                    {...(props.onCheckUpdates ? { onCheckUpdates: props.onCheckUpdates } : {})}
-                    {...(props.isCheckingUpdates
-                      ? { isCheckingUpdates: props.isCheckingUpdates }
-                      : {})}
-                    onDelete={props.onDelete}
-                    {...(props.onSaveConfiguration
-                      ? { onSaveConfiguration: props.onSaveConfiguration }
-                      : {})}
-                    onStartContainer={props.onStartContainer}
-                    onStopContainer={props.onStopContainer}
-                    onRestartContainer={props.onRestartContainer}
-                    onUpdateContainer={props.onUpdateContainer}
-                    onViewContainerLogs={handleViewContainerLogs}
-                  />
-                }
-              >
-                {(containerAccessor) => (
-                  <ContainerDetailsPanel
-                    container={containerAccessor()}
-                    pending={props.pendingContainers}
-                    dockerReachable={props.dockerReachable}
-                    {...(props.safeMode ? { safeMode: props.safeMode } : {})}
-                    {...(props.onRequestDisableSafeMode
-                      ? { onRequestDisableSafeMode: props.onRequestDisableSafeMode }
-                      : {})}
-                    actionError={props.actionError}
-                    onStart={props.onStartContainer}
-                    onStop={props.onStopContainer}
-                    onRestart={props.onRestartContainer}
-                    onUpdate={props.onUpdateContainer}
-                    onImport={(id) => props.onImportContainer?.(id)}
-                    {...(props.onPromoteSystemApp
-                      ? { onPromoteSystemApp: props.onPromoteSystemApp }
-                      : {})}
-                    onDelete={(target) => props.onDeleteContainer?.(target)}
-                  />
-                )}
-              </Show>
-            </Show>
-          </div>
-          <div
-            id="compose-panel"
+            id="details-panel"
             class={styles.logsTabPanel}
             role="tabpanel"
-            aria-labelledby="compose-tab"
-            hidden={activeTab() !== 'compose'}
+            aria-labelledby="details-tab"
+            hidden={activeTab() !== 'details'}
           >
-            <Show when={activeTab() === 'compose'}>
-              <AppComposePanel
-                kind={composeKind()}
-                identifier={composeIdentifier()}
+            <Show when={activeTab() === 'details'}>
+              <AppDetailsPanel
+                {...(props.app ? { app: props.app } : {})}
+                {...(props.importedApp ? { importedApp: props.importedApp } : {})}
+                {...(props.container ? { container: props.container } : {})}
+                containers={props.containers}
+                pendingContainers={props.pendingContainers}
+                dockerReachable={props.dockerReachable}
                 busy={props.busy}
+                {...(props.safeMode ? { safeMode: props.safeMode } : {})}
                 {...(props.onRequestDisableSafeMode
                   ? { onRequestDisableSafeMode: props.onRequestDisableSafeMode }
                   : {})}
-                onApplied={props.onComposeApplied}
+                actionError={props.actionError}
+                actionNotice={props.actionNotice}
+                {...(props.onStart ? { onStart: props.onStart } : {})}
+                {...(props.onStop ? { onStop: props.onStop } : {})}
+                {...(props.onRestart ? { onRestart: props.onRestart } : {})}
+                {...(props.onUpdate ? { onUpdate: props.onUpdate } : {})}
+                {...(props.onUpgradeMarketplace
+                  ? { onUpgradeMarketplace: props.onUpgradeMarketplace }
+                  : {})}
+                {...(props.onDetach ? { onDetach: props.onDetach } : {})}
+                {...(props.onCheckUpdates ? { onCheckUpdates: props.onCheckUpdates } : {})}
+                {...(props.isCheckingUpdates ? { isCheckingUpdates: props.isCheckingUpdates } : {})}
+                onDelete={props.onDelete}
+                onDeleteContainer={props.onDeleteContainer}
+                onImportContainer={props.onImportContainer}
+                {...(props.onPromoteSystemApp
+                  ? { onPromoteSystemApp: props.onPromoteSystemApp }
+                  : {})}
+                onStartContainer={props.onStartContainer}
+                onStopContainer={props.onStopContainer}
+                onRestartContainer={props.onRestartContainer}
+                onUpdateContainer={props.onUpdateContainer}
+                onViewContainerLogs={handleViewContainerLogs}
               />
             </Show>
           </div>
+          <Show when={showConfigurationTab()}>
+            <div
+              id="configuration-panel"
+              class={styles.configurationPanel}
+              role="tabpanel"
+              aria-labelledby="configuration-tab"
+              hidden={activeTab() !== 'configuration'}
+            >
+              <Show when={activeTab() === 'configuration'}>
+                <AppConfigurationPanel
+                  {...(props.app ? { app: props.app } : {})}
+                  {...(props.importedApp ? { importedApp: props.importedApp } : {})}
+                  busy={props.busy}
+                  {...(props.onSaveConfiguration
+                    ? { onSaveConfiguration: props.onSaveConfiguration }
+                    : {})}
+                />
+              </Show>
+            </div>
+          </Show>
+          <Show when={showComposeTab()}>
+            <div
+              id="compose-panel"
+              class={styles.logsTabPanel}
+              role="tabpanel"
+              aria-labelledby="compose-tab"
+              hidden={activeTab() !== 'compose'}
+            >
+              <Show when={activeTab() === 'compose'}>
+                <AppComposePanel
+                  kind={composeKind()}
+                  identifier={composeIdentifier()}
+                  busy={props.busy}
+                  {...(props.onRequestDisableSafeMode
+                    ? { onRequestDisableSafeMode: props.onRequestDisableSafeMode }
+                    : {})}
+                  onApplied={props.onComposeApplied}
+                />
+              </Show>
+            </div>
+          </Show>
           <div
             id="logs-panel"
             class={styles.logsTabPanel}
@@ -351,7 +389,7 @@ export function AppDetailsModal(props: AppDetailsModalProps): JSX.Element {
           >
             <Show when={activeTab() === 'logs'}>
               <Show
-                when={props.container?.()}
+                when={props.container?.() && props.containers().length === 1}
                 fallback={
                   <AppLogsPanel
                     appName={props.app?.().app_name}
@@ -366,7 +404,7 @@ export function AppDetailsModal(props: AppDetailsModalProps): JSX.Element {
                   />
                 }
               >
-                {(container) => <AppLogsPanel fixedContainerID={container().id} />}
+                <AppLogsPanel fixedContainerID={props.containers()[0]?.id ?? ''} />
               </Show>
             </Show>
           </div>

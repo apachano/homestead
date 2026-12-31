@@ -580,10 +580,12 @@ func (manager *Manager) ReadContainerCompose(ctx context.Context, id string) (st
 	if err != nil {
 		return "", "No accessible Compose file found for this container.", nil
 	}
+	isSystemCore := isCoreApplianceRole(labels) && labels["io.appliance.managed"] == "true"
+	isSystemInfra := labels["com.docker.compose.project"] == "homestead"
 	var builder strings.Builder
 	remaining := int64(maxComposeBytes)
 	for index, file := range files {
-		if manager.isInsideHomesteadDataDir(file) {
+		if manager.isInsideHomesteadDataDir(file) && !(isSystemCore && manager.isInsideHomesteadSubdir(file, "core")) {
 			return "", "Compose file is inside Homestead's managed data directory.", nil
 		}
 		source, openErr := os.Open(file)
@@ -606,6 +608,9 @@ func (manager *Manager) ReadContainerCompose(ctx context.Context, id string) (st
 		}
 		builder.Write(data)
 		remaining -= int64(len(data))
+	}
+	if isSystemCore || isSystemInfra {
+		return builder.String(), "System container — read-only view of the managed docker-compose.yml.", nil
 	}
 	return builder.String(), "External container — edit the original file on disk", nil
 }
@@ -806,8 +811,8 @@ func isSafePathSegment(name string) bool {
 		!strings.ContainsAny(name, `/\`) && filepath.Base(name) == name
 }
 
-// isInsideHomesteadDataDir reports whether file resides under Homestead's managed apps or imports trees.
-func (manager *Manager) isInsideHomesteadDataDir(file string) bool {
+// isInsideHomesteadSubdir reports whether file resides under <DataDir>/<subDir>.
+func (manager *Manager) isInsideHomesteadSubdir(file, subDir string) bool {
 	if manager.cfg.DataDir == "" {
 		return false
 	}
@@ -815,13 +820,18 @@ func (manager *Manager) isInsideHomesteadDataDir(file string) bool {
 	if err != nil {
 		return false
 	}
+	root, rootErr := canonicalPath(filepath.Join(manager.cfg.DataDir, subDir))
+	if rootErr != nil {
+		return false
+	}
+	rel, relErr := filepath.Rel(root, target)
+	return relErr == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator))
+}
+
+// isInsideHomesteadDataDir reports whether file resides under Homestead's managed data trees.
+func (manager *Manager) isInsideHomesteadDataDir(file string) bool {
 	for _, sub := range []string{"apps", "imports", "core", "backups"} {
-		root, rootErr := canonicalPath(filepath.Join(manager.cfg.DataDir, sub))
-		if rootErr != nil {
-			continue
-		}
-		rel, relErr := filepath.Rel(root, target)
-		if relErr == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+		if manager.isInsideHomesteadSubdir(file, sub) {
 			return true
 		}
 	}

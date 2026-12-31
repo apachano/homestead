@@ -221,6 +221,7 @@ describe('application lifecycle controls', () => {
     });
     expect(screen.queryByRole('button', { name: 'Start' })).toBeNull();
     expect((screen.getByRole('button', { name: 'Stop' }) as HTMLButtonElement).disabled).toBe(true);
+    await fireEvent.click(screen.getByRole('tab', { name: 'Configuration' }));
     expect(
       (screen.getByRole('textbox', { name: 'Local address' }) as HTMLInputElement).disabled,
     ).toBe(true);
@@ -247,6 +248,7 @@ describe('application lifecycle controls', () => {
     expect((screen.getByRole('button', { name: 'Delete' }) as HTMLButtonElement).disabled).toBe(
       true,
     );
+    await fireEvent.click(screen.getByRole('tab', { name: 'Configuration' }));
     expect(
       (screen.getByRole('textbox', { name: 'Local address' }) as HTMLInputElement).disabled,
     ).toBe(true);
@@ -265,6 +267,7 @@ describe('application lifecycle controls', () => {
     expect((screen.getByRole('button', { name: 'Delete' }) as HTMLButtonElement).disabled).toBe(
       false,
     );
+    await fireEvent.click(screen.getByRole('tab', { name: 'Configuration' }));
     expect(screen.queryByRole('button', { name: 'Save configuration' })).toBeNull();
     await fireEvent.input(screen.getByRole('textbox', { name: 'Local address' }), {
       target: { value: 'media-library' },
@@ -837,7 +840,13 @@ describe('application lifecycle controls', () => {
     ).toHaveLength(1);
   });
 
-  it('lists app containers in Configuration tab, restarts app, and edits Compose', async () => {
+  it('lists app containers in Details tab, restarts app, and edits Compose', async () => {
+    authApi.getCoreStatus.mockResolvedValue({
+      safe_mode: false,
+      core_proxy: { enabled: true, sso_enabled: false, decoupled: false },
+      auth: { initialized: true, require_auth: false },
+      drift_detected: false,
+    });
     api.getContainers.mockResolvedValue([
       {
         id: '111111111111',
@@ -877,7 +886,7 @@ describe('application lifecycle controls', () => {
       ),
     );
 
-    fireEvent.click(within(dialog).getByRole('tab', { name: 'Configuration' }));
+    fireEvent.click(within(dialog).getByRole('tab', { name: 'Details' }));
     fireEvent.click(within(dialog).getByRole('button', { name: 'Restart' }));
     await waitFor(() => expect(api.restartApp).toHaveBeenCalledWith('media'));
   });
@@ -938,16 +947,29 @@ describe('application lifecycle controls', () => {
   });
 
   it('supports roving tabIndex and arrow/home/end keyboard navigation in AppDetailsModal', async () => {
+    authApi.getCoreStatus.mockResolvedValue({
+      safe_mode: false,
+      core_proxy: { enabled: true, sso_enabled: false, decoupled: false },
+      auth: { initialized: true, require_auth: false },
+      drift_detected: false,
+    });
     render(() => <App />);
     fireEvent.click(await screen.findByRole('button', { name: 'View media details' }));
     const dialog = await screen.findByRole('dialog', { name: 'media' });
+    const detailsTab = within(dialog).getByRole('tab', { name: 'Details' });
     const configTab = within(dialog).getByRole('tab', { name: 'Configuration' });
     const composeTab = within(dialog).getByRole('tab', { name: 'Compose' });
     const logsTab = within(dialog).getByRole('tab', { name: 'Logs' });
 
-    expect(configTab.tabIndex).toBe(0);
+    expect(detailsTab.tabIndex).toBe(0);
+    expect(configTab.tabIndex).toBe(-1);
     expect(composeTab.tabIndex).toBe(-1);
     expect(logsTab.tabIndex).toBe(-1);
+
+    fireEvent.keyDown(detailsTab, { key: 'ArrowRight' });
+    expect(configTab.getAttribute('aria-selected')).toBe('true');
+    expect(configTab.tabIndex).toBe(0);
+    expect(document.activeElement).toBe(configTab);
 
     fireEvent.keyDown(configTab, { key: 'ArrowRight' });
     expect(composeTab.getAttribute('aria-selected')).toBe('true');
@@ -959,11 +981,17 @@ describe('application lifecycle controls', () => {
     expect(document.activeElement).toBe(logsTab);
 
     fireEvent.keyDown(logsTab, { key: 'Home' });
-    expect(configTab.getAttribute('aria-selected')).toBe('true');
-    expect(document.activeElement).toBe(configTab);
+    expect(detailsTab.getAttribute('aria-selected')).toBe('true');
+    expect(document.activeElement).toBe(detailsTab);
   });
 
   it('uses the unified modal for unmanaged containers (Details, Compose, Logs) and jumps from app container row', async () => {
+    authApi.getCoreStatus.mockResolvedValue({
+      safe_mode: false,
+      core_proxy: { enabled: true, sso_enabled: false, decoupled: false },
+      auth: { initialized: true, require_auth: false },
+      drift_detected: false,
+    });
     api.getContainers.mockResolvedValue([
       {
         id: '111111111111',
@@ -1094,18 +1122,15 @@ describe('application lifecycle controls', () => {
     expect(screen.queryByRole('button', { name: 'Import pantry-web' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Delete pantry-web' })).toBeNull();
 
-    fireEvent.click(screen.getByRole('button', { name: 'View pantry-db details' }));
-    const dbModal = await screen.findByRole('dialog', { name: 'pantry-db' });
-    const disabledBtn = within(dbModal).getByRole('button', {
+    fireEvent.click(screen.getByRole('button', { name: 'View pantry details' }));
+    const pantryModal = await screen.findByRole('dialog', { name: 'pantry' });
+    const disabledBtn = within(pantryModal).getByRole('button', {
       name: 'Update pantry-db',
     }) as HTMLButtonElement;
     expect(disabledBtn.disabled).toBe(true);
     expect(disabledBtn.getAttribute('title')).toBe('Image is pinned by SHA-256 digest');
-    fireEvent.click(within(dbModal).getByRole('button', { name: 'Close' }));
 
-    fireEvent.click(screen.getByRole('button', { name: 'View pantry-web details' }));
-    const webModal = await screen.findByRole('dialog', { name: 'pantry-web' });
-    fireEvent.click(within(webModal).getByRole('button', { name: 'Update pantry-web' }));
+    fireEvent.click(within(pantryModal).getByRole('button', { name: 'Update pantry-web' }));
     const confirmModal = await screen.findByRole('dialog', {
       name: 'Update container pantry-web?',
     });
@@ -1121,7 +1146,7 @@ describe('application lifecycle controls', () => {
         name: 'updating-web',
         image: 'busybox:latest',
         app_name: '',
-        project_name: 'pantry',
+        project_name: 'pantry-updating',
         origin: 'foreign' as const,
         status: 'running' as const,
         update_in_progress: true,
@@ -1136,7 +1161,7 @@ describe('application lifecycle controls', () => {
         name: 'stopped-web',
         image: 'busybox:latest',
         app_name: '',
-        project_name: 'pantry',
+        project_name: 'pantry-stopped',
         origin: 'foreign' as const,
         status: 'exited' as const,
         can_import: false,
@@ -1155,7 +1180,9 @@ describe('application lifecycle controls', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'View updating-web details' }));
     const modal = await screen.findByRole('dialog', { name: 'updating-web' });
-    expect(within(modal).getByText('updating').className).toContain('statusPillUpdating');
+    const updatingPills = within(modal).getAllByText('updating');
+    expect(updatingPills.length).toBeGreaterThanOrEqual(1);
+    expect(updatingPills.every((pill) => pill.className.includes('statusPillUpdating'))).toBe(true);
   });
 
   it('shows Marketplace upgrade badge, confirms upgrade, and migrates to Managed inline', async () => {
@@ -1351,6 +1378,12 @@ describe('application lifecycle controls', () => {
   });
 
   it('supports direct URL deep links for Settings categories and app tabs', async () => {
+    authApi.getCoreStatus.mockResolvedValue({
+      safe_mode: false,
+      core_proxy: { enabled: true, sso_enabled: false, decoupled: false },
+      auth: { initialized: true, require_auth: false },
+      drift_detected: false,
+    });
     window.history.replaceState(null, '', '/settings/updates');
     render(() => <App />);
     expect(await screen.findByRole('heading', { name: 'Updates' })).toBeTruthy();
@@ -1495,7 +1528,7 @@ describe('application lifecycle controls', () => {
     expect(await screen.findByText(/rolled back/i)).toBeTruthy();
   });
 
-  it('groups core containers into Core Services card when Safe Mode is on and ungroups when off', async () => {
+  it('shows individual System cards for socket proxy, caddy, and rauthy regardless of Safe Mode', async () => {
     api.getContainers.mockResolvedValue([
       {
         id: '111111111111',
@@ -1542,38 +1575,21 @@ describe('application lifecycle controls', () => {
     ]);
 
     render(() => <App />);
-    const coreButton = await screen.findByRole('button', { name: 'View Core Services details' });
-    expect(screen.getByText('2/2 running')).toBeTruthy();
-    expect(screen.queryByRole('button', { name: 'View homestead-caddy details' })).toBeNull();
-    expect(screen.getByRole('button', { name: 'View rauthy details' })).toBeTruthy();
-    expect(
-      screen.getByRole('link', { name: /rauthy\.local\/auth\/v1\/admin/ }).getAttribute('href'),
-    ).toBe('https://rauthy.local/auth/v1/admin');
-
-    fireEvent.click(coreButton);
-    const dialog = await screen.findByRole('dialog', { name: 'Core Services' });
-    expect(within(dialog).getByText('System · Docker API proxy')).toBeTruthy();
-    expect(within(dialog).getByText('Core Proxy · Local HTTPS')).toBeTruthy();
-
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Security & Core settings →' }));
-    expect(window.location.pathname).toBe('/settings/security');
-    cleanup();
-
-    authApi.getCoreStatus.mockResolvedValue({
-      safe_mode: false,
-      core_proxy: { enabled: true, sso_enabled: true, decoupled: false },
-      auth: { initialized: true, require_auth: false },
-      drift_detected: false,
-    });
-    window.history.replaceState(null, '', '/');
-    render(() => <App />);
     await screen.findByRole('button', { name: 'View homestead-caddy details' });
     const systemSection = screen.getByRole('region', { name: 'System' });
+    expect(
+      within(systemSection).getByRole('button', {
+        name: 'View homestead-docker-socket-proxy-1 details',
+      }),
+    ).toBeTruthy();
     expect(
       within(systemSection).getByRole('button', { name: 'View homestead-caddy details' }),
     ).toBeTruthy();
     expect(within(systemSection).getByRole('button', { name: 'View rauthy details' })).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'View Core Services details' })).toBeNull();
+    expect(
+      screen.getByRole('link', { name: /rauthy\.local\/auth\/v1\/admin/ }).getAttribute('href'),
+    ).toBe('https://rauthy.local/auth/v1/admin');
   });
 
   it('does not hide System caddy or rauthy containers when custom apps share those names', async () => {

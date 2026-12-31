@@ -936,6 +936,73 @@ func TestContainerDetailsAndCompose(t *testing.T) {
 			t.Fatalf("expected blank Compose with reason, got (%q, %q, %v)", content, reason, err)
 		}
 	})
+
+	t.Run("returns read-only Compose for managed core system apps only", func(t *testing.T) {
+		dataDir := t.TempDir()
+		coreDir := filepath.Join(dataDir, "core")
+		appDir := filepath.Join(dataDir, "apps", "demo")
+		if err := os.MkdirAll(coreDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(appDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		coreCompose := filepath.Join(coreDir, "docker-compose.yml")
+		coreYAML := "services:\n  caddy:\n    image: caddy:2.10-alpine\n"
+		appCompose := filepath.Join(appDir, "docker-compose.yml")
+		if err := os.WriteFile(coreCompose, []byte(coreYAML), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(appCompose, []byte("services:\n  demo:\n    image: nginx\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		makeManager := func(labels map[string]string) *Manager {
+			raw, err := json.Marshal(labels)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return &Manager{
+				cfg: config.Config{DataDir: dataDir, DockerHost: "tcp://127.0.0.1:2375"},
+				runner: &fakeCommandRunner{output: func(context.Context, commandRequest) ([]byte, error) {
+					return raw, nil
+				}},
+			}
+		}
+		coreManager := makeManager(map[string]string{
+			"com.docker.compose.project":              "core",
+			"com.docker.compose.project.working_dir":  coreDir,
+			"com.docker.compose.project.config_files": coreCompose,
+			"com.docker.compose.service":              "caddy",
+			"io.appliance.managed":                    "true",
+			"io.appliance.role":                       "core-proxy",
+		})
+		got, reason, err := coreManager.ReadContainerCompose(context.Background(), "a1b2c3d4e5f6")
+		if err != nil || got != coreYAML || !strings.Contains(reason, "System container") {
+			t.Fatalf("core ReadContainerCompose = (%q, %q, %v)", got, reason, err)
+		}
+		foreignManager := makeManager(map[string]string{
+			"com.docker.compose.project":              "foreign",
+			"com.docker.compose.project.working_dir":  coreDir,
+			"com.docker.compose.project.config_files": coreCompose,
+			"com.docker.compose.service":              "caddy",
+		})
+		got, _, err = foreignManager.ReadContainerCompose(context.Background(), "a1b2c3d4e5f6")
+		if err != nil || got != "" {
+			t.Fatalf("expected foreign access to core Compose to be blocked, got (%q, %v)", got, err)
+		}
+		spoofManager := makeManager(map[string]string{
+			"com.docker.compose.project":              "homestead-demo",
+			"com.docker.compose.project.working_dir":  appDir,
+			"com.docker.compose.project.config_files": appCompose,
+			"com.docker.compose.service":              "demo",
+			"io.appliance.managed":                    "true",
+			"io.appliance.role":                       "core-proxy",
+		})
+		got, _, err = spoofManager.ReadContainerCompose(context.Background(), "a1b2c3d4e5f6")
+		if err != nil || got != "" {
+			t.Fatalf("expected spoofed core label access to apps/ Compose to be blocked, got (%q, %v)", got, err)
+		}
+	})
 }
 
 func TestApplianceManagedLabelAndSafeModeDeleteProtection(t *testing.T) {
