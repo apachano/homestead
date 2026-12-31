@@ -314,8 +314,8 @@ func (router *Router) handleAuthSetup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	lifecycleCtx, cancel := coreLifecycleContext(r)
-	defer cancel()
+	prevSafeMode := router.state.Snapshot().Settings.SafeMode
+	var ssoBootstrapError string
 	if req.SafeMode != nil {
 		if _, setErr := router.state.UpdateSettings(system.SettingsPatch{SafeMode: &targetSafeMode}); setErr != nil {
 			slog.Warn("could not persist setup safe_mode choice", "error", setErr)
@@ -331,21 +331,31 @@ func (router *Router) handleAuthSetup(w http.ResponseWriter, r *http.Request) {
 			if targetProvider == system.AuthProviderRauthy {
 				reconcileNext.AuthProvider = prevCore.AuthProvider
 			}
-			if recErr := router.reconcileCoreModes(lifecycleCtx, prevCore, reconcileNext, "", ""); recErr != nil {
+			proxyCtx, proxyCancel := coreLifecycleContext(r)
+			recErr := router.reconcileCoreModes(proxyCtx, prevCore, reconcileNext, "", "")
+			proxyCancel()
+			if recErr != nil {
 				slog.Warn("could not reconcile core services after setup mode choices", "error", recErr)
+				_, _ = router.state.UpdateCoreProxy(coreProxyRestorePatch(prevCore))
+				_, _ = router.state.UpdateSettings(system.SettingsPatch{SafeMode: &prevSafeMode})
+				ssoBootstrapError = "Caddy failed to start during setup; restored previous proxy mode — retry in Settings -> Security & Core"
 			}
 		}
 	}
-	var ssoBootstrapError string
-	if targetProvider == system.AuthProviderRauthy {
+	if targetProvider == system.AuthProviderRauthy && ssoBootstrapError == "" {
 		if ctrl, hasCtrl := router.coreManager.(ssoController); hasCtrl {
 			bootstrapHash, hashErr := auth.HashPassword(req.Password)
 			if hashErr != nil {
 				slog.Warn("could not hash Rauthy bootstrap password", "error", hashErr)
 				ssoBootstrapError = "could not prepare SSO bootstrap credentials; check server logs"
-			} else if err := ctrl.EnableSSO(lifecycleCtx, req.Email, bootstrapHash); err != nil {
-				slog.Warn("could not start Rauthy after setup", "error", err)
-				ssoBootstrapError = "Rauthy failed to start during setup; sign in with your recovery code and retry in Settings -> Security & Core"
+			} else {
+				ssoCtx, ssoCancel := coreLifecycleContext(r)
+				ssoErr := ctrl.EnableSSO(ssoCtx, req.Email, bootstrapHash)
+				ssoCancel()
+				if ssoErr != nil {
+					slog.Warn("could not start Rauthy after setup", "error", ssoErr)
+					ssoBootstrapError = "Rauthy failed to start during setup; sign in with your recovery code and retry in Settings -> Security & Core"
+				}
 			}
 		}
 	}
