@@ -1285,10 +1285,12 @@ function HomesteadApp(): JSX.Element {
 
                 <Show when={marketplaceApps().length > 0}>
                   <section class={styles.modeSection} aria-labelledby="section-marketplace">
-                    <header class={styles.modeSectionHeader}>
-                      <h2 id="section-marketplace">Marketplace</h2>
-                      <span class={styles.modeSectionHint}>
-                        Curated apps managed by the catalog
+                    <header class={sharedStyles.sectionHeader}>
+                      <h2 id="section-marketplace" class={sharedStyles.sectionTitle}>
+                        Marketplace
+                      </h2>
+                      <span class={sharedStyles.sectionHint}>
+                        Curated apps from the marketplace
                       </span>
                     </header>
                     <div class={styles.grid}>
@@ -1364,9 +1366,13 @@ function HomesteadApp(): JSX.Element {
                 </Show>
 
                 <section class={styles.modeSection} aria-labelledby="section-managed">
-                  <header class={styles.modeSectionHeader}>
-                    <h2 id="section-managed">Managed</h2>
-                    <span class={styles.modeSectionHint}>Custom, imported, and migrated apps</span>
+                  <header class={sharedStyles.sectionHeader}>
+                    <h2 id="section-managed" class={sharedStyles.sectionTitle}>
+                      Managed
+                    </h2>
+                    <span class={sharedStyles.sectionHint}>
+                      Custom, imported, and migrated apps
+                    </span>
                   </header>
                   <div class={styles.grid}>
                     <For each={managedApps()}>
@@ -1488,9 +1494,11 @@ function HomesteadApp(): JSX.Element {
                   }
                 >
                   <section class={styles.modeSection} aria-labelledby="section-system">
-                    <header class={styles.modeSectionHeader}>
-                      <h2 id="section-system">System</h2>
-                      <span class={styles.modeSectionHint}>
+                    <header class={sharedStyles.sectionHeader}>
+                      <h2 id="section-system" class={sharedStyles.sectionTitle}>
+                        System
+                      </h2>
+                      <span class={sharedStyles.sectionHint}>
                         Core Homestead infrastructure
                         {safeMode() ? ' (locked by Safe Mode)' : ''}
                       </span>

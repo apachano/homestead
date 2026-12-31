@@ -2,6 +2,7 @@ import { For, Show, type Accessor, type JSX } from 'solid-js';
 
 import appStyles from '@/App.module.css';
 import { UpdateStatusPill } from '@/components/UpdateStatusPill';
+import { sharedStyles } from '@/styles/sharedStyles';
 import type { ContainerOperation, ContainerTelemetry } from '@/types/containerTypes';
 
 import styles from './ContainerInventory.module.css';
@@ -38,8 +39,13 @@ export function ContainerInventory(props: ContainerInventoryProps): JSX.Element 
   return (
     <Show when={visibleContainers().length > 0}>
       <section class={styles.section} aria-labelledby="container-inventory-title">
-        <header class={styles.header}>
-          <h2 id="container-inventory-title">Foreign</h2>
+        <header class={sharedStyles.sectionHeader}>
+          <h2 id="container-inventory-title" class={sharedStyles.sectionTitle}>
+            Foreign
+          </h2>
+          <span class={sharedStyles.sectionHint}>
+            Existing Docker containers not managed by Homestead
+          </span>
         </header>
         <div class={appStyles.grid}>
           <For each={visibleContainers()}>

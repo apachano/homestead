@@ -81,21 +81,6 @@
   justify-content: flex-end;
   margin-bottom: var(--space-md);
 }
-.modeSectionHeader {
-  display: flex;
-  align-items: baseline;
-  gap: var(--space-sm);
-  margin-bottom: var(--space-md);
-}
-.modeSectionHeader h2 {
-  margin: 0;
-  font-size: 1.1rem;
-  font-weight: 700;
-}
-.modeSectionHint {
-  color: var(--color-muted);
-  font-size: 0.85rem;
-}
 .card {
   background: var(--color-panel);
   border: 1px solid var(--color-border);

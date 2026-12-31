@@ -16,4 +16,7 @@ export const sharedStyles = {
   calloutDanger: styles.calloutDanger,
   calloutInfo: styles.calloutInfo,
   fieldError: styles.fieldError,
+  sectionHeader: styles.sectionHeader,
+  sectionTitle: styles.sectionTitle,
+  sectionHint: styles.sectionHint,
 } as const;

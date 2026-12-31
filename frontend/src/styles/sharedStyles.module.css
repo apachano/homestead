@@ -132,3 +132,22 @@
   color: var(--color-danger);
   font-size: 0.85rem;
 }
+
+.sectionHeader {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: var(--space-sm);
+  margin-bottom: var(--space-md);
+}
+
+.sectionTitle {
+  margin: 0;
+  font-size: 1.1rem;
+  font-weight: 700;
+}
+
+.sectionHint {
+  color: var(--color-muted);
+  font-size: 0.85rem;
+}
