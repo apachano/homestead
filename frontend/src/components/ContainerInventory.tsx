@@ -50,9 +50,7 @@ export function ContainerInventory(props: ContainerInventoryProps): JSX.Element 
     <Show when={props.containers().length > 0}>
       <section class={styles.section} aria-labelledby="container-inventory-title">
         <header class={styles.header}>
-          <h2 id="container-inventory-title">
-            Containers from Homestead and other Docker projects
-          </h2>
+          <h2 id="container-inventory-title">Foreign</h2>
           <div class={styles.headerControls}>
             <Show when={managedCount() > 0}>
               <label class={styles.toggleLabel}>

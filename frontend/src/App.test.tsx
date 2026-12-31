@@ -503,7 +503,7 @@ describe('application lifecycle controls', () => {
 
     render(() => <App />);
     expect(await screen.findByText('outside-web')).toBeTruthy();
-    expect(screen.getByText('Foreign')).toBeTruthy();
+    expect(screen.getByRole('heading', { name: 'Foreign' })).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Stop outside-web' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Restart outside-web' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Logs for outside-web' })).toBeNull();
@@ -694,7 +694,7 @@ describe('application lifecycle controls', () => {
 
     expect(
       screen.queryByRole('heading', {
-        name: 'Containers from Homestead and other Docker projects',
+        name: 'Foreign',
       }),
     ).toBeNull();
     expect(screen.queryByText('No Docker containers found.')).toBeNull();
@@ -752,7 +752,7 @@ describe('application lifecycle controls', () => {
     expect(await screen.findByRole('button', { name: 'View alpha details' })).toBeTruthy();
 
     const inventory = screen.getByRole('region', {
-      name: 'Containers from Homestead and other Docker projects',
+      name: 'Foreign',
     });
     const appNames = screen
       .getAllByRole('button', { name: /^View .* details$/ })
@@ -1341,7 +1341,7 @@ describe('application lifecycle controls', () => {
 
     await waitFor(() => expect(screen.getByText('Managed (Imported)')).toBeTruthy());
     const inventory = screen.getByRole('region', {
-      name: 'Containers from Homestead and other Docker projects',
+      name: 'Foreign',
     });
     expect(within(inventory).queryByRole('button', { name: 'View pantry-web details' })).toBeNull();
     expect(
@@ -1570,7 +1570,11 @@ describe('application lifecycle controls', () => {
     window.history.replaceState(null, '', '/');
     render(() => <App />);
     await screen.findByRole('button', { name: 'View homestead-caddy details' });
-    expect(screen.getByRole('button', { name: 'View rauthy details' })).toBeTruthy();
+    const systemSection = screen.getByRole('region', { name: 'System' });
+    expect(
+      within(systemSection).getByRole('button', { name: 'View homestead-caddy details' }),
+    ).toBeTruthy();
+    expect(within(systemSection).getByRole('button', { name: 'View rauthy details' })).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'View Core Services details' })).toBeNull();
   });
 });
