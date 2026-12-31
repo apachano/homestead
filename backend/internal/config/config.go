@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -65,7 +66,10 @@ type Config struct {
 	UpdateManifestURL   string
 	UpdateCheckInterval time.Duration
 	UpdaterSocket       string
+	LocalSuffix         string
 }
+
+var localSuffixPattern = regexp.MustCompile(`^-[a-z0-9](?:[a-z0-9-]{0,14}[a-z0-9])?$`)
 
 // Load reads environment configuration once at startup.
 func Load() (Config, error) {
@@ -83,6 +87,10 @@ func Load() (Config, error) {
 		UpdateChannel:     envOrDefault("HOMESTEAD_UPDATE_CHANNEL", "stable"),
 		UpdateManifestURL: os.Getenv("HOMESTEAD_UPDATE_MANIFEST_URL"),
 		UpdaterSocket:     envOrDefault("HOMESTEAD_UPDATER_SOCKET", DefaultUpdaterSocket),
+		LocalSuffix:       strings.ToLower(strings.TrimSpace(os.Getenv("HOMESTEAD_LOCAL_SUFFIX"))),
+	}
+	if cfg.LocalSuffix != "" && !localSuffixPattern.MatchString(cfg.LocalSuffix) {
+		return Config{}, fmt.Errorf("invalid HOMESTEAD_LOCAL_SUFFIX %q: must start with '-' and use lowercase alphanumeric/hyphen characters (max 16 chars)", cfg.LocalSuffix)
 	}
 	mdnsEnabled, err := parseBoolDefault(os.Getenv("HOMESTEAD_MDNS_ENABLED"), true)
 	if err != nil {

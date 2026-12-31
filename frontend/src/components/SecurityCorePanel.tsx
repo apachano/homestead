@@ -943,7 +943,7 @@ export function SecurityCorePanel(props: SecurityCorePanelProps): JSX.Element {
                     <div class={styles.actions}>
                       <a
                         class={sharedStyles.primaryAction}
-                        href="https://rauthy.local/auth/v1/admin"
+                        href={status().sso_admin_url || 'https://rauthy.local/auth/v1/admin'}
                         target="_blank"
                         rel="noreferrer"
                       >

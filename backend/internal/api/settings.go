@@ -158,7 +158,7 @@ func (router *Router) handlePatchSettings(w http.ResponseWriter, r *http.Request
 func (router *Router) buildSettingsResponse(ctx context.Context) settingsResponse {
 	state := router.state.Snapshot()
 	info := buildinfo.Current()
-	hostnames := buildHostnames(state)
+	hostnames := buildHostnames(state, router.cfg.LocalSuffix)
 
 	adminInterfaces := make([]string, len(router.cfg.AdminInterfaces))
 	copy(adminInterfaces, router.cfg.AdminInterfaces)
@@ -222,15 +222,19 @@ func (router *Router) buildSettingsResponse(ctx context.Context) settingsRespons
 }
 
 // buildHostnames returns the active local hostnames derived from persisted server and app state.
-func buildHostnames(state system.State) []string {
+func buildHostnames(state system.State, localSuffix ...string) []string {
+	suffix := ""
+	if len(localSuffix) > 0 {
+		suffix = localSuffix[0]
+	}
 	serverName := state.ServerName
 	if serverName == "" {
 		serverName = system.DefaultServerName
 	}
 	hostnames := make([]string, 0, len(state.Apps)+1)
-	hostnames = append(hostnames, serverName+".local")
+	hostnames = append(hostnames, system.ApplyLocalSuffix(serverName, suffix)+".local")
 	for _, app := range state.Apps {
-		hostnames = append(hostnames, app.Domain+".local")
+		hostnames = append(hostnames, system.ApplyLocalSuffix(app.Domain, suffix)+".local")
 	}
 	return hostnames
 }

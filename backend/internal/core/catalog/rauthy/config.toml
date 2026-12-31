@@ -2,7 +2,7 @@
 listen_address = '127.0.0.1'
 port_http = 9091
 scheme = 'http'
-pub_url = 'rauthy.local'
+pub_url = '${HOMESTEAD_SSO_HOST}.local'
 proxy_mode = true
 trusted_proxies = ['127.0.0.1/32']
 
@@ -25,9 +25,9 @@ cookie_mode = 'host'
 cookie_set_path = true
 
 [webauthn]
-rp_id = 'rauthy.local'
+rp_id = '${HOMESTEAD_SSO_HOST}.local'
 rp_name = 'Homestead'
-rp_origin = 'https://rauthy.local:443'
+rp_origin = 'https://${HOMESTEAD_SSO_HOST}.local:443'
 
 [bootstrap]
 admin_email = '${HOMESTEAD_BOOTSTRAP_EMAIL}'

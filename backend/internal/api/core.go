@@ -79,6 +79,8 @@ type coreStatusResponse struct {
 	CoreProxy     system.CoreProxySettings `json:"core_proxy"`
 	Auth          system.AuthSettings      `json:"auth"`
 	DriftDetected bool                     `json:"drift_detected"`
+	SSOAdminURL   string                   `json:"sso_admin_url,omitempty"`
+	SSOAccountURL string                   `json:"sso_account_url,omitempty"`
 }
 
 // coreDecoupleRequest carries an optional reason when decoupling the managed core stack.
@@ -103,12 +105,18 @@ type updateCoreModesRequest struct {
 // buildCoreStatusResponse snapshots persisted Safe Mode, redacted core proxy, and auth bootstrap fields.
 func (router *Router) buildCoreStatusResponse() coreStatusResponse {
 	state := router.state.Snapshot()
-	return coreStatusResponse{
+	resp := coreStatusResponse{
 		SafeMode:      state.Settings.SafeMode,
 		CoreProxy:     state.Settings.CoreProxy.Redacted(),
 		Auth:          state.Settings.Auth,
 		DriftDetected: router.detectCoreDrift(state.Settings.CoreProxy),
 	}
+	if resp.CoreProxy.AuthProvider == system.AuthProviderRauthy {
+		ssoHost := system.ApplyLocalSuffix(system.AuthProviderRauthy, router.cfg.LocalSuffix)
+		resp.SSOAdminURL = "https://" + ssoHost + ".local/auth/v1/admin"
+		resp.SSOAccountURL = "https://" + ssoHost + ".local/auth/v1/account"
+	}
+	return resp
 }
 
 // handleCoreStatus returns the current Safe Mode, managed proxy, and auth bootstrap state.

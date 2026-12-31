@@ -138,7 +138,8 @@ func (router *Router) resolveOIDCConfig(ctx context.Context) (oidcRuntimeConfig,
 			return oidcRuntimeConfig{}, fmt.Errorf("Rauthy SSO manifest is unavailable")
 		}
 		sso := manifest.Provides.SSO
-		issuer := strings.TrimRight(strings.TrimSpace(sso.IssuerURL), "/")
+		ssoHost := system.ApplyLocalSuffix(system.AuthProviderRauthy, router.cfg.LocalSuffix)
+		issuer := "https://" + ssoHost + ".local/auth/v1"
 		internalBase := strings.TrimRight(strings.TrimSpace(sso.InternalBaseURL), "/")
 		if internalBase == "" {
 			internalBase = issuer
@@ -237,7 +238,7 @@ func (router *Router) oidcCallbackURL(r *http.Request) string {
 		if serverName == "" {
 			serverName = system.DefaultServerName
 		}
-		host = serverName + ".local"
+		host = system.ApplyLocalSuffix(serverName, router.cfg.LocalSuffix) + ".local"
 	}
 	return scheme + "://" + host + "/api/auth/oidc/callback"
 }

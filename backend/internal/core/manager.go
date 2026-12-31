@@ -155,7 +155,7 @@ func (m *Manager) WriteFiles(state system.State) (string, error) {
 			return "", fmt.Errorf("create core proxy dir %s: %w", sub, err)
 		}
 	}
-	caddyfile := []byte(RenderCaddyfile(state, m.cfg.APIAddr))
+	caddyfile := []byte(RenderCaddyfile(state, m.cfg.APIAddr, m.cfg.LocalSuffix))
 	if err := writeFileAtomic(CaddyfilePath(m.cfg.DataDir), caddyfile, 0o644); err != nil {
 		return "", fmt.Errorf("write Caddyfile: %w", err)
 	}
@@ -163,7 +163,10 @@ func (m *Manager) WriteFiles(state system.State) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if _, err := PrepareCoreApp(dir, manifest, state.ServerName, nil); err != nil {
+	serverHost := system.ApplyLocalSuffix(state.ServerName, m.cfg.LocalSuffix)
+	if _, err := PrepareCoreApp(dir, manifest, serverHost, map[string]string{
+		"HOMESTEAD_DOMAIN": serverHost + ".local",
+	}); err != nil {
 		return "", err
 	}
 	return system.HashManagedConfig(caddyfile), nil
@@ -204,7 +207,7 @@ func (m *Manager) Enable(ctx context.Context) error {
 	// Reload via Caddy's loopback admin API so already-running containers pick up
 	// atomically replaced Caddyfiles without relying on docker exec or inode replacement.
 	if m.reloadConfig != nil {
-		caddyfile := []byte(RenderCaddyfile(snap, m.cfg.APIAddr))
+		caddyfile := []byte(RenderCaddyfile(snap, m.cfg.APIAddr, m.cfg.LocalSuffix))
 		if err := m.reloadConfig(ctx, caddyfile); err != nil {
 			rollback()
 			return fmt.Errorf("Caddy failed config reload (restored built-in proxy): %w", err)
@@ -332,12 +335,20 @@ func (m *Manager) EnableSSO(ctx context.Context, bootstrapEmail, bootstrapPasswo
 		pwLine = "password_argon2id = '" + trimmedHash + "'"
 	}
 	// Preserve an already-provisioned config.toml during restart reconciliation so custom
-	// bootstrap emails and password settings are never overwritten with empty defaults.
+	// bootstrap emails and password settings are never overwritten with empty defaults, unless
+	// HOMESTEAD_LOCAL_SUFFIX changed the target SSO hostname.
+	serverHost := system.ApplyLocalSuffix(snap.ServerName, m.cfg.LocalSuffix)
+	ssoHost := system.ApplyLocalSuffix(ssoAppID, m.cfg.LocalSuffix)
 	var skipExisting map[string]bool
 	if strings.TrimSpace(bootstrapEmail) == "" && trimmedHash == "" {
-		skipExisting = map[string]bool{"config.toml": true}
+		if existingCfg, readErr := os.ReadFile(filepath.Join(dir, "config.toml")); readErr == nil &&
+			strings.Contains(string(existingCfg), "pub_url = '"+ssoHost+".local'") {
+			skipExisting = map[string]bool{"config.toml": true}
+		}
 	}
-	if _, err := prepareCoreApp(dir, manifest, snap.ServerName, map[string]string{
+	if _, err := prepareCoreApp(dir, manifest, serverHost, map[string]string{
+		"HOMESTEAD_DOMAIN":                  serverHost + ".local",
+		"HOMESTEAD_SSO_HOST":                ssoHost,
 		"HOMESTEAD_BOOTSTRAP_EMAIL":         email,
 		"HOMESTEAD_BOOTSTRAP_PASSWORD_LINE": pwLine,
 	}, skipExisting); err != nil {
@@ -440,7 +451,7 @@ func (m *Manager) SyncConfig(state system.State) {
 		}
 	}
 
-	next := []byte(RenderCaddyfile(state, m.cfg.APIAddr))
+	next := []byte(RenderCaddyfile(state, m.cfg.APIAddr, m.cfg.LocalSuffix))
 	nextHash := system.HashManagedConfig(next)
 	if nextHash == state.Settings.CoreProxy.ManagedHash {
 		return

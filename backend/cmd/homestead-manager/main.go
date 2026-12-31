@@ -83,7 +83,7 @@ func main() {
 	coreManager := core.NewManager(cfg, stateStore)
 	var mdnsServer *mdns.Server
 	if cfg.MDNSEnabled {
-		started, mdnsErr := mdns.Start(cfg.MDNSInterface, stateStore.Snapshot())
+		started, mdnsErr := mdns.Start(cfg.MDNSInterface, stateStore.Snapshot(), cfg.LocalSuffix)
 		if mdnsErr != nil {
 			slog.Warn("could not start mDNS responder; continuing without .local broadcasts", "error", mdnsErr)
 		} else {
@@ -173,6 +173,7 @@ func main() {
 		if proxyErr != nil {
 			return proxyErr
 		}
+		nextProxy.SetLocalSuffix(cfg.LocalSuffix)
 		listener, listenErr := net.Listen("tcp", cfg.ProxyAddr)
 		if listenErr != nil {
 			return fmt.Errorf("bind proxy listener %s: %w", cfg.ProxyAddr, listenErr)

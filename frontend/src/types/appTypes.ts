@@ -68,6 +68,7 @@ export interface SystemState {
   readonly server_name: string;
   readonly is_configured: boolean;
   readonly hostnames: readonly string[];
+  readonly local_suffix?: string;
   readonly docker_reachable: boolean;
   readonly version?: string;
   readonly commit?: string;

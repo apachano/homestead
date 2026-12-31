@@ -178,3 +178,21 @@ func TestRegistryConcurrentReadWrite(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestRegistryAppliesLocalSuffix(t *testing.T) {
+	registry := NewRegistry([]net.IP{net.ParseIP("192.168.1.138")})
+	registry.SetLocalSuffix("-dev")
+	registry.SetState(system.State{
+		ServerName: "homestead",
+		Settings: system.Settings{
+			CoreProxy: system.CoreProxySettings{AuthProvider: system.AuthProviderRauthy},
+		},
+		Apps: map[string]system.AppRecord{
+			"demo": {Routes: []system.Route{{Host: "nginx-demo", Port: 8082, Enabled: true}}},
+		},
+	})
+	want := []string{"homestead-dev.local", "nginx-demo-dev.local", "rauthy-dev.local"}
+	if got := registry.Hostnames(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("Hostnames() = %v, want %v", got, want)
+	}
+}
