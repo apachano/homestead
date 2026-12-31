@@ -50,7 +50,7 @@ describe('SettingsPage', () => {
     vi.clearAllMocks();
   });
 
-  it('loads categorized settings and shows read-only host details in their own categories', async () => {
+  it('loads categorized settings and shows hostname inside Network & Access', async () => {
     render(() => (
       <ThemeProvider>
         <SettingsPage
@@ -62,20 +62,42 @@ describe('SettingsPage', () => {
       </ThemeProvider>
     ));
 
-    expect(await screen.findByDisplayValue('homestead')).toBeTruthy();
-    expect(screen.getByText('homestead.local')).toBeTruthy();
+    // Defaults to Theme rather than putting Server Name at the top.
+    expect(await screen.findByRole('radio', { name: /Dark/ })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Server Name' })).toBeNull();
 
     fireEvent.click(screen.getByRole('button', { name: 'Network & Access' }));
     expect(screen.getByText('192.168.1.0/24')).toBeTruthy();
     expect(screen.getByText('127.0.0.1:8080')).toBeTruthy();
-    expect(screen.getByText('homestead.local')).toBeTruthy();
+    expect(screen.getByDisplayValue('homestead')).toBeTruthy();
+    expect(screen.getAllByText('homestead.local').length).toBeGreaterThanOrEqual(1);
 
     fireEvent.click(screen.getByRole('button', { name: 'System Info' }));
     expect(screen.getByText('v0.2.0')).toBeTruthy();
     expect(screen.getByText('abc1234')).toBeTruthy();
   });
 
-  it('requires inline confirmation showing old -> new URL when renaming server', async () => {
+  it('locks server hostname while Safe Mode is enabled', async () => {
+    render(() => (
+      <ThemeProvider>
+        <SettingsPage
+          safeMode={() => true}
+          onSaved={vi.fn()}
+          onResetDismissedBanner={vi.fn()}
+          onOpenUpdates={vi.fn()}
+          hasDismissedBanner={() => false}
+        />
+      </ThemeProvider>
+    ));
+
+    await screen.findByRole('radio', { name: /Dark/ });
+    fireEvent.click(screen.getByRole('button', { name: 'Network & Access' }));
+    const input = screen.getByLabelText('Server hostname') as HTMLInputElement;
+    expect(input.disabled).toBe(true);
+    expect(screen.getByText(/Turn off Safe Mode in Security & Core/)).toBeTruthy();
+  });
+
+  it('requires confirmation with SSO callback URLs when renaming server with SSO active', async () => {
     const renamed: SettingsResponse = { ...baseSettings, server_name: 'cosmos' };
     api.updateSettings.mockResolvedValue(renamed);
     const onSaved = vi.fn();
@@ -83,6 +105,9 @@ describe('SettingsPage', () => {
     render(() => (
       <ThemeProvider>
         <SettingsPage
+          safeMode={() => false}
+          authProvider={() => 'rauthy'}
+          ssoAdminURL={() => 'https://rauthy.local/auth/v1/admin'}
           onSaved={onSaved}
           onResetDismissedBanner={vi.fn()}
           onOpenUpdates={vi.fn()}
@@ -91,13 +116,21 @@ describe('SettingsPage', () => {
       </ThemeProvider>
     ));
 
-    const input = await screen.findByLabelText('Server name');
+    await screen.findByRole('radio', { name: /Dark/ });
+    fireEvent.click(screen.getByRole('button', { name: 'Network & Access' }));
+    const input = screen.getByLabelText('Server hostname');
     fireEvent.input(input, { target: { value: 'cosmos' } });
     expect(screen.getByText('Careful — you have unsaved changes!')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
 
     expect(api.updateSettings).not.toHaveBeenCalled();
     expect(screen.getByText(/Renaming this server changes its URL/)).toBeTruthy();
+    expect(screen.getByText(/SSO is active/)).toBeTruthy();
+    expect(screen.getByText('https://cosmos.local/api/auth/oidc/callback')).toBeTruthy();
+    expect(screen.getByText('https://cosmos.local/')).toBeTruthy();
+    expect(screen.getByRole('link', { name: /Open SSO admin UI/ }).getAttribute('href')).toBe(
+      'https://rauthy.local/auth/v1/admin',
+    );
     expect(screen.getAllByText('cosmos.local').length).toBeGreaterThanOrEqual(1);
 
     fireEvent.click(screen.getByRole('button', { name: 'Confirm rename & save' }));
@@ -130,9 +163,7 @@ describe('SettingsPage', () => {
       </ThemeProvider>
     ));
 
-    await screen.findByDisplayValue('homestead');
-
-    fireEvent.click(screen.getByRole('button', { name: 'Theme' }));
+    await screen.findByRole('radio', { name: /Light/ });
     fireEvent.click(screen.getByRole('radio', { name: /Light/ }));
     expect(screen.getByText('Careful — you have unsaved changes!')).toBeTruthy();
 
@@ -174,7 +205,7 @@ describe('SettingsPage', () => {
       </ThemeProvider>
     ));
 
-    await screen.findByDisplayValue('homestead');
+    await screen.findByRole('radio', { name: /Dark/ });
     fireEvent.click(screen.getByRole('button', { name: 'Updates' }));
     fireEvent.change(screen.getByLabelText('Manager update check interval'), {
       target: { value: 'custom' },

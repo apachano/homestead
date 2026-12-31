@@ -107,6 +107,7 @@ function HomesteadApp(): JSX.Element {
   const { mode, setMode, applyServerDefault } = useTheme();
   const [authStatus, setAuthStatus] = createSignal<AuthStatus | undefined>(undefined);
   const [authProvider, setAuthProvider] = createSignal<AuthProvider>('none');
+  const [ssoAdminURL, setSSOAdminURL] = createSignal('');
   const [safeMode, setSafeMode] = createSignal(false);
   const [coreServicesOpen, setCoreServicesOpen] = createSignal(false);
   const [authError, setAuthError] = createSignal('');
@@ -135,7 +136,7 @@ function HomesteadApp(): JSX.Element {
     initialRoute.marketplaceID ?? '',
   );
   const [settingsCategory, setSettingsCategory] = createSignal<SettingsCategoryId>(
-    initialRoute.settingsCategory ?? 'server-name',
+    initialRoute.settingsCategory ?? 'theme',
   );
   const [showUpdateBanners, setShowUpdateBanners] = createSignal(true);
   const [selectedAppName, setSelectedAppName] = createSignal(initialRoute.appName ?? '');
@@ -433,6 +434,13 @@ function HomesteadApp(): JSX.Element {
       coreStatus.core_proxy.auth_provider ??
       (coreStatus.core_proxy.sso_enabled ? 'rauthy' : 'none');
     setAuthProvider(provider);
+    setSSOAdminURL(
+      provider === 'rauthy'
+        ? (coreStatus.sso_admin_url ?? '')
+        : provider === 'external'
+          ? (coreStatus.core_proxy.external_sso?.admin_portal_url ?? '')
+          : '',
+    );
   };
 
   const loadCorePreferences = async (): Promise<void> => {
@@ -1114,6 +1122,9 @@ function HomesteadApp(): JSX.Element {
                           onOpenUpdates={openUpdatesModal}
                           onOpenCA={() => navigate('ca')}
                           onCoreChanged={syncCoreStatus}
+                          safeMode={safeMode}
+                          authProvider={authProvider}
+                          ssoAdminURL={ssoAdminURL}
                           hasDismissedBanner={() => dismissedUpdateVersion() !== ''}
                         />
                       }

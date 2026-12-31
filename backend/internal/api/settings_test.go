@@ -95,6 +95,26 @@ func TestGetAndPatchSettings(t *testing.T) {
 		t.Fatalf("unexpected admin subnets: %+v", got.Runtime.AdminSubnets)
 	}
 
+	// Renaming server hostname is blocked while Safe Mode is enabled.
+	blockedReq := httptest.NewRequest(http.MethodPatch, "/api/settings", bytes.NewBufferString(`{"server_name":"cosmos"}`))
+	blockedReq.Host = "localhost:8080"
+	blockedReq.Header.Set("Content-Type", "application/json")
+	blockedRec := httptest.NewRecorder()
+	router.ServeHTTP(blockedRec, blockedReq)
+	if blockedRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 renaming server with Safe Mode on, got %d: %s", blockedRec.Code, blockedRec.Body.String())
+	}
+
+	// Disable Safe Mode first before changing the server hostname.
+	disableReq := httptest.NewRequest(http.MethodPatch, "/api/settings", bytes.NewBufferString(`{"safe_mode":false}`))
+	disableReq.Host = "localhost:8080"
+	disableReq.Header.Set("Content-Type", "application/json")
+	disableRec := httptest.NewRecorder()
+	router.ServeHTTP(disableRec, disableReq)
+	if disableRec.Code != http.StatusOK {
+		t.Fatalf("PATCH disable safe_mode = %d: %s", disableRec.Code, disableRec.Body.String())
+	}
+
 	patchBody := `{"server_name":"cosmos","update_channel":"beta","manager_update_check_interval":"12h","container_update_check_interval":"off","show_update_banners":false,"default_theme":"light"}`
 	patchReq := httptest.NewRequest(http.MethodPatch, "/api/settings", bytes.NewBufferString(patchBody))
 	patchReq.Host = "localhost:8080"

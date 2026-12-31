@@ -12,7 +12,11 @@ describe('routes', () => {
     });
     expect(parseRoute('/settings')).toEqual({
       page: 'settings',
-      settingsCategory: 'server-name',
+      settingsCategory: 'theme',
+    });
+    expect(parseRoute('/settings/server-name')).toEqual({
+      page: 'settings',
+      settingsCategory: 'network',
     });
     expect(parseRoute('/settings/updates')).toEqual({
       page: 'settings',
@@ -24,7 +28,7 @@ describe('routes', () => {
     });
     expect(parseRoute('/settings/unknown')).toEqual({
       page: 'settings',
-      settingsCategory: 'server-name',
+      settingsCategory: 'theme',
     });
     expect(parseRoute('/apps/media')).toEqual({
       page: 'dashboard',

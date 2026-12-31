@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 
 	"homestead/internal/buildinfo"
@@ -112,6 +113,14 @@ func (router *Router) handlePatchSettings(w http.ResponseWriter, r *http.Request
 		}
 		if router.updates.isRunning() {
 			writeServiceError(w, http.StatusConflict, "cannot change update channel while an update is in progress")
+			return
+		}
+	}
+	if patch.ServerName != nil {
+		snap := router.state.Snapshot()
+		nextName := strings.ToLower(strings.TrimSpace(*patch.ServerName))
+		if snap.Settings.SafeMode && nextName != strings.ToLower(strings.TrimSpace(snap.ServerName)) {
+			writeServiceError(w, http.StatusForbidden, "turn off Safe Mode before changing the server hostname")
 			return
 		}
 	}

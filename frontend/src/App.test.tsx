@@ -1349,7 +1349,7 @@ describe('application lifecycle controls', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Menu (update available)' }));
     fireEvent.click(screen.getByRole('menuitem', { name: 'Settings' }));
-    expect(window.location.pathname).toBe('/settings/server-name');
+    expect(window.location.pathname).toBe('/settings/theme');
 
     fireEvent.click(await screen.findByRole('button', { name: 'Updates' }));
     fireEvent.click(screen.getByRole('switch', { name: 'Show update notification banners' }));

@@ -340,9 +340,11 @@ func (m *Manager) EnableSSO(ctx context.Context, bootstrapEmail, bootstrapPasswo
 	serverHost := system.ApplyLocalSuffix(snap.ServerName, m.cfg.LocalSuffix)
 	ssoHost := system.ApplyLocalSuffix(ssoAppID, m.cfg.LocalSuffix)
 	var skipExisting map[string]bool
+	configPath := filepath.Join(dir, "config.toml")
+	existingCfg, existingCfgErr := os.ReadFile(configPath)
+	configExisted := existingCfgErr == nil
 	if strings.TrimSpace(bootstrapEmail) == "" && trimmedHash == "" {
-		if existingCfg, readErr := os.ReadFile(filepath.Join(dir, "config.toml")); readErr == nil &&
-			strings.Contains(string(existingCfg), "pub_url = '"+ssoHost+".local'") {
+		if configExisted && strings.Contains(string(existingCfg), "pub_url = '"+ssoHost+".local'") {
 			skipExisting = map[string]bool{"config.toml": true}
 		}
 	}
@@ -355,7 +357,13 @@ func (m *Manager) EnableSSO(ctx context.Context, bootstrapEmail, bootstrapPasswo
 		m.mu.Unlock()
 		return err
 	}
-	if err := m.runCmd(ctx, dir, "up", "-d"); err != nil {
+	// docker compose up -d does not reload a running container when only a bind-mounted
+	// config file changes via atomic rename; force-recreate so the new inode is mounted.
+	upArgs := []string{"up", "-d"}
+	if configExisted && !skipExisting["config.toml"] {
+		upArgs = append(upArgs, "--force-recreate")
+	}
+	if err := m.runCmd(ctx, dir, upArgs...); err != nil {
 		rbCtx, rbCancel := context.WithTimeout(context.Background(), coreRollbackTimeout)
 		if downErr := m.runCmd(rbCtx, dir, "down"); downErr != nil {
 			slog.Warn("could not stop SSO container during enable rollback", "error", downErr)

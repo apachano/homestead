@@ -303,6 +303,14 @@ export function AuthPage(props: AuthPageProps): JSX.Element {
           </Show>
 
           <footer class={styles.footer}>
+            <Show when={showSSOButton()}>
+              <span>
+                New device? Trust the local HTTPS certificate below before signing in
+                {props.authProvider?.() === 'rauthy'
+                  ? ' (required because Rauthy enforces HSTS).'
+                  : '.'}
+              </span>
+            </Show>
             <Show when={props.initialized()}>
               <span>
                 Locked out? Run <code>homestead-manager -reset-auth</code> over SSH.
