@@ -154,7 +154,18 @@ func (manager *Manager) Deploy(request DeployRequest) error {
 // checkRouteCollisionLocked ensures no other app already claims the given domain or port.
 // Callers must hold manager.routeMux.
 func (manager *Manager) checkRouteCollisionLocked(appName, domain string, port int) error {
-	for existingName, existing := range manager.state.Snapshot().Apps {
+	snap := manager.state.Snapshot()
+	coreProxy := system.NormalizeCoreProxy(snap.Settings.CoreProxy)
+	if coreProxy.AuthProvider == system.AuthProviderRauthy {
+		reserved := strings.TrimSpace(coreProxy.SSOAppID)
+		if reserved == "" {
+			reserved = system.AuthProviderRauthy
+		}
+		if strings.EqualFold(strings.TrimSpace(domain), reserved) {
+			return fmt.Errorf("%w: domain %q is reserved for the managed SSO service", ErrConflict, reserved)
+		}
+	}
+	for existingName, existing := range snap.Apps {
 		if existingName == appName {
 			continue
 		}

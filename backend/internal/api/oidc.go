@@ -327,27 +327,30 @@ func (router *Router) handleAuthOIDCCallback(w http.ResponseWriter, r *http.Requ
 		writeServiceError(w, http.StatusServiceUnavailable, "SSO session creation is not supported")
 		return
 	}
+	if !router.checkRateLimit(w, r, router.loginLimiter) {
+		return
+	}
 	// Always clear the short-lived PKCE cookie immediately.
 	router.setOIDCCookie(w, r, "", -1)
 
-	if providerErr := strings.TrimSpace(r.URL.Query().Get("error")); providerErr != "" {
-		writeServiceError(w, http.StatusUnauthorized, "SSO sign-in was denied or canceled")
-		return
-	}
-	code := strings.TrimSpace(r.URL.Query().Get("code"))
 	gotState := strings.TrimSpace(r.URL.Query().Get("state"))
-	if code == "" || gotState == "" {
-		writeServiceError(w, http.StatusBadRequest, "missing OIDC authorization code or state")
-		return
-	}
 	c, err := r.Cookie(oidcCookieName)
 	if err != nil {
 		writeServiceError(w, http.StatusBadRequest, "missing OIDC session state cookie; please try signing in again")
 		return
 	}
 	parts := strings.SplitN(c.Value, "|", 4)
-	if len(parts) != 4 || subtle.ConstantTimeCompare([]byte(parts[0]), []byte(gotState)) != 1 {
+	if len(parts) != 4 || gotState == "" || subtle.ConstantTimeCompare([]byte(parts[0]), []byte(gotState)) != 1 {
 		writeServiceError(w, http.StatusUnauthorized, "invalid OIDC state parameter")
+		return
+	}
+	if providerErr := strings.TrimSpace(r.URL.Query().Get("error")); providerErr != "" {
+		writeServiceError(w, http.StatusUnauthorized, "SSO sign-in was denied or canceled")
+		return
+	}
+	code := strings.TrimSpace(r.URL.Query().Get("code"))
+	if code == "" {
+		writeServiceError(w, http.StatusBadRequest, "missing OIDC authorization code")
 		return
 	}
 	verifier := parts[1]

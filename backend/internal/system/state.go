@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 )
 
 // dnsLabelPattern restricts app, domain, server, and catalog identifiers to lowercase DNS labels.
@@ -75,10 +76,14 @@ var (
 	hostnamePattern    = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$`)
 )
 
-// containsControlOrCaddyToken rejects ASCII control characters and Caddy block/comment syntax.
+// containsControlOrCaddyToken rejects ASCII/Unicode control characters, whitespace controls, and Caddy syntax.
 func containsControlOrCaddyToken(value string) bool {
 	for _, r := range value {
-		if r < 0x20 || r == 0x7f || r == '{' || r == '}' || r == ';' || r == '#' || r == '"' || r == '\'' {
+		if unicode.IsControl(r) || (unicode.IsSpace(r) && r != ' ') {
+			return true
+		}
+		switch r {
+		case '{', '}', ';', '#', '"', '\'', '`', '\\', '$':
 			return true
 		}
 	}
@@ -458,16 +463,27 @@ func (store *StateStore) SetOnChange(fn func(State)) {
 
 // snapshotLocked clones the current state; callers must hold store.mutex.
 func (store *StateStore) snapshotLocked() State {
+	settings := store.state.Settings
+	if settings.CoreProxy.ExternalSSO != nil {
+		extCopy := *settings.CoreProxy.ExternalSSO
+		if len(extCopy.CopyHeaders) > 0 {
+			extCopy.CopyHeaders = append([]string(nil), extCopy.CopyHeaders...)
+		}
+		settings.CoreProxy.ExternalSSO = &extCopy
+	}
 	result := State{
 		SchemaVersion:    store.state.SchemaVersion,
 		ServerName:       store.state.ServerName,
 		IsConfigured:     store.state.IsConfigured,
 		UpdateChannel:    store.state.UpdateChannel,
-		Settings:         store.state.Settings,
+		Settings:         settings,
 		Apps:             make(map[string]AppRecord, len(store.state.Apps)),
 		ImportedProjects: make(map[string]ImportedProject, len(store.state.ImportedProjects)),
 	}
 	for name, app := range store.state.Apps {
+		if len(app.Routes) > 0 {
+			app.Routes = append([]Route(nil), app.Routes...)
+		}
 		result.Apps[name] = app
 	}
 	for projectName, project := range store.state.ImportedProjects {
@@ -656,10 +672,24 @@ func (store *StateStore) UpdateCoreProxy(patch CoreProxyPatch) (CoreProxySetting
 		store.state.Settings.CoreProxy.SSOEnabled = *patch.SSOEnabled
 	}
 	if patch.ProxyMode != nil {
-		store.state.Settings.CoreProxy.ProxyMode = *patch.ProxyMode
+		switch *patch.ProxyMode {
+		case ProxyModeCaddy, ProxyModeBuiltin, ProxyModeExternal:
+			store.state.Settings.CoreProxy.ProxyMode = *patch.ProxyMode
+		default:
+			store.state.Settings.CoreProxy = prev
+			store.state.SchemaVersion = prevSchema
+			return CoreProxySettings{}, fmt.Errorf("%w: invalid proxy_mode %q", ErrInvalidInput, *patch.ProxyMode)
+		}
 	}
 	if patch.AuthProvider != nil {
-		store.state.Settings.CoreProxy.AuthProvider = *patch.AuthProvider
+		switch *patch.AuthProvider {
+		case AuthProviderRauthy, AuthProviderExternal, AuthProviderNone:
+			store.state.Settings.CoreProxy.AuthProvider = *patch.AuthProvider
+		default:
+			store.state.Settings.CoreProxy = prev
+			store.state.SchemaVersion = prevSchema
+			return CoreProxySettings{}, fmt.Errorf("%w: invalid auth_provider %q", ErrInvalidInput, *patch.AuthProvider)
+		}
 	}
 	if patch.AppID != nil {
 		store.state.Settings.CoreProxy.AppID = *patch.AppID

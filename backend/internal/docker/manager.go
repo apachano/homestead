@@ -506,8 +506,16 @@ func (manager *Manager) Details(ctx context.Context, id string) (ContainerDetail
 	if err := json.Unmarshal([]byte(lines[4]), &labels); err != nil {
 		return ContainerDetails{}, fmt.Errorf("%w: decode container labels: %v", ErrDockerUnavailable, err)
 	}
-	_ = json.Unmarshal([]byte(lines[5]), &rawPorts)
-	_ = json.Unmarshal([]byte(lines[6]), &restartPolicy)
+	if lines[5] != "" && lines[5] != "null" {
+		if err := json.Unmarshal([]byte(lines[5]), &rawPorts); err != nil {
+			return ContainerDetails{}, fmt.Errorf("%w: decode container ports: %v", ErrDockerUnavailable, err)
+		}
+	}
+	if lines[6] != "" && lines[6] != "null" {
+		if err := json.Unmarshal([]byte(lines[6]), &restartPolicy); err != nil {
+			return ContainerDetails{}, fmt.Errorf("%w: decode container restart policy: %v", ErrDockerUnavailable, err)
+		}
+	}
 	if labels == nil {
 		labels = make(map[string]string)
 	}
@@ -807,7 +815,7 @@ func (manager *Manager) isInsideHomesteadDataDir(file string) bool {
 	if err != nil {
 		return false
 	}
-	for _, sub := range []string{"apps", "imports"} {
+	for _, sub := range []string{"apps", "imports", "core", "backups"} {
 		root, rootErr := canonicalPath(filepath.Join(manager.cfg.DataDir, sub))
 		if rootErr != nil {
 			continue

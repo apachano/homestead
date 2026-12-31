@@ -151,7 +151,7 @@ func defaultReadinessProbe(ctx context.Context) error {
 func (m *Manager) WriteFiles(state system.State) (string, error) {
 	dir := CaddyDir(m.cfg.DataDir)
 	for _, sub := range []string{dir, filepath.Join(dir, "caddy-data"), filepath.Join(dir, "caddy-config")} {
-		if err := os.MkdirAll(sub, 0o755); err != nil {
+		if err := os.MkdirAll(sub, 0o700); err != nil {
 			return "", fmt.Errorf("create core proxy dir %s: %w", sub, err)
 		}
 	}
@@ -414,11 +414,13 @@ func (m *Manager) DisableSSO(ctx context.Context, removeContainer bool) error {
 // When on-disk drift is detected, it automatically decouples to preserve manual edits.
 // ManagedHash is only advanced after Caddy reloads successfully; on reload failure, the previous Caddyfile is restored.
 func (m *Manager) SyncConfig(state system.State) {
-	if !state.Settings.CoreProxy.Enabled || state.Settings.CoreProxy.Decoupled {
-		return
-	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	fresh := m.state.Snapshot()
+	if !fresh.Settings.CoreProxy.Enabled || fresh.Settings.CoreProxy.Decoupled {
+		return
+	}
+	state.Settings.CoreProxy = fresh.Settings.CoreProxy
 
 	caddyfilePath := CaddyfilePath(m.cfg.DataDir)
 	existing, readErr := os.ReadFile(caddyfilePath)
@@ -591,5 +593,15 @@ func writeFileAtomic(path string, content []byte, mode os.FileMode) error {
 	if err := temp.Close(); err != nil {
 		return err
 	}
-	return os.Rename(tempPath, path)
+	if err := os.Rename(tempPath, path); err != nil {
+		return err
+	}
+	if dirFile, err := os.Open(dir); err == nil {
+		syncErr := dirFile.Sync()
+		_ = dirFile.Close()
+		if syncErr != nil {
+			return syncErr
+		}
+	}
+	return nil
 }

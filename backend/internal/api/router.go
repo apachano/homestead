@@ -6,6 +6,7 @@ import (
 	"embed"
 	"encoding/json"
 	"errors"
+	"io"
 	"io/fs"
 	"log/slog"
 	"mime"
@@ -316,8 +317,8 @@ func (router *Router) checkRequest(w http.ResponseWriter, r *http.Request) bool 
 		writeServiceError(w, http.StatusForbidden, "host not allowed")
 		return false
 	}
-	if coreProxyEnabled && len(r.Header.Values("X-Real-IP")) > 0 {
-		remoteAddr := effectiveRemoteAddr(r.RemoteAddr, r.Header, true)
+	if router.lanAccess != nil && coreProxyEnabled && len(r.Header.Values("X-Real-IP")) > 0 {
+		remoteAddr := effectiveRemoteAddr(r.RemoteAddr, r.Header, coreProxyEnabled)
 		allowed, err := router.lanAccess.isLANAdminRequest(host, remoteAddr, adminHost)
 		if err != nil {
 			writeInternalError(w, err)
@@ -1013,16 +1014,27 @@ func (router *Router) handleUpdateDomain(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, http.StatusOK, map[string]string{"status": "updated"})
 }
 
-// decodeJSON size-limits a request body and rejects unknown JSON fields.
+// decodeJSON size-limits a request body, rejects unknown fields, and rejects trailing tokens.
 func decodeJSON[T any](w http.ResponseWriter, r *http.Request) (T, error) {
 	var result T
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 	decoder := json.NewDecoder(r.Body)
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&result); err != nil {
-		writeServiceError(w, http.StatusBadRequest, "invalid JSON payload")
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			writeServiceError(w, http.StatusRequestEntityTooLarge, "request body too large")
+		} else {
+			writeServiceError(w, http.StatusBadRequest, "invalid JSON payload")
+		}
 		var zero T
 		return zero, err
+	}
+	var trailing any
+	if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) {
+		writeServiceError(w, http.StatusBadRequest, "invalid JSON payload")
+		var zero T
+		return zero, errors.New("unexpected trailing JSON data")
 	}
 	return result, nil
 }

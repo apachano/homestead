@@ -122,7 +122,8 @@ func (router *Router) handleCoreEnable(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := coreLifecycleContext(r)
 		defer cancel()
 		if err := router.coreManager.Enable(ctx); err != nil {
-			writeServiceError(w, http.StatusBadGateway, err.Error())
+			slog.Warn("failed to enable managed Caddy", "error", err)
+			writeServiceError(w, http.StatusBadGateway, "could not start managed reverse proxy; check server logs")
 			return
 		}
 		writeJSON(w, http.StatusOK, router.buildCoreStatusResponse())
@@ -152,7 +153,8 @@ func (router *Router) handleCoreDisable(w http.ResponseWriter, r *http.Request) 
 		ctx, cancel := coreLifecycleContext(r)
 		defer cancel()
 		if err := router.coreManager.Disable(ctx); err != nil {
-			writeServiceError(w, http.StatusBadGateway, err.Error())
+			slog.Warn("failed to disable managed Caddy", "error", err)
+			writeServiceError(w, http.StatusBadGateway, "could not stop managed reverse proxy; check server logs")
 			return
 		}
 		writeJSON(w, http.StatusOK, router.buildCoreStatusResponse())
@@ -204,7 +206,8 @@ func (router *Router) handleSSOEnable(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := coreLifecycleContext(r)
 	defer cancel()
 	if err := controller.EnableSSO(ctx, "", ""); err != nil {
-		writeServiceError(w, http.StatusBadGateway, err.Error())
+		slog.Warn("failed to enable managed SSO", "error", err)
+		writeServiceError(w, http.StatusBadGateway, "could not start managed SSO service; check server logs")
 		return
 	}
 	writeJSON(w, http.StatusOK, router.buildCoreStatusResponse())
@@ -224,7 +227,8 @@ func (router *Router) handleSSODisable(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := coreLifecycleContext(r)
 	defer cancel()
 	if err := controller.DisableSSO(ctx, true); err != nil {
-		writeServiceError(w, http.StatusBadGateway, err.Error())
+		slog.Warn("failed to disable managed SSO", "error", err)
+		writeServiceError(w, http.StatusBadGateway, "could not stop managed SSO service; check server logs")
 		return
 	}
 	writeJSON(w, http.StatusOK, router.buildCoreStatusResponse())
@@ -356,7 +360,8 @@ func (router *Router) handleUpdateCoreModes(w http.ResponseWriter, r *http.Reque
 	if err := router.reconcileCoreModes(lifecycleCtx, prev, updated, req.PreviousProxyAction, req.PreviousAuthAction); err != nil {
 		// Restore previous persisted state so state and running containers do not diverge.
 		_, _ = router.state.UpdateCoreProxy(coreProxyRestorePatch(prev))
-		writeServiceError(w, http.StatusBadGateway, err.Error())
+		slog.Warn("core mode reconciliation failed", "error", err)
+		writeServiceError(w, http.StatusBadGateway, "could not apply proxy or SSO mode change; previous state restored")
 		return
 	}
 	writeJSON(w, http.StatusOK, router.buildCoreStatusResponse())
@@ -369,6 +374,10 @@ func coreProxyRestorePatch(prev system.CoreProxySettings) system.CoreProxyPatch 
 		SSOEnabled:         &prev.SSOEnabled,
 		ProxyMode:          &prev.ProxyMode,
 		AuthProvider:       &prev.AuthProvider,
+		AppID:              &prev.AppID,
+		Adapter:            &prev.Adapter,
+		AdminURL:           &prev.AdminURL,
+		SSOAppID:           &prev.SSOAppID,
 		TrustLoopbackProxy: &prev.TrustLoopbackProxy,
 		Decoupled:          &prev.Decoupled,
 		DecoupledReason:    &prev.DecoupledReason,

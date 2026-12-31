@@ -399,6 +399,9 @@ func (router *Router) handleAuthRegenerateRecovery(w http.ResponseWriter, r *htt
 		writeServiceError(w, http.StatusServiceUnavailable, "authentication store is not configured")
 		return
 	}
+	if !router.checkRateLimit(w, r, router.loginLimiter) {
+		return
+	}
 	rcStore, ok := router.auth.(recoveryCodeStore)
 	if !ok {
 		writeServiceError(w, http.StatusServiceUnavailable, "recovery code rotation is not configured")
@@ -508,6 +511,8 @@ func (router *Router) handleAuthChangePassword(w http.ResponseWriter, r *http.Re
 	}
 	if err := router.auth.ChangePassword(req.CurrentPassword, req.NewPassword, currentID); err != nil {
 		switch {
+		case errors.Is(err, auth.ErrNotInitialized):
+			writeServiceError(w, http.StatusConflict, err.Error())
 		case errors.Is(err, auth.ErrWeakPassword):
 			writeServiceError(w, http.StatusUnprocessableEntity, err.Error())
 		case errors.Is(err, auth.ErrInvalidCredentials):

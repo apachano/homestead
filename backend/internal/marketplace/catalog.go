@@ -58,7 +58,8 @@ func Load(path, dataDir string) (Catalog, error) {
 	}
 	defer file.Close()
 
-	decoder := json.NewDecoder(file)
+	const maxCatalogBytes = 2 << 20
+	decoder := json.NewDecoder(io.LimitReader(file, maxCatalogBytes+1))
 	decoder.DisallowUnknownFields()
 	var fileContents catalogFile
 	if err := decoder.Decode(&fileContents); err != nil {

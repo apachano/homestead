@@ -151,7 +151,15 @@ func prepareCoreApp(appDir string, manifest AppManifest, serverName string, extr
 		}
 	}
 
-	if err := writeEnvFile(filepath.Join(appDir, ".env"), env); err != nil {
+	composeEnv := make(map[string]string, len(env))
+	composeText := string(composeBytes)
+	for key, val := range env {
+		if strings.HasPrefix(key, "HOMESTEAD_SECRET_") && !strings.Contains(composeText, key) {
+			continue
+		}
+		composeEnv[key] = val
+	}
+	if err := writeEnvFile(filepath.Join(appDir, ".env"), composeEnv); err != nil {
 		return nil, fmt.Errorf("write .env for %s: %w", manifest.ID, err)
 	}
 	return env, nil

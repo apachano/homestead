@@ -198,6 +198,7 @@ func TestRecoveryCodeSetupLoginAndRegenerate(t *testing.T) {
 		t.Helper()
 		req := httptest.NewRequest(method, path, bytes.NewBufferString(body))
 		req.Host = "localhost:8080"
+		req.RemoteAddr = "127.0.0.1:41000"
 		req.Header.Set("Content-Type", "application/json")
 		if cookie != nil {
 			req.AddCookie(cookie)

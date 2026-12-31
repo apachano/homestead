@@ -162,6 +162,7 @@ func (client *SocketClient) StreamAction(ctx context.Context, req Request, onEve
 	scanner := bufio.NewScanner(conn)
 	scanner.Buffer(make([]byte, 0, 64*1024), maxUpdaterLineBytes)
 	var finalStatus StatusSnapshot
+	sawStatus := false
 	for scanner.Scan() {
 		var resp Response
 		if err := json.Unmarshal(scanner.Bytes(), &resp); err != nil {
@@ -172,6 +173,7 @@ func (client *SocketClient) StreamAction(ctx context.Context, req Request, onEve
 		}
 		if resp.Status != nil {
 			finalStatus = *resp.Status
+			sawStatus = true
 		}
 		if resp.Error != "" {
 			return finalStatus, errors.New(resp.Error)
@@ -185,6 +187,9 @@ func (client *SocketClient) StreamAction(ctx context.Context, req Request, onEve
 	}
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return finalStatus, ctxErr
+	}
+	if !sawStatus {
+		return finalStatus, errors.New("updater stream closed before sending a final status")
 	}
 	return finalStatus, nil
 }
