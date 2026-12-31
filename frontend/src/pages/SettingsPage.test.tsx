@@ -97,8 +97,13 @@ describe('SettingsPage', () => {
     expect(screen.getByText(/Turn off Safe Mode in Security & Core/)).toBeTruthy();
   });
 
-  it('requires confirmation with SSO callback URLs when renaming server with SSO active', async () => {
-    const renamed: SettingsResponse = { ...baseSettings, server_name: 'cosmos' };
+  it('requires confirmation with SSO callback URLs (including local_suffix) when renaming server with SSO active', async () => {
+    const suffixed: SettingsResponse = {
+      ...baseSettings,
+      runtime: { ...baseSettings.runtime, local_suffix: '-dev' },
+    };
+    api.getSettings.mockResolvedValue(suffixed);
+    const renamed: SettingsResponse = { ...suffixed, server_name: 'cosmos' };
     api.updateSettings.mockResolvedValue(renamed);
     const onSaved = vi.fn();
 
@@ -107,7 +112,7 @@ describe('SettingsPage', () => {
         <SettingsPage
           safeMode={() => false}
           authProvider={() => 'rauthy'}
-          ssoAdminURL={() => 'https://rauthy.local/auth/v1/admin'}
+          ssoAdminURL={() => 'https://rauthy-dev.local/auth/v1/admin'}
           onSaved={onSaved}
           onResetDismissedBanner={vi.fn()}
           onOpenUpdates={vi.fn()}
@@ -126,12 +131,13 @@ describe('SettingsPage', () => {
     expect(api.updateSettings).not.toHaveBeenCalled();
     expect(screen.getByText(/Renaming this server changes its URL/)).toBeTruthy();
     expect(screen.getByText(/SSO is active/)).toBeTruthy();
-    expect(screen.getByText('https://cosmos.local/api/auth/oidc/callback')).toBeTruthy();
-    expect(screen.getByText('https://cosmos.local/')).toBeTruthy();
+    expect(screen.getByText('https://cosmos-dev.local/api/auth/oidc/callback')).toBeTruthy();
+    expect(screen.getByText('https://cosmos-dev.local/')).toBeTruthy();
+    expect(screen.getByText('https://cosmos-dev.local')).toBeTruthy();
     expect(screen.getByRole('link', { name: /Open SSO admin UI/ }).getAttribute('href')).toBe(
-      'https://rauthy.local/auth/v1/admin',
+      'https://rauthy-dev.local/auth/v1/admin',
     );
-    expect(screen.getAllByText('cosmos.local').length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText('cosmos-dev.local').length).toBeGreaterThanOrEqual(1);
 
     fireEvent.click(screen.getByRole('button', { name: 'Confirm rename & save' }));
     await waitFor(() => {

@@ -95,14 +95,19 @@ func TestGetAndPatchSettings(t *testing.T) {
 		t.Fatalf("unexpected admin subnets: %+v", got.Runtime.AdminSubnets)
 	}
 
-	// Renaming server hostname is blocked while Safe Mode is enabled.
-	blockedReq := httptest.NewRequest(http.MethodPatch, "/api/settings", bytes.NewBufferString(`{"server_name":"cosmos"}`))
-	blockedReq.Host = "localhost:8080"
-	blockedReq.Header.Set("Content-Type", "application/json")
-	blockedRec := httptest.NewRecorder()
-	router.ServeHTTP(blockedRec, blockedReq)
-	if blockedRec.Code != http.StatusForbidden {
-		t.Fatalf("expected 403 renaming server with Safe Mode on, got %d: %s", blockedRec.Code, blockedRec.Body.String())
+	// Renaming server hostname is blocked while Safe Mode is enabled (including combined safe_mode=false PATCH).
+	for _, body := range []string{`{"server_name":"cosmos"}`, `{"safe_mode":false,"server_name":"cosmos"}`} {
+		blockedReq := httptest.NewRequest(http.MethodPatch, "/api/settings", bytes.NewBufferString(body))
+		blockedReq.Host = "localhost:8080"
+		blockedReq.Header.Set("Content-Type", "application/json")
+		blockedRec := httptest.NewRecorder()
+		router.ServeHTTP(blockedRec, blockedReq)
+		if blockedRec.Code != http.StatusForbidden {
+			t.Fatalf("expected 403 for %s with Safe Mode on, got %d: %s", body, blockedRec.Code, blockedRec.Body.String())
+		}
+	}
+	if !router.state.Snapshot().Settings.SafeMode || router.state.Snapshot().ServerName != system.DefaultServerName {
+		t.Fatalf("state mutated after rejected rename: %+v", router.state.Snapshot())
 	}
 
 	// Disable Safe Mode first before changing the server hostname.

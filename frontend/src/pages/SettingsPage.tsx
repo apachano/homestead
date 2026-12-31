@@ -186,6 +186,9 @@ export function SettingsPage(props: SettingsPageProps): JSX.Element {
 
   const ssoAdminLink = (): string | undefined => safeHTTPURL(props.ssoAdminURL?.());
 
+  const formatHost = (name: string): string =>
+    `${name.trim()}${loaded()?.runtime.local_suffix ?? ''}.local`;
+
   const isRenaming = (): boolean => {
     const current = loaded();
     return current !== undefined && serverName().trim() !== current.server_name;
@@ -678,7 +681,7 @@ export function SettingsPage(props: SettingsPageProps): JSX.Element {
                       <div class={styles.settingCopy}>
                         <label for="settings-server-name">Server hostname (Advanced)</label>
                         <p class={styles.fieldHint}>
-                          Admin URL: <code>{serverName().trim() || data().server_name}.local</code>
+                          Admin URL: <code>{formatHost(serverName() || data().server_name)}</code>
                         </p>
                         <Show when={isSafeModeLocked()}>
                           <p class={styles.fieldHint}>
@@ -753,9 +756,9 @@ export function SettingsPage(props: SettingsPageProps): JSX.Element {
                 <Show when={isConfirmingRename()}>
                   <div class={sharedStyles.calloutNotice} role="alert">
                     <p>
-                      Renaming this server changes its URL from <b>{data().server_name}.local</b> to{' '}
-                      <b>{serverName().trim()}.local</b>. Update any existing bookmarks after
-                      saving.
+                      Renaming this server changes its URL from{' '}
+                      <b>{formatHost(data().server_name)}</b> to <b>{formatHost(serverName())}</b>.
+                      Update any existing bookmarks after saving.
                     </p>
                     <Show when={isSSOActive()}>
                       <p class={styles.fieldHint}>
@@ -767,15 +770,15 @@ export function SettingsPage(props: SettingsPageProps): JSX.Element {
                           each={[
                             {
                               label: 'Redirect URI',
-                              value: `https://${serverName().trim()}.local/api/auth/oidc/callback`,
+                              value: `https://${formatHost(serverName())}/api/auth/oidc/callback`,
                             },
                             {
                               label: 'Post-logout URI',
-                              value: `https://${serverName().trim()}.local/`,
+                              value: `https://${formatHost(serverName())}/`,
                             },
                             {
                               label: 'Client URI',
-                              value: `https://${serverName().trim()}.local`,
+                              value: `https://${formatHost(serverName())}`,
                             },
                           ]}
                         >

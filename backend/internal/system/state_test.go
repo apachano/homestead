@@ -2,6 +2,7 @@ package system
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -11,6 +12,10 @@ func TestStateStorePersistsAndUpdates(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "state.json")
 	store, err := NewStateStore(path)
 	if err != nil {
+		t.Fatal(err)
+	}
+	safeOff := false
+	if _, err := store.UpdateSettings(SettingsPatch{SafeMode: &safeOff}); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.RenameServer("home"); err != nil {
@@ -103,6 +108,10 @@ func TestStateStoreRevertsInMemoryOnSaveFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	safeOff := false
+	if _, err := store.UpdateSettings(SettingsPatch{SafeMode: &safeOff}); err != nil {
+		t.Fatal(err)
+	}
 	if err := store.RenameServer("alpha"); err != nil {
 		t.Fatal(err)
 	}
@@ -192,6 +201,18 @@ func TestStateStoreUpdateSettingsValidationAndRollback(t *testing.T) {
 	theme := DefaultThemeLight
 	channel := "beta"
 	name := "homelab"
+	safeOff := false
+
+	// Changing server_name while Safe Mode is enabled is rejected even when safe_mode=false is combined.
+	if _, err := store.UpdateSettings(SettingsPatch{ServerName: &name, SafeMode: &safeOff}); !errors.Is(err, ErrSafeModeLocked) {
+		t.Fatalf("expected ErrSafeModeLocked on combined rename+disable, got %v", err)
+	}
+	if !store.Snapshot().Settings.SafeMode || store.Snapshot().ServerName != DefaultServerName {
+		t.Fatalf("expected state unchanged after rejected combined patch: %+v", store.Snapshot())
+	}
+	if _, err := store.UpdateSettings(SettingsPatch{SafeMode: &safeOff}); err != nil {
+		t.Fatal(err)
+	}
 
 	updated, err := store.UpdateSettings(SettingsPatch{
 		ServerName:                   &name,
@@ -431,6 +452,11 @@ func TestStateStoreOnChangeFiresAfterMutations(t *testing.T) {
 		lastServer = snap.ServerName
 		lastAppCount = len(snap.Apps)
 	})
+	safeOff := false
+	if _, err := store.UpdateSettings(SettingsPatch{SafeMode: &safeOff}); err != nil {
+		t.Fatal(err)
+	}
+	calls = 0
 	if err := store.RenameServer("cosmos"); err != nil {
 		t.Fatal(err)
 	}
@@ -467,6 +493,10 @@ func TestStateStoreNotifyChangeDropsStaleOutOfOrderSnapshots(t *testing.T) {
 func TestStateStoreNotifyChangeAllowsReentrantMutation(t *testing.T) {
 	store, err := NewStateStore(filepath.Join(t.TempDir(), "state.json"))
 	if err != nil {
+		t.Fatal(err)
+	}
+	safeOff := false
+	if _, err := store.UpdateSettings(SettingsPatch{SafeMode: &safeOff}); err != nil {
 		t.Fatal(err)
 	}
 	var seen []string

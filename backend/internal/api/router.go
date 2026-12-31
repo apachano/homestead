@@ -492,6 +492,10 @@ func (router *Router) handleRename(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := router.state.RenameServer(request.ServerName); err != nil {
+		if errors.Is(err, system.ErrSafeModeLocked) {
+			writeServiceError(w, http.StatusForbidden, "turn off Safe Mode before changing the server hostname")
+			return
+		}
 		writeInternalError(w, err)
 		return
 	}

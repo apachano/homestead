@@ -79,6 +79,10 @@ func TestProxyServeLANAdminHosts(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			_, state := newMarketplaceTestRouter(t)
 			if test.configured {
+				safeOff := false
+				if _, err := state.UpdateSettings(system.SettingsPatch{SafeMode: &safeOff}); err != nil {
+					t.Fatal(err)
+				}
 				if err := state.RenameServer("cosmos"); err != nil {
 					t.Fatal(err)
 				}
@@ -168,6 +172,10 @@ func TestRouterCheckRequest(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			router, state := newMarketplaceTestRouter(t)
 			if test.configured {
+				safeOff := false
+				if _, err := state.UpdateSettings(system.SettingsPatch{SafeMode: &safeOff}); err != nil {
+					t.Fatal(err)
+				}
 				if err := state.RenameServer("cosmos"); err != nil {
 					t.Fatal(err)
 				}
