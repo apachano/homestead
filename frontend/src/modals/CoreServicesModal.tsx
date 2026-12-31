@@ -38,12 +38,13 @@ export function CoreServicesModal(props: CoreServicesModalProps): JSX.Element {
         class={sharedStyles.modalDialog}
         role="dialog"
         aria-modal="true"
-        aria-label="Core Services"
+        aria-labelledby="core-services-title"
+        tabindex="-1"
       >
         <div class={sharedStyles.modalHeader}>
           <div>
             <p class={sharedStyles.eyebrow}>Protected by Safe Mode</p>
-            <h2>Core Services</h2>
+            <h2 id="core-services-title">Core Services</h2>
           </div>
           <button
             type="button"

@@ -18,14 +18,17 @@ interface RecoveryCodeModalProps {
  */
 export function RecoveryCodeModal(props: RecoveryCodeModalProps): JSX.Element {
   const [copied, setCopied] = createSignal(false);
+  const [copyError, setCopyError] = createSignal('');
   const [savedConfirmed, setSavedConfirmed] = createSignal(false);
 
   const handleCopy = async (): Promise<void> => {
     try {
       await navigator.clipboard.writeText(props.code);
       setCopied(true);
+      setCopyError('');
     } catch {
       setCopied(false);
+      setCopyError('Copy failed — select and copy the code manually.');
     }
   };
 
@@ -37,7 +40,9 @@ export function RecoveryCodeModal(props: RecoveryCodeModalProps): JSX.Element {
     <>
       <div class={styles.header}>
         <p class={sharedStyles.eyebrow}>Recovery</p>
-        <h2>{props.showInvalidatedNotice ? 'New recovery code' : 'Save your recovery code'}</h2>
+        <h2 id="recovery-code-title">
+          {props.showInvalidatedNotice ? 'New recovery code' : 'Save your recovery code'}
+        </h2>
       </div>
 
       <p class={styles.copy}>
@@ -60,6 +65,11 @@ export function RecoveryCodeModal(props: RecoveryCodeModalProps): JSX.Element {
           {copied() ? 'Copied' : 'Copy'}
         </button>
       </div>
+      <Show when={copyError()}>
+        <p class={sharedStyles.calloutDanger} role="alert">
+          {copyError()}
+        </p>
+      </Show>
 
       <label class={styles.checkboxRow}>
         <input
@@ -97,7 +107,8 @@ export function RecoveryCodeModal(props: RecoveryCodeModalProps): JSX.Element {
         class={sharedStyles.modalDialog}
         role="dialog"
         aria-modal="true"
-        aria-label="New recovery code"
+        aria-labelledby="recovery-code-title"
+        tabindex="-1"
       >
         {content}
       </div>

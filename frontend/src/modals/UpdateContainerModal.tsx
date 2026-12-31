@@ -168,7 +168,7 @@ export function UpdateContainerModal(props: UpdateContainerModalProps): JSX.Elem
             type="button"
             class={sharedStyles.secondaryAction}
             disabled={props.isUpdating}
-            onClick={props.onClose}
+            onClick={handleClose}
           >
             Cancel
           </button>

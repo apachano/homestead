@@ -159,7 +159,7 @@ export function DeleteContainerModal(props: DeleteContainerModalProps): JSX.Elem
             type="button"
             class={sharedStyles.secondaryAction}
             disabled={props.isDeleting}
-            onClick={props.onClose}
+            onClick={handleClose}
           >
             Cancel
           </button>

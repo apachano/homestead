@@ -476,7 +476,7 @@ export function SecurityCorePanel(props: SecurityCorePanelProps): JSX.Element {
                 <Show when={showEnableSafeModeModal()}>
                   <div
                     class={sharedStyles.calloutNotice}
-                    role="dialog"
+                    role="region"
                     aria-label="Enable Safe Mode"
                   >
                     <p>
@@ -590,7 +590,7 @@ export function SecurityCorePanel(props: SecurityCorePanelProps): JSX.Element {
                       {(targetMode) => (
                         <div
                           class={sharedStyles.calloutNotice}
-                          role="dialog"
+                          role="region"
                           aria-label="Confirm proxy mode change"
                         >
                           <p>
@@ -777,7 +777,7 @@ export function SecurityCorePanel(props: SecurityCorePanelProps): JSX.Element {
                       {(targetAuth) => (
                         <div
                           class={sharedStyles.calloutNotice}
-                          role="dialog"
+                          role="region"
                           aria-label="Confirm SSO mode change"
                         >
                           <p>
@@ -1042,7 +1042,7 @@ export function SecurityCorePanel(props: SecurityCorePanelProps): JSX.Element {
             <h3>Active Sessions</h3>
             <p class={styles.hint}>Signed-in browsers holding a valid local admin cookie.</p>
           </div>
-          <Show when={sessions().some((s) => !s.current)}>
+          <Show when={sessions().some((session) => !session.current)}>
             <button
               type="button"
               class={sharedStyles.secondaryAction}

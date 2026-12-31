@@ -559,7 +559,7 @@ function HomesteadApp(): JSX.Element {
     pendingStatus: PendingAppOperation['status'],
     onError: (message: string) => void = setError,
     reportConflict = false,
-  ): Promise<void> => {
+  ): Promise<boolean> => {
     setPendingOperations((current) => ({
       ...current,
       [appName]: { status: pendingStatus, missingPolls: 0 },
@@ -568,6 +568,7 @@ function HomesteadApp(): JSX.Element {
       await operation(appName);
       onError('');
       await refresh();
+      return true;
     } catch (operationError) {
       setPendingOperations((current) => {
         const next = { ...current };
@@ -580,10 +581,12 @@ function HomesteadApp(): JSX.Element {
         } else {
           onError('');
           await refresh();
+          return true;
         }
-        return;
+        return false;
       }
       onError(getErrorMessage(operationError, 'Operation failed'));
+      return false;
     }
   };
 
@@ -592,6 +595,14 @@ function HomesteadApp(): JSX.Element {
     containerID: string,
     operation: ContainerOperation,
   ): Promise<void> => {
+    if (
+      operation !== 'starting' &&
+      operation !== 'stopping' &&
+      operation !== 'restarting' &&
+      operation !== 'importing'
+    ) {
+      return;
+    }
     setPendingContainerOperations((current) => ({ ...current, [containerID]: operation }));
     try {
       let importedProjectName = '';
@@ -849,17 +860,23 @@ function HomesteadApp(): JSX.Element {
     setUpdateTargetError('');
     try {
       if (target.kind === 'marketplace-app') {
-        await handleLifecycle(
+        const ok = await handleLifecycle(
           upgradeMarketplaceApp,
           target.name,
           'updating',
           setUpdateTargetError,
           true,
         );
-        if (updateTargetError()) return;
+        if (!ok) return;
       } else if (target.kind === 'app') {
-        await handleLifecycle(updateApp, target.name, 'updating', setUpdateTargetError, true);
-        if (updateTargetError()) return;
+        const ok = await handleLifecycle(
+          updateApp,
+          target.name,
+          'updating',
+          setUpdateTargetError,
+          true,
+        );
+        if (!ok) return;
       } else if (target.id) {
         const targetID = target.id;
         setPendingContainerOperations((current) => ({ ...current, [targetID]: 'updating' }));
@@ -932,8 +949,8 @@ function HomesteadApp(): JSX.Element {
     setDeleteError('');
     try {
       if (target.kind === 'managed-app') {
-        await handleLifecycle(deleteApp, target.name, 'deleting', setDeleteError, true);
-        if (deleteError()) return;
+        const ok = await handleLifecycle(deleteApp, target.name, 'deleting', setDeleteError, true);
+        if (!ok) return;
       } else if (target.kind === 'imported-app' && target.projectName) {
         await deleteImportedProject(target.projectName);
         setError('');

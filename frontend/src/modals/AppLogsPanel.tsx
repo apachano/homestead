@@ -161,7 +161,7 @@ export function AppLogsPanel(props: AppLogsPanelProps): JSX.Element {
           </p>
         }
       >
-        <pre ref={outputElement} class={styles.logOutput} aria-live="polite">
+        <pre ref={outputElement} class={styles.logOutput}>
           {logs() ||
             (props.appName || activeSourceID()
               ? 'No logs available.'
