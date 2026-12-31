@@ -597,37 +597,54 @@ func (router *Router) handleDeleteImport(w http.ResponseWriter, r *http.Request)
 
 // handleDeleteContainer removes a single unmanaged or single-container imported container,
 // or delegates a single-container Homestead app deletion to compose.Manager.
-func (router *Router) handleDeleteContainer(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
+// checkSafeModeCoreProtection fails closed under Safe Mode when a lifecycle or delete call
+// targets docker-socket-proxy or the fixed homestead-caddy / homestead-rauthy containers.
+func (router *Router) checkSafeModeCoreProtection(w http.ResponseWriter, r *http.Request, id, action string) bool {
 	safeMode := router.state.Snapshot().Settings.SafeMode
 	if router.containerList == nil {
 		if safeMode {
 			writeServiceError(w, http.StatusServiceUnavailable, "could not verify Safe Mode container protection")
-			return
+			return false
 		}
-	} else {
-		containers, listErr := router.containerList.List(r.Context())
-		if listErr != nil {
-			if safeMode {
-				writeDockerError(w, listErr, "could not verify Safe Mode container protection", "container_id", id)
-				return
-			}
-		} else {
-			for _, c := range containers {
-				if c.ID == id || strings.HasPrefix(c.ID, id) {
-					name := strings.TrimPrefix(c.Name, "/")
-					if strings.HasPrefix(name, "homestead-docker-socket-proxy") {
-						writeServiceError(w, http.StatusForbidden, "docker-socket-proxy is a required system container and cannot be deleted")
-						return
-					}
-					if safeMode && (name == core.CaddyContainerName || name == "homestead-rauthy") {
-						writeServiceError(w, http.StatusForbidden, "Safe Mode protects "+name+"; turn off Safe Mode in Settings -> Security & Core to remove it")
-						return
-					}
-					break
+		return true
+	}
+	containers, listErr := router.containerList.List(r.Context())
+	if listErr != nil {
+		if safeMode {
+			writeDockerError(w, listErr, "could not verify Safe Mode container protection", "container_id", id)
+			return false
+		}
+		return true
+	}
+	for _, c := range containers {
+		if c.ID == id || strings.HasPrefix(c.ID, id) {
+			name := strings.TrimPrefix(c.Name, "/")
+			if strings.HasPrefix(name, "homestead-docker-socket-proxy") {
+				verb := action + "d"
+				if action == "stop" {
+					verb = "stopped"
+				} else if action == "restart" {
+					verb = "restarted"
+				} else if action == "remove" {
+					verb = "removed"
 				}
+				writeServiceError(w, http.StatusForbidden, "docker-socket-proxy is a required system container and cannot be "+verb)
+				return false
 			}
+			if safeMode && (name == core.CaddyContainerName || name == "homestead-rauthy") {
+				writeServiceError(w, http.StatusForbidden, "Safe Mode protects "+name+"; turn off Safe Mode in Settings -> Security & Core to "+action+" it")
+				return false
+			}
+			break
 		}
+	}
+	return true
+}
+
+func (router *Router) handleDeleteContainer(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if !router.checkSafeModeCoreProtection(w, r, id, "remove") {
+		return
 	}
 	result, err := router.containerDeleter.Delete(r.Context(), id)
 	if err != nil {
@@ -669,13 +686,21 @@ func (router *Router) handleStartContainer(w http.ResponseWriter, r *http.Reques
 	router.containerLifecycle(w, r, router.containerOps.Start)
 }
 
-// handleStopContainer stops any discovered container by its Docker ID.
+// handleStopContainer stops any discovered non-protected container by its Docker ID.
 func (router *Router) handleStopContainer(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if !router.checkSafeModeCoreProtection(w, r, id, "stop") {
+		return
+	}
 	router.containerLifecycle(w, r, router.containerOps.Stop)
 }
 
-// handleRestartContainer restarts any discovered non-infrastructure container by its Docker ID.
+// handleRestartContainer restarts any discovered non-protected container by its Docker ID.
 func (router *Router) handleRestartContainer(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if !router.checkSafeModeCoreProtection(w, r, id, "restart") {
+		return
+	}
 	router.containerLifecycle(w, r, router.containerOps.Restart)
 }
 

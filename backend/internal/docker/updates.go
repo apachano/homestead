@@ -310,7 +310,7 @@ func updateEligibility(
 	hasCompose bool,
 	state system.State,
 ) (bool, string, string) {
-	if projectName == "homestead" {
+	if projectName == "homestead" || isCoreComposeProject(projectName) {
 		return false, "Homestead infrastructure containers cannot be updated here", updateScopeNone
 	}
 	if app, exists := state.Apps[appName]; exists && strings.HasPrefix(projectName, "homestead-") && app.Source == "marketplace" {

@@ -405,7 +405,7 @@ func (manager *Manager) Stop(ctx context.Context, id string) error {
 	if labels["com.docker.compose.project"] == "homestead" {
 		return ErrProtectedContainer
 	}
-	if manager.state.Snapshot().Settings.SafeMode && isCoreApplianceRole(labels) {
+	if manager.state.Snapshot().Settings.SafeMode && isProtectedCoreLabels(labels) {
 		return ErrProtectedContainer
 	}
 	if _, err := manager.run(ctx, commandRequest{
@@ -428,7 +428,7 @@ func (manager *Manager) Restart(ctx context.Context, id string) error {
 	if labels["com.docker.compose.project"] == "homestead" {
 		return ErrProtectedContainer
 	}
-	if manager.state.Snapshot().Settings.SafeMode && isCoreApplianceRole(labels) {
+	if manager.state.Snapshot().Settings.SafeMode && isProtectedCoreLabels(labels) {
 		return ErrProtectedContainer
 	}
 	if _, err := manager.run(ctx, commandRequest{
@@ -683,7 +683,7 @@ func (manager *Manager) Delete(ctx context.Context, id string) (DeleteResult, er
 		defer lock.Unlock()
 	}
 	state := manager.state.Snapshot()
-	if state.Settings.SafeMode && isCoreApplianceRole(info.Labels) {
+	if state.Settings.SafeMode && isProtectedCoreLabels(info.Labels) {
 		return DeleteResult{}, ErrProtectedContainer
 	}
 	if strings.HasPrefix(projectName, "homestead-") {
@@ -1082,15 +1082,25 @@ func dockerCommandError(action string, err error) error {
 	return fmt.Errorf("%w: %s: %w", ErrDockerUnavailable, action, err)
 }
 
+// isCoreComposeProject reports whether a Compose project name belongs to a managed core bundle.
+func isCoreComposeProject(projectName string) bool {
+	return projectName == "core" || projectName == "rauthy"
+}
+
 // isCoreApplianceRole reports whether labels mark a bundled core-proxy or core-auth service.
 func isCoreApplianceRole(labels map[string]string) bool {
 	role := labels["io.appliance.role"]
 	return role == "core-proxy" || role == "core-auth"
 }
 
+// isProtectedCoreLabels reports whether labels identify a managed core proxy or SSO container.
+func isProtectedCoreLabels(labels map[string]string) bool {
+	return isCoreApplianceRole(labels) || isCoreComposeProject(labels["com.docker.compose.project"])
+}
+
 // applyCoreDeleteProtection marks bundled core-proxy/core-auth containers non-deletable while Safe Mode is on.
 func applyCoreDeleteProtection(canDelete bool, reason string, labels map[string]string, safeMode bool) (bool, string) {
-	if safeMode && isCoreApplianceRole(labels) {
+	if safeMode && isProtectedCoreLabels(labels) {
 		return false, "Protected by Safe Mode; turn off Safe Mode in Settings -> Security & Core to remove it"
 	}
 	return canDelete, reason
@@ -1098,7 +1108,7 @@ func applyCoreDeleteProtection(canDelete bool, reason string, labels map[string]
 
 // applyCoreUpdateProtection marks bundled core-proxy/core-auth containers non-updatable while Safe Mode is on.
 func applyCoreUpdateProtection(canUpdate bool, reason, scope string, labels map[string]string, safeMode bool) (bool, string, string) {
-	if safeMode && isCoreApplianceRole(labels) {
+	if safeMode && isProtectedCoreLabels(labels) {
 		return false, "Managed by Safe Mode — updates are controlled by Homestead", updateScopeNone
 	}
 	return canUpdate, reason, scope

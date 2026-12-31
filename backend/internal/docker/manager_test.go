@@ -1017,6 +1017,35 @@ func TestStopProtectsCoreApplianceWhenSafeModeOn(t *testing.T) {
 	}
 }
 
+func TestCoreComposeProjectsProtectedWithoutRoleLabel(t *testing.T) {
+	if canUpdate, _, _ := updateEligibility("core", "", "caddy:2", true, system.State{}); canUpdate {
+		t.Fatal("expected core compose project ineligible for direct container updates")
+	}
+	if canUpdate, _, _ := updateEligibility("rauthy", "", "ghcr.io/sebadob/rauthy:0.38.5", true, system.State{}); canUpdate {
+		t.Fatal("expected rauthy compose project ineligible for direct container updates")
+	}
+	runner := &fakeCommandRunner{output: func(_ context.Context, request commandRequest) ([]byte, error) {
+		if request.arguments[0] == "inspect" {
+			labelsJSON := `{"com.docker.compose.project":"core"}`
+			if strings.Contains(strings.Join(request.arguments, " "), ".State.Running") {
+				return []byte(labelsJSON + "\ntrue\nfalse\n"), nil
+			}
+			return []byte(labelsJSON), nil
+		}
+		return nil, nil
+	}}
+	manager := newTestManager(t, runner)
+	if err := manager.Stop(context.Background(), "a1b2c3d4e5f6"); !errors.Is(err, ErrProtectedContainer) {
+		t.Fatalf("Stop on core project without role label = %v, want ErrProtectedContainer", err)
+	}
+	if err := manager.Restart(context.Background(), "a1b2c3d4e5f6"); !errors.Is(err, ErrProtectedContainer) {
+		t.Fatalf("Restart on core project without role label = %v, want ErrProtectedContainer", err)
+	}
+	if _, err := manager.Delete(context.Background(), "a1b2c3d4e5f6"); !errors.Is(err, ErrProtectedContainer) {
+		t.Fatalf("Delete on core project without role label = %v, want ErrProtectedContainer", err)
+	}
+}
+
 func newTestManager(t *testing.T, runner commandRunner) *Manager {
 	t.Helper()
 	root := t.TempDir()
