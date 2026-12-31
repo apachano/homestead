@@ -76,6 +76,8 @@ export function AppOverviewPanel(props: AppOverviewPanelProps): JSX.Element {
     try {
       await props.onDetach();
       setIsConfirmingDetach(false);
+    } catch {
+      // App.tsx sets appActionError; keep inline confirmation open so the user sees the failure.
     } finally {
       setIsDetaching(false);
     }
@@ -167,7 +169,10 @@ export function AppOverviewPanel(props: AppOverviewPanelProps): JSX.Element {
                 when={validateDomain(app().domain) === null}
                 fallback={<span>{app().domain}.local</span>}
               >
-                <a class={styles.currentAddressLink} href={`http://${app().domain}.local`}>
+                <a
+                  class={styles.currentAddressLink}
+                  href={`${window.location.protocol}//${app().domain}.local`}
+                >
                   {app().domain}.local
                 </a>
               </Show>
@@ -180,7 +185,10 @@ export function AppOverviewPanel(props: AppOverviewPanelProps): JSX.Element {
                     aria-label="Local address"
                     value={domain()}
                     disabled={props.busy() || isSaving()}
-                    onInput={(event) => setDomain(event.currentTarget.value)}
+                    onInput={(event) => {
+                      setSaved(false);
+                      setDomain(event.currentTarget.value);
+                    }}
                   />
                   <span>.local</span>
                 </div>
@@ -192,7 +200,10 @@ export function AppOverviewPanel(props: AppOverviewPanelProps): JSX.Element {
                   type="number"
                   value={port()}
                   disabled={props.busy() || isSaving()}
-                  onInput={(event) => setPort(Number(event.currentTarget.value))}
+                  onInput={(event) => {
+                    setSaved(false);
+                    setPort(Number(event.currentTarget.value));
+                  }}
                 />
               </label>
             </div>
@@ -201,7 +212,10 @@ export function AppOverviewPanel(props: AppOverviewPanelProps): JSX.Element {
                 type="checkbox"
                 checked={requireSSO()}
                 disabled={props.busy() || isSaving()}
-                onChange={(event) => setRequireSSO(event.currentTarget.checked)}
+                onChange={(event) => {
+                  setSaved(false);
+                  setRequireSSO(event.currentTarget.checked);
+                }}
               />{' '}
               Require SSO (opt-in; leave unchecked for mobile apps like Jellyfin or Home Assistant)
             </label>

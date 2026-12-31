@@ -323,7 +323,7 @@ func (manager *Manager) List(ctx context.Context) ([]Container, error) {
 		}
 		labels := parseLabels(raw.Labels)
 		projectName := labels["com.docker.compose.project"]
-		appName, managed := manager.managedAppName(projectName, state)
+		appName, managed := manager.managedAppName(projectName, labels, state)
 		if projectName != "" {
 			projectCounts[projectName]++
 		}
@@ -336,9 +336,13 @@ func (manager *Manager) List(ctx context.Context) ([]Container, error) {
 		canDelete, deleteReason := deleteEligibility(
 			entry.projectName, entry.appName, entry.managed, entry.raw.State, projectCounts[entry.projectName],
 		)
+		canDelete, deleteReason = applyCoreDeleteProtection(canDelete, deleteReason, entry.labels, state.Settings.SafeMode)
 		hasCompose := manager.hasComposeSource(entry.labels)
 		canUpdate, updateReason, updateScope := updateEligibility(
 			entry.projectName, entry.appName, entry.raw.Image, hasCompose, state,
+		)
+		canUpdate, updateReason, updateScope = applyCoreUpdateProtection(
+			canUpdate, updateReason, updateScope, entry.labels, state.Settings.SafeMode,
 		)
 		cached := manager.cachedUpdate(entry.raw.ID)
 		checkedAt := ""
@@ -401,6 +405,9 @@ func (manager *Manager) Stop(ctx context.Context, id string) error {
 	if labels["com.docker.compose.project"] == "homestead" {
 		return ErrProtectedContainer
 	}
+	if manager.state.Snapshot().Settings.SafeMode && isProtectedCoreLabels(labels) {
+		return ErrProtectedContainer
+	}
 	if _, err := manager.run(ctx, commandRequest{
 		timeout: 30 * time.Second, arguments: []string{"stop", "--time", "10", id},
 	}); err != nil {
@@ -419,6 +426,9 @@ func (manager *Manager) Restart(ctx context.Context, id string) error {
 		return err
 	}
 	if labels["com.docker.compose.project"] == "homestead" {
+		return ErrProtectedContainer
+	}
+	if manager.state.Snapshot().Settings.SafeMode && isProtectedCoreLabels(labels) {
 		return ErrProtectedContainer
 	}
 	if _, err := manager.run(ctx, commandRequest{
@@ -496,15 +506,23 @@ func (manager *Manager) Details(ctx context.Context, id string) (ContainerDetail
 	if err := json.Unmarshal([]byte(lines[4]), &labels); err != nil {
 		return ContainerDetails{}, fmt.Errorf("%w: decode container labels: %v", ErrDockerUnavailable, err)
 	}
-	_ = json.Unmarshal([]byte(lines[5]), &rawPorts)
-	_ = json.Unmarshal([]byte(lines[6]), &restartPolicy)
+	if lines[5] != "" && lines[5] != "null" {
+		if err := json.Unmarshal([]byte(lines[5]), &rawPorts); err != nil {
+			return ContainerDetails{}, fmt.Errorf("%w: decode container ports: %v", ErrDockerUnavailable, err)
+		}
+	}
+	if lines[6] != "" && lines[6] != "null" {
+		if err := json.Unmarshal([]byte(lines[6]), &restartPolicy); err != nil {
+			return ContainerDetails{}, fmt.Errorf("%w: decode container restart policy: %v", ErrDockerUnavailable, err)
+		}
+	}
 	if labels == nil {
 		labels = make(map[string]string)
 	}
 
 	projectName := labels["com.docker.compose.project"]
 	state := manager.state.Snapshot()
-	appName, managed := manager.managedAppName(projectName, state)
+	appName, managed := manager.managedAppName(projectName, labels, state)
 	stackCount := 1
 	if managed && appName != "" && projectName != "" {
 		if count, countErr := manager.projectContainerCount(ctx, projectName); countErr == nil && count > 0 {
@@ -512,6 +530,7 @@ func (manager *Manager) Details(ctx context.Context, id string) (ContainerDetail
 		}
 	}
 	canDelete, deleteReason := deleteEligibility(projectName, appName, managed, status, stackCount)
+	canDelete, deleteReason = applyCoreDeleteProtection(canDelete, deleteReason, labels, state.Settings.SafeMode)
 
 	composeFiles := make([]string, 0)
 	if files, _, err := importSource(labels); err == nil {
@@ -664,6 +683,9 @@ func (manager *Manager) Delete(ctx context.Context, id string) (DeleteResult, er
 		defer lock.Unlock()
 	}
 	state := manager.state.Snapshot()
+	if state.Settings.SafeMode && isProtectedCoreLabels(info.Labels) {
+		return DeleteResult{}, ErrProtectedContainer
+	}
 	if strings.HasPrefix(projectName, "homestead-") {
 		appName := strings.TrimPrefix(projectName, "homestead-")
 		if _, exists := state.Apps[appName]; exists && manager.isManagedAppContainer(appName, info.Labels) {
@@ -793,7 +815,7 @@ func (manager *Manager) isInsideHomesteadDataDir(file string) bool {
 	if err != nil {
 		return false
 	}
-	for _, sub := range []string{"apps", "imports"} {
+	for _, sub := range []string{"apps", "imports", "core", "backups"} {
 		root, rootErr := canonicalPath(filepath.Join(manager.cfg.DataDir, sub))
 		if rootErr != nil {
 			continue
@@ -975,7 +997,7 @@ func (manager *Manager) Import(ctx context.Context, id string) (system.ImportedP
 	}
 	defer lock.Unlock()
 	state := manager.state.Snapshot()
-	if _, managed := manager.managedAppName(projectName, state); managed {
+	if _, managed := manager.managedAppName(projectName, labels, state); managed {
 		return system.ImportedProject{}, "", ErrAlreadyManaged
 	}
 
@@ -1060,9 +1082,44 @@ func dockerCommandError(action string, err error) error {
 	return fmt.Errorf("%w: %s: %w", ErrDockerUnavailable, action, err)
 }
 
-// managedAppName resolves a Compose project to a persisted Homestead app or import.
-func (manager *Manager) managedAppName(projectName string, state system.State) (string, bool) {
+// isCoreComposeProject reports whether a Compose project name belongs to a managed core bundle.
+func isCoreComposeProject(projectName string) bool {
+	return projectName == "core" || projectName == "rauthy"
+}
+
+// isCoreApplianceRole reports whether labels mark a bundled core-proxy or core-auth service.
+func isCoreApplianceRole(labels map[string]string) bool {
+	role := labels["io.appliance.role"]
+	return role == "core-proxy" || role == "core-auth"
+}
+
+// isProtectedCoreLabels reports whether labels identify a managed core proxy or SSO container.
+func isProtectedCoreLabels(labels map[string]string) bool {
+	return isCoreApplianceRole(labels) || isCoreComposeProject(labels["com.docker.compose.project"])
+}
+
+// applyCoreDeleteProtection marks bundled core-proxy/core-auth containers non-deletable while Safe Mode is on.
+func applyCoreDeleteProtection(canDelete bool, reason string, labels map[string]string, safeMode bool) (bool, string) {
+	if safeMode && isProtectedCoreLabels(labels) {
+		return false, "Protected by Safe Mode; turn off Safe Mode in Settings -> Security & Core to remove it"
+	}
+	return canDelete, reason
+}
+
+// applyCoreUpdateProtection marks bundled core-proxy/core-auth containers non-updatable while Safe Mode is on.
+func applyCoreUpdateProtection(canUpdate bool, reason, scope string, labels map[string]string, safeMode bool) (bool, string, string) {
+	if safeMode && isProtectedCoreLabels(labels) {
+		return false, "Managed by Safe Mode — updates are controlled by Homestead", updateScopeNone
+	}
+	return canUpdate, reason, scope
+}
+
+// managedAppName resolves a Compose project or bundled appliance label to a managed Homestead entry.
+func (manager *Manager) managedAppName(projectName string, labels map[string]string, state system.State) (string, bool) {
 	if projectName == "homestead" {
+		return "", true
+	}
+	if labels["io.appliance.managed"] == "true" {
 		return "", true
 	}
 	if strings.HasPrefix(projectName, "homestead-") {

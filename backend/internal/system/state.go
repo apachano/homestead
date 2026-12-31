@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 )
 
 // dnsLabelPattern restricts app, domain, server, and catalog identifiers to lowercase DNS labels.
@@ -75,10 +76,14 @@ var (
 	hostnamePattern    = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$`)
 )
 
-// containsControlOrCaddyToken rejects ASCII control characters and Caddy block/comment syntax.
+// containsControlOrCaddyToken rejects ASCII/Unicode control characters, whitespace controls, and Caddy syntax.
 func containsControlOrCaddyToken(value string) bool {
 	for _, r := range value {
-		if r < 0x20 || r == 0x7f || r == '{' || r == '}' || r == ';' || r == '#' || r == '"' || r == '\'' {
+		if unicode.IsControl(r) || (unicode.IsSpace(r) && r != ' ') {
+			return true
+		}
+		switch r {
+		case '{', '}', ';', '#', '"', '\'', '`', '\\', '$':
 			return true
 		}
 	}
@@ -135,6 +140,9 @@ func ValidateExternalSSOConfig(cfg *ExternalSSOConfig) error {
 		if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
 			return fmt.Errorf("%w: issuer_url must use http:// or https://", ErrInvalidInput)
 		}
+		if parsed.Scheme == "http" && !cfg.AllowInsecure {
+			return fmt.Errorf("%w: issuer_url must use https:// unless allow_insecure is enabled", ErrInvalidInput)
+		}
 	}
 	if portalURL := strings.TrimSpace(cfg.AdminPortalURL); portalURL != "" {
 		if containsControlOrCaddyToken(portalURL) || strings.ContainsAny(portalURL, " \t") {
@@ -153,11 +161,34 @@ type ExternalSSOConfig struct {
 	IssuerURL       string   `json:"issuer_url,omitempty"`
 	ClientID        string   `json:"client_id,omitempty"`
 	ClientSecret    string   `json:"client_secret,omitempty"`
+	HasClientSecret bool     `json:"has_client_secret,omitempty"`
+	AllowInsecure   bool     `json:"allow_insecure,omitempty"`
 	ForwardAuthAddr string   `json:"forward_auth_addr,omitempty"`
 	ForwardAuthURI  string   `json:"forward_auth_uri,omitempty"`
 	CopyHeaders     []string `json:"copy_headers,omitempty"`
 	ManagerGroup    string   `json:"manager_group,omitempty"`
 	AdminPortalURL  string   `json:"admin_portal_url,omitempty"`
+}
+
+// Redacted returns a copy of cfg with ClientSecret cleared and HasClientSecret derived.
+func (cfg ExternalSSOConfig) Redacted() ExternalSSOConfig {
+	out := cfg
+	out.HasClientSecret = strings.TrimSpace(cfg.ClientSecret) != ""
+	out.ClientSecret = ""
+	if len(cfg.CopyHeaders) > 0 {
+		out.CopyHeaders = append([]string(nil), cfg.CopyHeaders...)
+	}
+	return out
+}
+
+// Redacted returns a copy of CoreProxySettings safe to serialize in HTTP API responses.
+func (settings CoreProxySettings) Redacted() CoreProxySettings {
+	out := settings
+	if settings.ExternalSSO != nil {
+		redacted := settings.ExternalSSO.Redacted()
+		out.ExternalSSO = &redacted
+	}
+	return out
 }
 
 // CoreProxySettings records ownership, generic target metadata, provider modes, and drift state.
@@ -432,16 +463,27 @@ func (store *StateStore) SetOnChange(fn func(State)) {
 
 // snapshotLocked clones the current state; callers must hold store.mutex.
 func (store *StateStore) snapshotLocked() State {
+	settings := store.state.Settings
+	if settings.CoreProxy.ExternalSSO != nil {
+		extCopy := *settings.CoreProxy.ExternalSSO
+		if len(extCopy.CopyHeaders) > 0 {
+			extCopy.CopyHeaders = append([]string(nil), extCopy.CopyHeaders...)
+		}
+		settings.CoreProxy.ExternalSSO = &extCopy
+	}
 	result := State{
 		SchemaVersion:    store.state.SchemaVersion,
 		ServerName:       store.state.ServerName,
 		IsConfigured:     store.state.IsConfigured,
 		UpdateChannel:    store.state.UpdateChannel,
-		Settings:         store.state.Settings,
+		Settings:         settings,
 		Apps:             make(map[string]AppRecord, len(store.state.Apps)),
 		ImportedProjects: make(map[string]ImportedProject, len(store.state.ImportedProjects)),
 	}
 	for name, app := range store.state.Apps {
+		if len(app.Routes) > 0 {
+			app.Routes = append([]Route(nil), app.Routes...)
+		}
 		result.Apps[name] = app
 	}
 	for projectName, project := range store.state.ImportedProjects {
@@ -630,10 +672,24 @@ func (store *StateStore) UpdateCoreProxy(patch CoreProxyPatch) (CoreProxySetting
 		store.state.Settings.CoreProxy.SSOEnabled = *patch.SSOEnabled
 	}
 	if patch.ProxyMode != nil {
-		store.state.Settings.CoreProxy.ProxyMode = *patch.ProxyMode
+		switch *patch.ProxyMode {
+		case ProxyModeCaddy, ProxyModeBuiltin, ProxyModeExternal:
+			store.state.Settings.CoreProxy.ProxyMode = *patch.ProxyMode
+		default:
+			store.state.Settings.CoreProxy = prev
+			store.state.SchemaVersion = prevSchema
+			return CoreProxySettings{}, fmt.Errorf("%w: invalid proxy_mode %q", ErrInvalidInput, *patch.ProxyMode)
+		}
 	}
 	if patch.AuthProvider != nil {
-		store.state.Settings.CoreProxy.AuthProvider = *patch.AuthProvider
+		switch *patch.AuthProvider {
+		case AuthProviderRauthy, AuthProviderExternal, AuthProviderNone:
+			store.state.Settings.CoreProxy.AuthProvider = *patch.AuthProvider
+		default:
+			store.state.Settings.CoreProxy = prev
+			store.state.SchemaVersion = prevSchema
+			return CoreProxySettings{}, fmt.Errorf("%w: invalid auth_provider %q", ErrInvalidInput, *patch.AuthProvider)
+		}
 	}
 	if patch.AppID != nil {
 		store.state.Settings.CoreProxy.AppID = *patch.AppID
@@ -668,6 +724,10 @@ func (store *StateStore) UpdateCoreProxy(patch CoreProxyPatch) (CoreProxySetting
 		cfg.IssuerURL = strings.TrimSpace(cfg.IssuerURL)
 		cfg.ClientID = strings.TrimSpace(cfg.ClientID)
 		cfg.ClientSecret = strings.TrimSpace(cfg.ClientSecret)
+		if cfg.ClientSecret == "" && prev.ExternalSSO != nil {
+			cfg.ClientSecret = strings.TrimSpace(prev.ExternalSSO.ClientSecret)
+		}
+		cfg.HasClientSecret = false
 		cfg.ForwardAuthAddr = strings.TrimSpace(cfg.ForwardAuthAddr)
 		cfg.ForwardAuthURI = strings.TrimSpace(cfg.ForwardAuthURI)
 		cfg.ManagerGroup = strings.TrimSpace(cfg.ManagerGroup)

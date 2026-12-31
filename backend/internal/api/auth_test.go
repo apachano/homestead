@@ -14,7 +14,6 @@ import (
 
 	"homestead/internal/auth"
 	"homestead/internal/docker"
-	"homestead/internal/system"
 )
 
 type stubContainerListAndDelete struct {
@@ -161,7 +160,7 @@ func TestAuthEndpointsMiddlewareCookiesAndRateLimit(t *testing.T) {
 	}
 }
 
-func TestSSOLoginRequiresLoopbackAndManagerRole(t *testing.T) {
+func TestLegacySSOLoginEndpointRemoved(t *testing.T) {
 	router, _ := newSettingsTestRouter(t, true)
 	router.lanAccess = newFakeLANAccess(t)
 	authStore, err := auth.NewStore(filepath.Join(t.TempDir(), "auth.json"))
@@ -169,72 +168,21 @@ func TestSSOLoginRequiresLoopbackAndManagerRole(t *testing.T) {
 		t.Fatal(err)
 	}
 	router.ConfigureAuth(authStore)
-	enabled := true
-	sso := true
-	if _, err := router.state.UpdateCoreProxy(system.CoreProxyPatch{Enabled: &enabled, SSOEnabled: &sso}); err != nil {
-		t.Fatal(err)
-	}
 
-	// Non-loopback peer spoofing Remote-User is rejected with 403.
-	spoof := httptest.NewRequest(http.MethodGet, "/api/auth/sso/login", nil)
-	spoof.Host = "homestead.local"
-	spoof.RemoteAddr = "192.168.1.50:40000"
-	spoof.Header.Set("Remote-User", "alice")
-	spoof.Header.Set("Remote-Groups", "homestead-managers")
+	req := httptest.NewRequest(http.MethodGet, "/api/auth/sso/login", nil)
+	req.Host = "homestead.local"
+	req.RemoteAddr = "127.0.0.1:40000"
+	req.Header.Set("Remote-User", "admin@localhost")
+	req.Header.Set("Remote-Roles", "rauthy_admin")
 	rec := httptest.NewRecorder()
-	router.ServeHTTP(rec, spoof)
-	if rec.Code != http.StatusForbidden {
-		t.Fatalf("spoofed non-loopback SSO = %d, want 403", rec.Code)
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("legacy /api/auth/sso/login = %d, want 401 (no longer public)", rec.Code)
 	}
-
-	// Loopback peer without homestead-managers group is rejected with 403.
-	wrongGroup := httptest.NewRequest(http.MethodGet, "/api/auth/sso/login", nil)
-	wrongGroup.Host = "homestead.local"
-	wrongGroup.RemoteAddr = "127.0.0.1:40000"
-	wrongGroup.Header.Set("X-Real-IP", "192.168.1.25")
-	wrongGroup.Header.Set("Remote-User", "bob")
-	wrongGroup.Header.Set("Remote-Groups", "family")
-	rec = httptest.NewRecorder()
-	router.ServeHTTP(rec, wrongGroup)
-	if rec.Code != http.StatusForbidden {
-		t.Fatalf("SSO without manager role = %d, want 403", rec.Code)
-	}
-
-	// Valid loopback SSO user in homestead-managers receives session cookie and 302 /.
-	valid := httptest.NewRequest(http.MethodGet, "/api/auth/sso/login", nil)
-	valid.Host = "homestead.local"
-	valid.RemoteAddr = "127.0.0.1:40000"
-	valid.Header.Set("X-Real-IP", "192.168.1.25")
-	valid.Header.Set("X-Forwarded-Proto", "https")
-	valid.Header.Set("Remote-User", "alice")
-	valid.Header.Set("Remote-Groups", "family, homestead-managers")
-	rec = httptest.NewRecorder()
-	router.ServeHTTP(rec, valid)
-	if rec.Code != http.StatusFound || rec.Header().Get("Location") != "/" {
-		t.Fatalf("valid SSO login = %d loc=%q, want 302 /", rec.Code, rec.Header().Get("Location"))
-	}
-	var ssoCookie *http.Cookie
 	for _, c := range rec.Result().Cookies() {
 		if c.Name == auth.SessionCookieName {
-			ssoCookie = c
+			t.Fatalf("legacy /api/auth/sso/login must not mint a session cookie: %+v", c)
 		}
-	}
-	if ssoCookie == nil || !ssoCookie.Secure || !ssoCookie.HttpOnly {
-		t.Fatalf("unexpected SSO session cookie: %+v", ssoCookie)
-	}
-
-	// Bootstrapped Rauthy admin@localhost (role rauthy_admin, no group) also signs in cleanly.
-	adminReq := httptest.NewRequest(http.MethodGet, "/api/auth/sso/login", nil)
-	adminReq.Host = "homestead.local"
-	adminReq.RemoteAddr = "127.0.0.1:40001"
-	adminReq.Header.Set("X-Real-IP", "192.168.1.25")
-	adminReq.Header.Set("X-Forwarded-Proto", "https")
-	adminReq.Header.Set("Remote-User", "admin@localhost")
-	adminReq.Header.Set("Remote-Roles", "rauthy_admin")
-	rec = httptest.NewRecorder()
-	router.ServeHTTP(rec, adminReq)
-	if rec.Code != http.StatusFound || rec.Header().Get("Location") != "/" {
-		t.Fatalf("rauthy_admin SSO login = %d loc=%q, want 302 /", rec.Code, rec.Header().Get("Location"))
 	}
 }
 
@@ -250,6 +198,7 @@ func TestRecoveryCodeSetupLoginAndRegenerate(t *testing.T) {
 		t.Helper()
 		req := httptest.NewRequest(method, path, bytes.NewBufferString(body))
 		req.Host = "localhost:8080"
+		req.RemoteAddr = "127.0.0.1:41000"
 		req.Header.Set("Content-Type", "application/json")
 		if cookie != nil {
 			req.AddCookie(cookie)

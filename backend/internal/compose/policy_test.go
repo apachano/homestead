@@ -138,3 +138,24 @@ func TestValidatePolicyRejectsUnsafePublishedPorts(t *testing.T) {
 		})
 	}
 }
+
+func TestValidatePolicyRejectsUnsafeTopLevelVolumesAndNetworks(t *testing.T) {
+	tests := []struct {
+		name    string
+		compose string
+	}{
+		{"volume custom name", "services:\n  app:\n    image: nginx\nvolumes:\n  data:\n    name: other-app-data\n"},
+		{"volume custom driver", "services:\n  app:\n    image: nginx\nvolumes:\n  data:\n    driver: nfs\n"},
+		{"volume unknown key", "services:\n  app:\n    image: nginx\nvolumes:\n  data:\n    mystery: true\n"},
+		{"network custom name", "services:\n  app:\n    image: nginx\nnetworks:\n  net:\n    name: homestead-core\n"},
+		{"network custom driver", "services:\n  app:\n    image: nginx\nnetworks:\n  net:\n    driver: macvlan\n"},
+		{"undeclared long volume source", "services:\n  app:\n    image: nginx\n    volumes:\n      - type: volume\n        source: ghost\n        target: /data\n"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if err := ValidatePolicy("nginx", test.compose, t.TempDir(), 8082); err == nil {
+				t.Fatalf("expected policy rejection for %s", test.name)
+			}
+		})
+	}
+}

@@ -18,17 +18,33 @@ export interface AuthSession {
   readonly current: boolean;
 }
 
+/** Explicit reverse proxy mode values controlling :80/:443 ownership. */
+export const PROXY_MODES = ['caddy', 'builtin', 'external'] as const;
 /** Explicit reverse proxy mode controlling :80/:443 ownership. */
-export type ProxyMode = 'caddy' | 'builtin' | 'external';
+export type ProxyMode = (typeof PROXY_MODES)[number];
 
+/** Narrows an unknown string to a valid ProxyMode. */
+export function isProxyMode(value: unknown): value is ProxyMode {
+  return typeof value === 'string' && (PROXY_MODES as readonly string[]).includes(value);
+}
+
+/** Explicit household SSO provider mode values. */
+export const AUTH_PROVIDERS = ['rauthy', 'external', 'none'] as const;
 /** Explicit household SSO provider mode. */
-export type AuthProvider = 'rauthy' | 'external' | 'none';
+export type AuthProvider = (typeof AUTH_PROVIDERS)[number];
+
+/** Narrows an unknown string to a valid AuthProvider. */
+export function isAuthProvider(value: unknown): value is AuthProvider {
+  return typeof value === 'string' && (AUTH_PROVIDERS as readonly string[]).includes(value);
+}
 
 /** Optional standard OIDC (and legacy forward_auth) configuration for external SSO providers. */
 export interface ExternalSSOConfig {
   readonly issuer_url?: string;
   readonly client_id?: string;
   readonly client_secret?: string;
+  readonly has_client_secret?: boolean;
+  readonly allow_insecure?: boolean;
   readonly forward_auth_addr?: string;
   readonly forward_auth_uri?: string;
   readonly copy_headers?: readonly string[];

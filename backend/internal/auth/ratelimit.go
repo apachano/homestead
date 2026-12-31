@@ -37,6 +37,9 @@ func (l *Limiter) Allow(key string) (bool, time.Duration) {
 	cutoff := now.Add(-l.window)
 	if len(l.hits) >= maxTrackedClients {
 		l.pruneLocked(cutoff)
+		if _, exists := l.hits[key]; !exists && len(l.hits) >= maxTrackedClients {
+			return false, l.window
+		}
 	}
 	existing := pruneTimestamps(l.hits[key], cutoff)
 	if len(existing) >= l.max {

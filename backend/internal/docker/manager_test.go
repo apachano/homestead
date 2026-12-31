@@ -934,6 +934,118 @@ func TestContainerDetailsAndCompose(t *testing.T) {
 	})
 }
 
+func TestApplianceManagedLabelAndSafeModeDeleteProtection(t *testing.T) {
+	runner := &fakeCommandRunner{output: func(_ context.Context, _ commandRequest) ([]byte, error) {
+		encoded, err := json.Marshal(dockerContainer{
+			ID:     "999999999999",
+			Names:  "homestead-rauthy",
+			Image:  "ghcr.io/sebadob/rauthy:0.38.5",
+			State:  "running",
+			Labels: "com.docker.compose.project=rauthy,io.appliance.managed=true,io.appliance.role=core-auth",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return encoded, nil
+	}}
+	manager := newTestManager(t, runner)
+	containers, err := manager.List(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(containers) != 1 {
+		t.Fatalf("expected 1 container, got %d", len(containers))
+	}
+	if containers[0].Origin != "homestead" || containers[0].CanImport {
+		t.Fatalf("expected homestead-rauthy classified as managed and non-importable: %+v", containers[0])
+	}
+	if containers[0].CanDelete || !strings.Contains(containers[0].DeleteDisabledReason, "Safe Mode") {
+		t.Fatalf("expected Safe Mode delete protection on core-auth container: %+v", containers[0])
+	}
+	if containers[0].CanUpdate || !strings.Contains(containers[0].UpdateDisabledReason, "Safe Mode") {
+		t.Fatalf("expected Safe Mode update protection on core-auth container: %+v", containers[0])
+	}
+	safeOff := false
+	if _, err := manager.state.UpdateSettings(system.SettingsPatch{SafeMode: &safeOff}); err != nil {
+		t.Fatal(err)
+	}
+	containers, err = manager.List(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !containers[0].CanDelete {
+		t.Fatalf("expected core-auth container deletable when Safe Mode is off: %+v", containers[0])
+	}
+	if strings.Contains(containers[0].UpdateDisabledReason, "Safe Mode") {
+		t.Fatalf("expected Safe Mode update protection lifted when Safe Mode is off: %+v", containers[0])
+	}
+}
+
+func TestStopProtectsCoreApplianceWhenSafeModeOn(t *testing.T) {
+	runner := &fakeCommandRunner{output: func(_ context.Context, request commandRequest) ([]byte, error) {
+		if request.arguments[0] == "inspect" {
+			labelsJSON := `{"com.docker.compose.project":"rauthy","io.appliance.managed":"true","io.appliance.role":"core-auth"}`
+			if strings.Contains(strings.Join(request.arguments, " "), ".State.Running") {
+				return []byte(labelsJSON + "\ntrue\nfalse\n"), nil
+			}
+			return []byte(labelsJSON), nil
+		}
+		return nil, nil
+	}}
+	manager := newTestManager(t, runner)
+	if err := manager.Stop(context.Background(), "a1b2c3d4e5f6"); !errors.Is(err, ErrProtectedContainer) {
+		t.Fatalf("Stop error with Safe Mode on = %v, want ErrProtectedContainer", err)
+	}
+	if err := manager.Restart(context.Background(), "a1b2c3d4e5f6"); !errors.Is(err, ErrProtectedContainer) {
+		t.Fatalf("Restart error with Safe Mode on = %v, want ErrProtectedContainer", err)
+	}
+	if _, err := manager.Delete(context.Background(), "a1b2c3d4e5f6"); !errors.Is(err, ErrProtectedContainer) {
+		t.Fatalf("Delete error with Safe Mode on = %v, want ErrProtectedContainer", err)
+	}
+	if len(runner.calls) != 3 {
+		t.Fatalf("Docker commands with Safe Mode on = %v, want 3 inspects only", runner.calls)
+	}
+	safeOff := false
+	if _, err := manager.state.UpdateSettings(system.SettingsPatch{SafeMode: &safeOff}); err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.Stop(context.Background(), "a1b2c3d4e5f6"); err != nil {
+		t.Fatalf("Stop error with Safe Mode off = %v, want nil", err)
+	}
+	if len(runner.calls) != 5 || runner.calls[4][0] != "stop" {
+		t.Fatalf("expected inspect+stop with Safe Mode off, got %v", runner.calls)
+	}
+}
+
+func TestCoreComposeProjectsProtectedWithoutRoleLabel(t *testing.T) {
+	if canUpdate, _, _ := updateEligibility("core", "", "caddy:2", true, system.State{}); canUpdate {
+		t.Fatal("expected core compose project ineligible for direct container updates")
+	}
+	if canUpdate, _, _ := updateEligibility("rauthy", "", "ghcr.io/sebadob/rauthy:0.38.5", true, system.State{}); canUpdate {
+		t.Fatal("expected rauthy compose project ineligible for direct container updates")
+	}
+	runner := &fakeCommandRunner{output: func(_ context.Context, request commandRequest) ([]byte, error) {
+		if request.arguments[0] == "inspect" {
+			labelsJSON := `{"com.docker.compose.project":"core"}`
+			if strings.Contains(strings.Join(request.arguments, " "), ".State.Running") {
+				return []byte(labelsJSON + "\ntrue\nfalse\n"), nil
+			}
+			return []byte(labelsJSON), nil
+		}
+		return nil, nil
+	}}
+	manager := newTestManager(t, runner)
+	if err := manager.Stop(context.Background(), "a1b2c3d4e5f6"); !errors.Is(err, ErrProtectedContainer) {
+		t.Fatalf("Stop on core project without role label = %v, want ErrProtectedContainer", err)
+	}
+	if err := manager.Restart(context.Background(), "a1b2c3d4e5f6"); !errors.Is(err, ErrProtectedContainer) {
+		t.Fatalf("Restart on core project without role label = %v, want ErrProtectedContainer", err)
+	}
+	if _, err := manager.Delete(context.Background(), "a1b2c3d4e5f6"); !errors.Is(err, ErrProtectedContainer) {
+		t.Fatalf("Delete on core project without role label = %v, want ErrProtectedContainer", err)
+	}
+}
+
 func newTestManager(t *testing.T, runner commandRunner) *Manager {
 	t.Helper()
 	root := t.TempDir()

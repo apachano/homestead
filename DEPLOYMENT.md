@@ -18,6 +18,14 @@ Start the restricted Docker socket proxy:
 make deploy
 ```
 
+> **Trust boundary:** `docker-socket-proxy` binds unauthenticated on
+> `127.0.0.1:2375` with `POST`, `CONTAINERS`, `IMAGES`, `NETWORKS`, and
+> `VOLUMES` enabled so Homestead Manager can manage Compose stacks without
+> mounting `/var/run/docker.sock`. Only run trusted local services/users on the
+> host (or restrict local TCP access to `127.0.0.1:2375` via host firewall UID
+> rules), because any local process reaching `:2375` bypasses Homestead's
+> Compose policy checks.
+
 Install as a system service (Debian versioned release layout + self-updater):
 
 ```bash
@@ -50,8 +58,8 @@ HOMESTEAD_UPDATE_CHANNEL=stable # or beta
 HOMESTEAD_UPDATE_CHECK_INTERVAL=6h
 ```
 
-Versioning uses strict semver (previous stable release is `v0.2.0`;
-prerelease tags such as `v0.3.0-beta.1` automatically publish to the `beta`
+Versioning uses strict semver (previous stable release is `v0.3.0`;
+prerelease tags such as `v0.4.0-beta.1` automatically publish to the `beta`
 channel).
 
 > **Upgrade notes:**
@@ -60,10 +68,12 @@ channel).
 >   once from the matching release tarball (or `make install-debian`) to pick up
 >   updater socket and lifecycle fixes.
 > - **From `v0.3.0` (`cosmos`) to `v0.4.0`:** Existing `state.json` files migrate
->   losslessly from schema v2 → v3 with `safe_mode: true` and
->   `core_proxy.enabled: false` (so ports `:80`/`:443` are **not** unexpectedly
->   swapped during upgrade). Opt into managed Caddy HTTPS and Authelia under
->   **Settings → Security & Core**. Fresh installs default `core_proxy.enabled: true`.
+>   losslessly from schema v2 → v3 with `safe_mode: false`, `proxy_mode: "builtin"`,
+>   and `auth_provider: "none"` (so ports `:80`/`:443` are **not** unexpectedly
+>   swapped and Rauthy is **not** started during upgrade). Enable managed Caddy
+>   HTTPS and Rauthy SSO together under **Settings → Security & Core** by
+>   turning **Safe Mode** on. Fresh installs default to `safe_mode: true`,
+>   `proxy_mode: "caddy"`, and `auth_provider: "rauthy"`.
 
 ### Local HTTPS (Caddy), Root CA Trust & mDNS
 
@@ -79,15 +89,32 @@ channel).
 - **Embedded mDNS:** Enabled by default (`HOMESTEAD_MDNS_ENABLED=true`). Set
   `HOMESTEAD_MDNS_INTERFACE` to pin a specific LAN interface if needed.
 
-### Authentication & Lockout Recovery
+### Authentication, Recovery Code & Lockout Recovery
 
-- On first visit, Homestead Manager prompts you to create a single local admin
-  password (**no default password**). The Argon2id hash and SHA-256-hashed
-  session tokens live separately in `0600` `<DataDir>/auth.json`.
-- **Authelia (`homestead-authelia`):** Optional container enabled from
-  **Settings → Security & Core** for WebAuthn Passkeys, TOTP/2FA, and SSO via
-  opt-in Caddy `forward_auth` per `<app>.local` app. Manager's local login
-  always remains independent of Docker and Authelia.
+- **Fresh installs (`Safe Mode` ON):** Setup collects your admin email (default
+  `admin@localhost`) and password, bootstraps Rauthy (`https://rauthy.local`)
+  with the Argon2id hash (plaintext never touches disk or env vars), and shows a
+  one-time break-glass **recovery code** (`XXXX-XXXX-XXXX-XXXX`, Argon2id-hashed
+  in `0600` `<DataDir>/auth.json`).
+- **Rauthy (`homestead-rauthy`, `ghcr.io/sebadob/rauthy:0.38.5`):** Standalone
+  OIDC/Passkey/SSO provider at `https://rauthy.local` (Admin UI:
+  `https://rauthy.local/auth/v1/admin`, Account:
+  `https://rauthy.local/auth/v1/account`). Homestead authenticates via standard
+  **OIDC Authorization Code + PKCE (`S256`)** using declarative
+  `<DataDir>/core/rauthy/bootstrap/clients.json` with zero shared cookies.
+  Users with the `rauthy_admin` role or `homestead-managers` group can manage
+  Homestead.
+- **External SSO:** Switch Household SSO to **Self-Managed** (with Safe Mode
+  off) and configure `issuer_url`, `client_id`, and `client_secret` (optional
+  legacy `forward_auth` fields are still supported for non-OIDC apps).
+- **Local-only mode (`Off`):** `auth.json` stores a single local admin password
+  instead of a recovery code.
+- **LAN recovery failsafe:** In **Self-Managed** proxy mode (or if `:80` cannot
+  be bound in **Fallback** mode), Manager automatically exposes a LAN-restricted
+  recovery listener on the server's private IPv4 address(es) on `:8080`.
+- **Regenerating recovery code:** Open **Settings → Security & Core → Recovery
+  Code → Regenerate** (invalidates the previous code and signs out other
+  sessions).
 - **SSH lockout recovery:**
 
 ```bash
@@ -103,7 +130,7 @@ Emergency updater CLI commands on the host:
 sudo /usr/local/sbin/homestead-updater -status
 sudo /usr/local/sbin/homestead-updater -check
 sudo /usr/local/sbin/homestead-updater -rollback
-sudo /usr/local/sbin/homestead-updater -install-local /path/to/homestead-manager -local-version 0.1.0
+sudo /usr/local/sbin/homestead-updater -install-local /path/to/homestead-manager -local-version 0.4.0
 ```
 The proxy container is started by `docker compose` and remains loopback-only on
 `127.0.0.1:2375`; Docker application containers are never used to run the manager.

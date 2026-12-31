@@ -6,6 +6,7 @@ import (
 	"embed"
 	"encoding/json"
 	"errors"
+	"io"
 	"io/fs"
 	"log/slog"
 	"mime"
@@ -188,7 +189,6 @@ func (router *Router) routes() {
 	router.mux.HandleFunc("GET /api/auth/status", router.handleAuthStatus)
 	router.mux.HandleFunc("POST /api/auth/setup", router.handleAuthSetup)
 	router.mux.HandleFunc("POST /api/auth/login", router.handleAuthLogin)
-	router.mux.HandleFunc("GET /api/auth/sso/login", router.handleAuthSSOLogin)
 	router.mux.HandleFunc("GET /api/auth/oidc/login", router.handleAuthOIDCLogin)
 	router.mux.HandleFunc("GET /api/auth/oidc/callback", router.handleAuthOIDCCallback)
 	router.mux.HandleFunc("POST /api/auth/logout", router.handleAuthLogout)
@@ -317,8 +317,8 @@ func (router *Router) checkRequest(w http.ResponseWriter, r *http.Request) bool 
 		writeServiceError(w, http.StatusForbidden, "host not allowed")
 		return false
 	}
-	if coreProxyEnabled && len(r.Header.Values("X-Real-IP")) > 0 {
-		remoteAddr := effectiveRemoteAddr(r.RemoteAddr, r.Header, true)
+	if router.lanAccess != nil && coreProxyEnabled && len(r.Header.Values("X-Real-IP")) > 0 {
+		remoteAddr := effectiveRemoteAddr(r.RemoteAddr, r.Header, coreProxyEnabled)
 		allowed, err := router.lanAccess.isLANAdminRequest(host, remoteAddr, adminHost)
 		if err != nil {
 			writeInternalError(w, err)
@@ -597,37 +597,57 @@ func (router *Router) handleDeleteImport(w http.ResponseWriter, r *http.Request)
 
 // handleDeleteContainer removes a single unmanaged or single-container imported container,
 // or delegates a single-container Homestead app deletion to compose.Manager.
-func (router *Router) handleDeleteContainer(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
+// checkSafeModeCoreProtection fails closed under Safe Mode when a lifecycle or delete call
+// targets docker-socket-proxy or the fixed homestead-caddy / homestead-rauthy containers.
+func (router *Router) checkSafeModeCoreProtection(w http.ResponseWriter, r *http.Request, id, action string) bool {
 	safeMode := router.state.Snapshot().Settings.SafeMode
 	if router.containerList == nil {
 		if safeMode {
 			writeServiceError(w, http.StatusServiceUnavailable, "could not verify Safe Mode container protection")
-			return
+			return false
 		}
-	} else {
-		containers, listErr := router.containerList.List(r.Context())
-		if listErr != nil {
-			if safeMode {
-				writeDockerError(w, listErr, "could not verify Safe Mode container protection", "container_id", id)
-				return
-			}
-		} else {
-			for _, c := range containers {
-				if c.ID == id || strings.HasPrefix(c.ID, id) {
-					name := strings.TrimPrefix(c.Name, "/")
-					if strings.HasPrefix(name, "homestead-docker-socket-proxy") {
-						writeServiceError(w, http.StatusForbidden, "docker-socket-proxy is a required system container and cannot be deleted")
-						return
-					}
-					if safeMode && (name == core.CaddyContainerName || name == "homestead-rauthy") {
-						writeServiceError(w, http.StatusForbidden, "Safe Mode protects "+name+"; turn off Safe Mode in Settings -> Security & Core to remove it")
-						return
-					}
-					break
+		return true
+	}
+	containers, listErr := router.containerList.List(r.Context())
+	if listErr != nil {
+		if safeMode {
+			writeDockerError(w, listErr, "could not verify Safe Mode container protection", "container_id", id)
+			return false
+		}
+		return true
+	}
+	for _, c := range containers {
+		if c.ID == id || strings.HasPrefix(c.ID, id) {
+			name := strings.TrimPrefix(c.Name, "/")
+			if strings.HasPrefix(name, "homestead-docker-socket-proxy") {
+				var verb string
+				switch action {
+				case "stop":
+					verb = "stopped"
+				case "restart":
+					verb = "restarted"
+				case "remove":
+					verb = "removed"
+				default:
+					verb = action + "d"
 				}
+				writeServiceError(w, http.StatusForbidden, "docker-socket-proxy is a required system container and cannot be "+verb)
+				return false
 			}
+			if safeMode && (name == core.CaddyContainerName || name == "homestead-rauthy") {
+				writeServiceError(w, http.StatusForbidden, "Safe Mode protects "+name+"; turn off Safe Mode in Settings -> Security & Core to "+action+" it")
+				return false
+			}
+			break
 		}
+	}
+	return true
+}
+
+func (router *Router) handleDeleteContainer(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if !router.checkSafeModeCoreProtection(w, r, id, "remove") {
+		return
 	}
 	result, err := router.containerDeleter.Delete(r.Context(), id)
 	if err != nil {
@@ -669,13 +689,21 @@ func (router *Router) handleStartContainer(w http.ResponseWriter, r *http.Reques
 	router.containerLifecycle(w, r, router.containerOps.Start)
 }
 
-// handleStopContainer stops any discovered container by its Docker ID.
+// handleStopContainer stops any discovered non-protected container by its Docker ID.
 func (router *Router) handleStopContainer(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if !router.checkSafeModeCoreProtection(w, r, id, "stop") {
+		return
+	}
 	router.containerLifecycle(w, r, router.containerOps.Stop)
 }
 
-// handleRestartContainer restarts any discovered non-infrastructure container by its Docker ID.
+// handleRestartContainer restarts any discovered non-protected container by its Docker ID.
 func (router *Router) handleRestartContainer(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if !router.checkSafeModeCoreProtection(w, r, id, "restart") {
+		return
+	}
 	router.containerLifecycle(w, r, router.containerOps.Restart)
 }
 
@@ -1014,16 +1042,27 @@ func (router *Router) handleUpdateDomain(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, http.StatusOK, map[string]string{"status": "updated"})
 }
 
-// decodeJSON size-limits a request body and rejects unknown JSON fields.
+// decodeJSON size-limits a request body, rejects unknown fields, and rejects trailing tokens.
 func decodeJSON[T any](w http.ResponseWriter, r *http.Request) (T, error) {
 	var result T
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 	decoder := json.NewDecoder(r.Body)
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&result); err != nil {
-		writeServiceError(w, http.StatusBadRequest, "invalid JSON payload")
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			writeServiceError(w, http.StatusRequestEntityTooLarge, "request body too large")
+		} else {
+			writeServiceError(w, http.StatusBadRequest, "invalid JSON payload")
+		}
 		var zero T
 		return zero, err
+	}
+	var trailing any
+	if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) {
+		writeServiceError(w, http.StatusBadRequest, "invalid JSON payload")
+		var zero T
+		return zero, errors.New("unexpected trailing JSON data")
 	}
 	return result, nil
 }

@@ -124,27 +124,9 @@ export async function enableCoreProxy(): Promise<CoreStatusResponse> {
   return (await response.json()) as CoreStatusResponse;
 }
 
-/** Disables the managed Caddy reverse proxy without deleting data volumes. */
-export async function disableCoreProxy(): Promise<CoreStatusResponse> {
-  const response = await sendAuthJSON('POST', '/api/core/disable');
-  return (await response.json()) as CoreStatusResponse;
-}
-
 /** Decouples the managed Caddy reverse proxy for manual editing with zero data loss. */
 export async function decoupleCoreProxy(reason = 'manual'): Promise<CoreStatusResponse> {
   const response = await sendAuthJSON('POST', '/api/core/decouple', { reason });
-  return (await response.json()) as CoreStatusResponse;
-}
-
-/** Enables the managed SSO container (Rauthy). */
-export async function enableSSO(): Promise<CoreStatusResponse> {
-  const response = await sendAuthJSON('POST', '/api/core/sso/enable');
-  return (await response.json()) as CoreStatusResponse;
-}
-
-/** Disables the managed SSO container (Rauthy) while preserving data and secrets. */
-export async function disableSSO(): Promise<CoreStatusResponse> {
-  const response = await sendAuthJSON('POST', '/api/core/sso/disable');
   return (await response.json()) as CoreStatusResponse;
 }
 

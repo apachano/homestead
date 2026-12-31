@@ -51,7 +51,8 @@ func ValidatePolicy(appName, composeYAML, dataDir string, hostPort int) error {
 			return fmt.Errorf("top-level Compose key %q is denied", topKey)
 		}
 	}
-	if err := validateTopLevelVolumes(document["volumes"]); err != nil {
+	declaredVolumes, err := validateTopLevelVolumes(document["volumes"])
+	if err != nil {
 		return err
 	}
 	if err := validateTopLevelNetworks(document["networks"]); err != nil {
@@ -73,41 +74,58 @@ func ValidatePolicy(appName, composeYAML, dataDir string, hostPort int) error {
 		if err := validateHostNamespaces(serviceName, service); err != nil {
 			return err
 		}
-		if err := validateVolumes(serviceName, service, appDir); err != nil {
+		if err := validateVolumes(serviceName, service, appDir, declaredVolumes); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// validateTopLevelVolumes rejects external volumes and host-bind driver options.
-func validateTopLevelVolumes(raw interface{}) error {
+// validateTopLevelVolumes rejects external volumes, custom names/drivers, driver options, and unknown keys.
+func validateTopLevelVolumes(raw interface{}) (map[string]bool, error) {
+	declared := make(map[string]bool)
 	if raw == nil {
-		return nil
+		return declared, nil
 	}
 	volumes, ok := raw.(map[string]interface{})
 	if !ok {
-		return fmt.Errorf("top-level volumes must be a mapping")
+		return nil, fmt.Errorf("top-level volumes must be a mapping")
 	}
 	for name, entry := range volumes {
+		declared[name] = true
 		if entry == nil {
 			continue
 		}
 		cfg, ok := entry.(map[string]interface{})
 		if !ok {
-			return fmt.Errorf("volume %q definition must be a mapping or null", name)
+			return nil, fmt.Errorf("volume %q definition must be a mapping or null", name)
 		}
-		if ext, exists := cfg["external"]; exists && ext != false {
-			return fmt.Errorf("volume %q cannot be external", name)
-		}
-		if opts, exists := cfg["driver_opts"]; exists && opts != nil {
-			return fmt.Errorf("volume %q driver_opts is denied", name)
+		for key, val := range cfg {
+			switch key {
+			case "labels":
+			case "external":
+				if val != false && val != nil {
+					return nil, fmt.Errorf("volume %q cannot be external", name)
+				}
+			case "driver_opts":
+				if val != nil {
+					return nil, fmt.Errorf("volume %q driver_opts is denied", name)
+				}
+			case "name":
+				return nil, fmt.Errorf("volume %q custom name is denied", name)
+			case "driver":
+				if val != nil && val != "local" {
+					return nil, fmt.Errorf("volume %q custom driver is denied", name)
+				}
+			default:
+				return nil, fmt.Errorf("volume %q key %q is denied", name, key)
+			}
 		}
 	}
-	return nil
+	return declared, nil
 }
 
-// validateTopLevelNetworks rejects external networks and custom driver options.
+// validateTopLevelNetworks rejects external networks, custom names/drivers, driver options, and unknown keys.
 func validateTopLevelNetworks(raw interface{}) error {
 	if raw == nil {
 		return nil
@@ -124,11 +142,26 @@ func validateTopLevelNetworks(raw interface{}) error {
 		if !ok {
 			return fmt.Errorf("network %q definition must be a mapping or null", name)
 		}
-		if ext, exists := cfg["external"]; exists && ext != false {
-			return fmt.Errorf("network %q cannot be external", name)
-		}
-		if opts, exists := cfg["driver_opts"]; exists && opts != nil {
-			return fmt.Errorf("network %q driver_opts is denied", name)
+		for key, val := range cfg {
+			switch key {
+			case "labels", "internal":
+			case "external":
+				if val != false && val != nil {
+					return fmt.Errorf("network %q cannot be external", name)
+				}
+			case "driver_opts":
+				if val != nil {
+					return fmt.Errorf("network %q driver_opts is denied", name)
+				}
+			case "name":
+				return fmt.Errorf("network %q custom name is denied", name)
+			case "driver":
+				if val != nil && val != "bridge" {
+					return fmt.Errorf("network %q custom driver is denied", name)
+				}
+			default:
+				return fmt.Errorf("network %q key %q is denied", name, key)
+			}
 		}
 	}
 	return nil
@@ -258,7 +291,7 @@ func validateHostNamespaces(serviceName string, service map[string]interface{}) 
 }
 
 // validateVolumes strictly parses short- and long-form volume entries and rejects host escapes.
-func validateVolumes(serviceName string, service map[string]interface{}, appDir string) error {
+func validateVolumes(serviceName string, service map[string]interface{}, appDir string, declaredVolumes map[string]bool) error {
 	rawVolumes, exists := service["volumes"]
 	if !exists || rawVolumes == nil {
 		return nil
@@ -283,7 +316,14 @@ func validateVolumes(serviceName string, service map[string]interface{}, appDir 
 			volType, _ := typed["type"].(string)
 			volType = strings.ToLower(strings.TrimSpace(volType))
 			switch volType {
-			case "volume", "tmpfs":
+			case "tmpfs":
+				continue
+			case "volume":
+				if src, ok := typed["source"].(string); ok && strings.TrimSpace(src) != "" {
+					if !declaredVolumes[strings.TrimSpace(src)] {
+						return fmt.Errorf("service %q references undeclared volume %q", serviceName, strings.TrimSpace(src))
+					}
+				}
 				continue
 			case "bind":
 				source, ok := typed["source"].(string)

@@ -20,11 +20,10 @@ const cacheFlushClass uint16 = dns.ClassINET | (1 << 15)
 // Registry holds active .local A records guarded by sync.RWMutex.
 // Records update live without rebinding UDP port 5353.
 type Registry struct {
-	mu       sync.RWMutex
-	hosts    map[string]bool
-	ips      []net.IP
-	ttl      uint32
-	baseHost string
+	mu    sync.RWMutex
+	hosts map[string]bool
+	ips   []net.IP
+	ttl   uint32
 }
 
 // NewRegistry creates an empty mDNS zone with DefaultTTLSeconds.
@@ -47,7 +46,7 @@ func (registry *Registry) SetState(state system.State) {
 	if baseFQDN != "" {
 		next[baseFQDN] = true
 	}
-	if state.Settings.CoreProxy.SSOEnabled || state.Settings.CoreProxy.AuthProvider == system.AuthProviderRauthy {
+	if state.Settings.CoreProxy.AuthProvider == system.AuthProviderRauthy || strings.TrimSpace(state.Settings.CoreProxy.SSOAppID) != "" {
 		ssoHost := strings.TrimSpace(state.Settings.CoreProxy.SSOAppID)
 		if ssoHost == "" {
 			ssoHost = system.AuthProviderRauthy
@@ -68,7 +67,6 @@ func (registry *Registry) SetState(state system.State) {
 	}
 	registry.mu.Lock()
 	registry.hosts = next
-	registry.baseHost = baseFQDN
 	registry.mu.Unlock()
 }
 

@@ -44,6 +44,7 @@ import (
 	"os"
 	"os/signal"
 	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -63,8 +64,13 @@ func main() {
 	doRollback := flag.Bool("rollback", false, "roll back to the previous release")
 	installLocal := flag.String("install-local", "", "install a local binary or .tar.gz archive")
 	localVersion := flag.String("local-version", "", "optional release version label for -install-local")
-	manifestURL := flag.String("manifest-url", "", "HTTPS URL of signed release manifest (defaults by channel)")
-	channel := flag.String("channel", "stable", "update channel (stable or beta)")
+	defaultChannel := strings.TrimSpace(os.Getenv("HOMESTEAD_UPDATE_CHANNEL"))
+	if defaultChannel != "stable" && defaultChannel != "beta" {
+		defaultChannel = "stable"
+	}
+	defaultManifestURL := strings.TrimSpace(os.Getenv("HOMESTEAD_UPDATE_MANIFEST_URL"))
+	manifestURL := flag.String("manifest-url", defaultManifestURL, "HTTPS URL of signed release manifest (defaults by channel)")
+	channel := flag.String("channel", defaultChannel, "update channel (stable or beta)")
 	serveSocket := flag.Bool("serve", false, "serve requests from systemd socket activation")
 	flag.Parse()
 
@@ -78,9 +84,13 @@ func main() {
 	// Derive the manifest URL from the selected channel when no explicit override
 	// is supplied. GitHub's /releases/latest skips prereleases, so "beta" uses a
 	// dedicated rolling prerelease tag.
-	resolvedManifestURL := *manifestURL
+	resolvedManifestURL := strings.TrimSpace(*manifestURL)
 	if resolvedManifestURL == "" {
 		resolvedManifestURL = config.DefaultManifestURLForChannel(*channel)
+	}
+	if err := updater.ValidateDownloadURL(resolvedManifestURL); err != nil {
+		slog.Error("invalid update manifest URL", "url", resolvedManifestURL, "error", err)
+		os.Exit(1)
 	}
 
 	// Use production filesystem defaults (/opt/homestead, /var/lib/homestead,

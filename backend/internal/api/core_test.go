@@ -496,3 +496,57 @@ func TestCoreModeRollbackRestoresEnabled(t *testing.T) {
 		t.Fatalf("expected Enabled, SSOEnabled, ProxyMode, and AuthProvider restored after rollback, got %+v", got)
 	}
 }
+
+func TestExternalSSOClientSecretRedactedAndPreserved(t *testing.T) {
+	router, _ := newSettingsTestRouter(t, false)
+	safeOff := false
+	if _, err := router.state.UpdateSettings(system.SettingsPatch{SafeMode: &safeOff}); err != nil {
+		t.Fatal(err)
+	}
+	router.ConfigureCore(&fakeCoreProxyManager{})
+
+	body := `{"auth_provider":"external","external_sso":{"issuer_url":"https://sso.example.com","client_id":"hs","client_secret":"super-secret-value","manager_group":"homestead-managers"}}`
+	req := httptest.NewRequest(http.MethodPost, "/api/core/modes", bytes.NewBufferString(body))
+	req.Host = "localhost:8080"
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/core/modes = %d: %s", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), "super-secret-value") {
+		t.Fatal("API response must never expose plaintext client_secret")
+	}
+	var resp coreStatusResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.CoreProxy.ExternalSSO == nil || !resp.CoreProxy.ExternalSSO.HasClientSecret || resp.CoreProxy.ExternalSSO.ClientSecret != "" {
+		t.Fatalf("expected redacted has_client_secret=true, got %+v", resp.CoreProxy.ExternalSSO)
+	}
+
+	// Updating without client_secret must preserve the previously stored secret.
+	updateBody := `{"auth_provider":"external","external_sso":{"issuer_url":"https://sso.example.com","client_id":"hs-2","manager_group":"homestead-managers"}}`
+	req2 := httptest.NewRequest(http.MethodPost, "/api/core/modes", bytes.NewBufferString(updateBody))
+	req2.Host = "localhost:8080"
+	req2.Header.Set("Content-Type", "application/json")
+	rec2 := httptest.NewRecorder()
+	router.ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("second POST /api/core/modes = %d: %s", rec2.Code, rec2.Body.String())
+	}
+	if got := router.state.Snapshot().Settings.CoreProxy.ExternalSSO.ClientSecret; got != "super-secret-value" {
+		t.Fatalf("expected stored client_secret preserved, got %q", got)
+	}
+
+	// Plain HTTP issuer_url without allow_insecure must be rejected.
+	httpBody := `{"auth_provider":"external","external_sso":{"issuer_url":"http://sso.local","client_id":"hs"}}`
+	req3 := httptest.NewRequest(http.MethodPost, "/api/core/modes", bytes.NewBufferString(httpBody))
+	req3.Host = "localhost:8080"
+	req3.Header.Set("Content-Type", "application/json")
+	rec3 := httptest.NewRecorder()
+	router.ServeHTTP(rec3, req3)
+	if rec3.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("expected 422 for http issuer_url without allow_insecure, got %d: %s", rec3.Code, rec3.Body.String())
+	}
+}

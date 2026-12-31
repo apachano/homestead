@@ -1,4 +1,4 @@
-import { createSignal, For, onMount, Show, type JSX } from 'solid-js';
+import { createSignal, For, onCleanup, onMount, Show, type JSX } from 'solid-js';
 
 import { CATrustPanel } from '@/components/CATrustPanel';
 import { RecoveryCodeModal } from '@/components/RecoveryCodeModal';
@@ -18,6 +18,7 @@ import {
 import { sharedStyles } from '@/styles/sharedStyles';
 import type { AuthProvider, AuthSession, CoreStatusResponse, ProxyMode } from '@/types/authTypes';
 import { getErrorMessage } from '@/utils/errors';
+import { MIN_PASSWORD_LENGTH } from '@/utils/formValidators';
 import styles from './SecurityCorePanel.module.css';
 
 interface SecurityCorePanelProps {
@@ -80,6 +81,8 @@ export function SecurityCorePanel(props: SecurityCorePanelProps): JSX.Element {
   const [extIssuerURL, setExtIssuerURL] = createSignal('');
   const [extClientID, setExtClientID] = createSignal('');
   const [extClientSecret, setExtClientSecret] = createSignal('');
+  const [extHasClientSecret, setExtHasClientSecret] = createSignal(false);
+  const [extAllowInsecure, setExtAllowInsecure] = createSignal(false);
   const [extAddr, setExtAddr] = createSignal('');
   const [extURI, setExtURI] = createSignal('/api/authz/forward-auth');
   const [extPortalURL, setExtPortalURL] = createSignal('');
@@ -93,7 +96,10 @@ export function SecurityCorePanel(props: SecurityCorePanelProps): JSX.Element {
     setCoreStatus(next);
     setExtIssuerURL(next.core_proxy.external_sso?.issuer_url ?? '');
     setExtClientID(next.core_proxy.external_sso?.client_id ?? '');
-    setExtClientSecret(next.core_proxy.external_sso?.client_secret ?? '');
+    // Write-only: API redacts client_secret and exposes has_client_secret instead.
+    setExtClientSecret('');
+    setExtHasClientSecret(next.core_proxy.external_sso?.has_client_secret === true);
+    setExtAllowInsecure(next.core_proxy.external_sso?.allow_insecure === true);
     setExtAddr(next.core_proxy.external_sso?.forward_auth_addr ?? '');
     setExtURI(next.core_proxy.external_sso?.forward_auth_uri ?? '/api/authz/forward-auth');
     setExtPortalURL(next.core_proxy.external_sso?.admin_portal_url ?? '');
@@ -120,6 +126,24 @@ export function SecurityCorePanel(props: SecurityCorePanelProps): JSX.Element {
   onMount((): void => {
     void refreshAll();
   });
+
+  let redirectTimer: number | undefined;
+  onCleanup((): void => {
+    if (redirectTimer !== undefined) {
+      window.clearTimeout(redirectTimer);
+      redirectTimer = undefined;
+    }
+  });
+
+  const scheduleProxyRedirect = (url: string, delayMs: number): void => {
+    if (redirectTimer !== undefined) {
+      window.clearTimeout(redirectTimer);
+    }
+    redirectTimer = window.setTimeout((): void => {
+      redirectTimer = undefined;
+      window.location.assign(url);
+    }, delayMs);
+  };
 
   const runCoreAction = async (
     action: () => Promise<CoreStatusResponse>,
@@ -160,11 +184,6 @@ export function SecurityCorePanel(props: SecurityCorePanelProps): JSX.Element {
           ? 'Stopping Caddy… this HTTPS address will close once Caddy stops.'
           : '',
     );
-    const scheduleRedirect = (url: string, delayMs: number): void => {
-      window.setTimeout((): void => {
-        window.location.assign(url);
-      }, delayMs);
-    };
     const showManualHandoff = (url: string): void => {
       setHandoffLink(url);
       setNotice(
@@ -179,7 +198,7 @@ export function SecurityCorePanel(props: SecurityCorePanelProps): JSX.Element {
       syncStatus(next);
       if (redirectURL) {
         setNotice(`Proxy mode updated. Redirecting to ${redirectURL}…`);
-        scheduleRedirect(redirectURL, 0);
+        scheduleProxyRedirect(redirectURL, 0);
         return;
       }
       if (manualHTTPURL) {
@@ -194,15 +213,17 @@ export function SecurityCorePanel(props: SecurityCorePanelProps): JSX.Element {
         setError(getErrorMessage(caughtError, 'Could not change proxy mode'));
         return;
       }
-      // Network errors during a scheme switch happen when Caddy/Go drops the socket mid-handoff.
-      if (redirectURL) {
-        setNotice(`Connection closed during proxy handoff. Opening ${redirectURL}…`);
-        scheduleRedirect(redirectURL, PROXY_HANDOFF_DELAY_MS);
-        return;
-      }
-      if (manualHTTPURL) {
-        showManualHandoff(manualHTTPURL);
-        return;
+      // Only treat fetch transport errors (TypeError) as a Caddy/Go socket drop mid-handoff.
+      if (caughtError instanceof TypeError) {
+        if (redirectURL) {
+          setNotice(`Connection closed during proxy handoff. Opening ${redirectURL}…`);
+          scheduleProxyRedirect(redirectURL, PROXY_HANDOFF_DELAY_MS);
+          return;
+        }
+        if (manualHTTPURL) {
+          showManualHandoff(manualHTTPURL);
+          return;
+        }
       }
       setNotice('');
       setError(getErrorMessage(caughtError, 'Could not change proxy mode'));
@@ -268,6 +289,7 @@ export function SecurityCorePanel(props: SecurityCorePanelProps): JSX.Element {
 
   const handleSaveExternalSSO = async (event: SubmitEvent): Promise<void> => {
     event.preventDefault();
+    const secret = extClientSecret().trim();
     await runCoreAction(
       () =>
         updateCoreModes({
@@ -275,7 +297,8 @@ export function SecurityCorePanel(props: SecurityCorePanelProps): JSX.Element {
           external_sso: {
             issuer_url: extIssuerURL().trim(),
             client_id: extClientID().trim(),
-            client_secret: extClientSecret().trim(),
+            ...(secret ? { client_secret: secret } : {}),
+            allow_insecure: extAllowInsecure(),
             forward_auth_addr: extAddr().trim(),
             forward_auth_uri: extURI().trim() || '/api/authz/forward-auth',
             admin_portal_url: extPortalURL().trim(),
@@ -290,8 +313,8 @@ export function SecurityCorePanel(props: SecurityCorePanelProps): JSX.Element {
     event.preventDefault();
     setError('');
     setNotice('');
-    if (newPassword().length < 10) {
-      setError('New password must be at least 10 characters.');
+    if (newPassword().length < MIN_PASSWORD_LENGTH) {
+      setError(`New password must be at least ${MIN_PASSWORD_LENGTH} characters.`);
       return;
     }
     if (newPassword() !== confirmNewPassword()) {
@@ -454,7 +477,7 @@ export function SecurityCorePanel(props: SecurityCorePanelProps): JSX.Element {
                 <Show when={showEnableSafeModeModal()}>
                   <div
                     class={sharedStyles.calloutNotice}
-                    role="dialog"
+                    role="region"
                     aria-label="Enable Safe Mode"
                   >
                     <p>
@@ -568,7 +591,7 @@ export function SecurityCorePanel(props: SecurityCorePanelProps): JSX.Element {
                       {(targetMode) => (
                         <div
                           class={sharedStyles.calloutNotice}
-                          role="dialog"
+                          role="region"
                           aria-label="Confirm proxy mode change"
                         >
                           <p>
@@ -755,7 +778,7 @@ export function SecurityCorePanel(props: SecurityCorePanelProps): JSX.Element {
                       {(targetAuth) => (
                         <div
                           class={sharedStyles.calloutNotice}
-                          role="dialog"
+                          role="region"
                           aria-label="Confirm SSO mode change"
                         >
                           <p>
@@ -850,12 +873,25 @@ export function SecurityCorePanel(props: SecurityCorePanelProps): JSX.Element {
                         <input
                           id="ext-oidc-client-secret"
                           type="password"
-                          autocomplete="off"
+                          autocomplete="new-password"
+                          placeholder={
+                            extHasClientSecret() ? 'Configured — leave blank to keep' : ''
+                          }
                           value={extClientSecret()}
                           disabled={busy()}
                           onInput={(event) => setExtClientSecret(event.currentTarget.value)}
                         />
                       </div>
+                      <label class={styles.checkboxRow}>
+                        <input
+                          id="ext-oidc-allow-insecure"
+                          type="checkbox"
+                          checked={extAllowInsecure()}
+                          disabled={busy()}
+                          onChange={(event) => setExtAllowInsecure(event.currentTarget.checked)}
+                        />
+                        <span>Allow insecure HTTP issuer (trusted LAN only)</span>
+                      </label>
                       <div class={styles.field}>
                         <label for="ext-sso-addr">Forward-auth address (optional)</label>
                         <input
@@ -1007,7 +1043,7 @@ export function SecurityCorePanel(props: SecurityCorePanelProps): JSX.Element {
             <h3>Active Sessions</h3>
             <p class={styles.hint}>Signed-in browsers holding a valid local admin cookie.</p>
           </div>
-          <Show when={sessions().some((s) => !s.current)}>
+          <Show when={sessions().some((session) => !session.current)}>
             <button
               type="button"
               class={sharedStyles.secondaryAction}

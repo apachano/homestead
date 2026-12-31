@@ -93,6 +93,19 @@
   outline-offset: 1px;
 }
 
+.checkboxRow {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-sm);
+  font-size: 0.88rem;
+  cursor: pointer;
+}
+
+.checkboxRow input {
+  width: auto;
+  margin: 0;
+}
+
 .sessionList {
   display: grid;
   gap: var(--space-sm);

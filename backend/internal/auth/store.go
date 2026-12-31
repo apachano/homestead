@@ -373,6 +373,9 @@ func (s *Store) Logout(rawToken string) error {
 
 // ChangePassword verifies currentPassword, replaces the Argon2id hash, and revokes all sessions except keepSessionID.
 func (s *Store) ChangePassword(currentPassword, newPassword, keepSessionID string) error {
+	if len(currentPassword) == 0 || len(currentPassword) > MaxPasswordBytes {
+		return ErrInvalidCredentials
+	}
 	if err := validatePassword(newPassword); err != nil {
 		return err
 	}
@@ -499,8 +502,8 @@ func (s *Store) createSessionLocked(now time.Time, clientIP, userAgent string) (
 	}
 	token := base64.RawURLEncoding.EncodeToString(tokenBytes)
 	ua := strings.TrimSpace(userAgent)
-	if len(ua) > 160 {
-		ua = ua[:160]
+	if runes := []rune(ua); len(runes) > 160 {
+		ua = string(runes[:160])
 	}
 	rec := sessionRecord{
 		ID:         hex.EncodeToString(idBytes),
@@ -575,7 +578,17 @@ func (s *Store) saveLocked() error {
 	if err := temp.Close(); err != nil {
 		return err
 	}
-	return os.Rename(tempPath, s.path)
+	if err := os.Rename(tempPath, s.path); err != nil {
+		return err
+	}
+	if dirFile, err := os.Open(dir); err == nil {
+		syncErr := dirFile.Sync()
+		_ = dirFile.Close()
+		if syncErr != nil {
+			return syncErr
+		}
+	}
+	return nil
 }
 
 func toSessionInfo(rec sessionRecord, current bool) SessionInfo {

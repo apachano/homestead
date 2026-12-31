@@ -291,3 +291,54 @@ func TestManagerTransactionalEnableDisableAndReloadRollback(t *testing.T) {
 		t.Fatalf("expected Caddy restored on Disable state save failure: started=%d cmds=%v", startedGo, commands)
 	}
 }
+
+func TestValidateBootstrapInputsAndPreserveConfig(t *testing.T) {
+	if got, err := ValidateBootstrapEmail(""); err != nil || got != "admin@localhost" {
+		t.Fatalf("empty email = (%q, %v), want (admin@localhost, nil)", got, err)
+	}
+	if _, err := ValidateBootstrapEmail("admin@localhost"); err != nil {
+		t.Fatalf("admin@localhost rejected: %v", err)
+	}
+	for _, bad := range []string{
+		"a@b.com'\ntrusted_proxies = ['0.0.0.0/0']",
+		"\"quoted\"@example.com",
+		"admin@example.com\\nfoo",
+		"not-an-email",
+	} {
+		if _, err := ValidateBootstrapEmail(bad); err == nil {
+			t.Fatalf("expected TOML-injection/invalid email %q rejected", bad)
+		}
+	}
+	validPHC := "$argon2id$v=19$m=65536,t=3,p=2$c2FsdHNhbHQ$aGFzaGhhc2g="
+	if _, err := ValidateBootstrapPasswordHash(validPHC); err != nil {
+		t.Fatalf("valid PHC rejected: %v", err)
+	}
+	if _, err := ValidateBootstrapPasswordHash(validPHC + "'\nreconcile = false"); err == nil {
+		t.Fatal("expected injected PHC hash rejected")
+	}
+
+	dir := t.TempDir()
+	manifest, err := LoadCoreManifest("rauthy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := prepareCoreApp(dir, manifest, "homestead", map[string]string{
+		"HOMESTEAD_BOOTSTRAP_EMAIL":         "owner@example.com",
+		"HOMESTEAD_BOOTSTRAP_PASSWORD_LINE": "password_argon2id = '" + validPHC + "'",
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := prepareCoreApp(dir, manifest, "homestead", map[string]string{
+		"HOMESTEAD_BOOTSTRAP_EMAIL":         "admin@localhost",
+		"HOMESTEAD_BOOTSTRAP_PASSWORD_LINE": "",
+	}, map[string]bool{"config.toml": true}); err != nil {
+		t.Fatal(err)
+	}
+	content, err := os.ReadFile(filepath.Join(dir, "config.toml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(content), "owner@example.com") || !strings.Contains(string(content), validPHC) {
+		t.Fatalf("expected existing config.toml preserved on restart, got:\n%s", content)
+	}
+}

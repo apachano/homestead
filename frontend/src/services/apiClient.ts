@@ -98,15 +98,6 @@ export async function getSystem(): Promise<SystemState> {
 }
 
 /**
- * Sets the server's hostname label.
- * @param serverName - New lowercase DNS label.
- * @returns A promise that resolves when the rename is accepted.
- */
-export async function renameServer(serverName: string): Promise<void> {
-  await mutate('POST', '/api/system/rename', { server_name: serverName });
-}
-
-/**
  * Fetches the currently managed application stacks.
  * @returns Application summaries.
  * @throws If the API request fails.

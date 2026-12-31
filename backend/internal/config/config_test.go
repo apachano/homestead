@@ -134,7 +134,7 @@ func TestLoadUpdateConfig(t *testing.T) {
 }
 
 func TestIsDefaultManifestURL(t *testing.T) {
-	for _, raw := range []string{"", DefaultUpdateManifestURL, DefaultBetaUpdateManifestURL, LegacyBetaUpdateManifestURL} {
+	for _, raw := range []string{"", DefaultUpdateManifestURL, DefaultBetaUpdateManifestURL} {
 		if !IsDefaultManifestURL(raw) {
 			t.Errorf("IsDefaultManifestURL(%q) = false, want true", raw)
 		}

@@ -28,10 +28,14 @@ if [ -z "$INITIAL_VERSION" ]; then
   echo "Could not determine release version from ${MANAGER_BIN} -version; set INITIAL_VERSION explicitly." >&2
   exit 1
 fi
+if ! [[ "$INITIAL_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+  echo "Invalid INITIAL_VERSION '${INITIAL_VERSION}'; expected semver like 0.4.0 or 0.4.0-beta.1." >&2
+  exit 1
+fi
 RELEASE_DIR="${RELEASES_DIR}/${INITIAL_VERSION}"
 
 sudo id homestead >/dev/null 2>&1 || sudo useradd --system --home-dir /var/lib/homestead --shell /usr/sbin/nologin homestead
-docker compose -f "${REPO_ROOT}/docker-compose.yml" up -d docker-socket-proxy
+sudo docker compose -f "${REPO_ROOT}/docker-compose.yml" up -d docker-socket-proxy
 
 sudo install -d -m 0755 "$BASE_DIR" "$RELEASES_DIR" "$RELEASE_DIR" /etc/homestead /var/lib/homestead-updater
 sudo install -d -o homestead -g homestead -m 0700 /var/lib/homestead /var/lib/homestead/backups

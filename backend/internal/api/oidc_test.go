@@ -69,10 +69,11 @@ func TestExternalOIDCPKCEFlowAndAuthorization(t *testing.T) {
 	if _, err := router.state.UpdateCoreProxy(system.CoreProxyPatch{
 		AuthProvider: &external,
 		ExternalSSO: &system.ExternalSSOConfig{
-			IssuerURL:    idp.URL,
-			ClientID:     "homestead",
-			ClientSecret: "secret-abc",
-			ManagerGroup: "homestead-managers",
+			IssuerURL:     idp.URL,
+			ClientID:      "homestead",
+			ClientSecret:  "secret-abc",
+			AllowInsecure: true,
+			ManagerGroup:  "homestead-managers",
 		},
 	}); err != nil {
 		t.Fatal(err)
@@ -105,8 +106,8 @@ func TestExternalOIDCPKCEFlowAndAuthorization(t *testing.T) {
 		t.Fatal("expected homestead_oidc cookie")
 	}
 
-	// Step 2: Callback without matching group is rejected with 403.
-	userGroups = []string{"guests"}
+	// Step 2: Callback without matching group (including broad "admins") is rejected with 403.
+	userGroups = []string{"guests", "admins"}
 	deniedReq := httptest.NewRequest(http.MethodGet, "/api/auth/oidc/callback?code=abc&state="+stateParam, nil)
 	deniedReq.Host = "homestead.local"
 	deniedReq.AddCookie(oidcCookie)

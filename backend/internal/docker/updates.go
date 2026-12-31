@@ -310,7 +310,7 @@ func updateEligibility(
 	hasCompose bool,
 	state system.State,
 ) (bool, string, string) {
-	if projectName == "homestead" {
+	if projectName == "homestead" || isCoreComposeProject(projectName) {
 		return false, "Homestead infrastructure containers cannot be updated here", updateScopeNone
 	}
 	if app, exists := state.Apps[appName]; exists && strings.HasPrefix(projectName, "homestead-") && app.Source == "marketplace" {
@@ -669,9 +669,10 @@ func (manager *Manager) UpdateContainer(ctx context.Context, id string) error {
 	}
 	image := strings.TrimSpace(string(imageRaw))
 	state := manager.state.Snapshot()
-	appName, _ := manager.managedAppName(projectName, state)
+	appName, _ := manager.managedAppName(projectName, labels, state)
 	files, workingDir, sourceErr := importSource(labels)
-	canUpdate, reason, _ := updateEligibility(projectName, appName, image, sourceErr == nil, state)
+	canUpdate, reason, scope := updateEligibility(projectName, appName, image, sourceErr == nil, state)
+	canUpdate, reason, _ = applyCoreUpdateProtection(canUpdate, reason, scope, labels, state.Settings.SafeMode)
 	if !canUpdate {
 		return fmt.Errorf("%w: %s", ErrUpdateNotAllowed, reason)
 	}

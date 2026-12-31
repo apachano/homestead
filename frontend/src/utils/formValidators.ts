@@ -1,6 +1,9 @@
 const DNS_LABEL_PATTERN = /^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$/;
 const DNS_LABEL_ERROR = 'Use a lowercase DNS label with 1-32 characters';
 
+/** Minimum password length enforced across first-run setup and password changes. */
+export const MIN_PASSWORD_LENGTH = 10;
+
 /**
  * Validates a lowercase DNS label shared by app names, local domains, and server names.
  * @param value - Candidate DNS label.

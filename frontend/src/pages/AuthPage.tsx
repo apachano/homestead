@@ -7,8 +7,9 @@ import {
   setupAdminPassword,
 } from '@/services/authClient';
 import { sharedStyles } from '@/styles/sharedStyles';
-import type { AuthProvider, ProxyMode } from '@/types/authTypes';
+import { isAuthProvider, isProxyMode, type AuthProvider, type ProxyMode } from '@/types/authTypes';
 import { getErrorMessage } from '@/utils/errors';
+import { MIN_PASSWORD_LENGTH } from '@/utils/formValidators';
 import styles from './AuthPage.module.css';
 
 /** Props controlling whether AuthPage renders first-run setup or SSO/recovery-code sign-in. */
@@ -67,8 +68,8 @@ export function AuthPage(props: AuthPageProps): JSX.Element {
 
     const pwd = password();
     if (!props.initialized()) {
-      if (pwd.length < 10) {
-        setError('Password must be at least 10 characters.');
+      if (pwd.length < MIN_PASSWORD_LENGTH) {
+        setError(`Password must be at least ${MIN_PASSWORD_LENGTH} characters.`);
         return;
       }
       if (pwd !== confirmPassword()) {
@@ -228,7 +229,10 @@ export function AuthPage(props: AuthPageProps): JSX.Element {
                       id="auth-proxy-mode"
                       value={proxyMode()}
                       disabled={submitting()}
-                      onChange={(event) => setProxyMode(event.currentTarget.value as ProxyMode)}
+                      onChange={(event) => {
+                        const value = event.currentTarget.value;
+                        if (isProxyMode(value)) setProxyMode(value);
+                      }}
                     >
                       <option value="caddy">Default (Caddy HTTPS)</option>
                       <option value="builtin">Fallback (HTTP only)</option>
@@ -241,9 +245,10 @@ export function AuthPage(props: AuthPageProps): JSX.Element {
                       id="auth-provider"
                       value={authProviderChoice()}
                       disabled={submitting()}
-                      onChange={(event) =>
-                        setAuthProviderChoice(event.currentTarget.value as AuthProvider)
-                      }
+                      onChange={(event) => {
+                        const value = event.currentTarget.value;
+                        if (isAuthProvider(value)) setAuthProviderChoice(value);
+                      }}
                     >
                       <option value="rauthy">Default (Rauthy)</option>
                       <option value="external">Self-Managed</option>

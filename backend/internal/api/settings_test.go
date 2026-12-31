@@ -65,8 +65,28 @@ func TestGetAndPatchSettings(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
 		t.Fatal(err)
 	}
-	if got.Settings != system.DefaultSettings() {
+	defaults := system.DefaultSettings()
+	wantSettings := publicSettings{
+		ManagerUpdateCheckInterval:   defaults.ManagerUpdateCheckInterval,
+		ContainerUpdateCheckInterval: defaults.ContainerUpdateCheckInterval,
+		ShowUpdateBanners:            defaults.ShowUpdateBanners,
+		DefaultTheme:                 defaults.DefaultTheme,
+		SafeMode:                     defaults.SafeMode,
+	}
+	if got.Settings != wantSettings {
 		t.Fatalf("unexpected default settings: %+v", got.Settings)
+	}
+	var raw map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &raw); err != nil {
+		t.Fatal(err)
+	}
+	if rawSettings, ok := raw["settings"].(map[string]any); ok {
+		if _, hasCore := rawSettings["core_proxy"]; hasCore {
+			t.Fatal("GET /api/settings must not expose core_proxy")
+		}
+		if _, hasAuth := rawSettings["auth"]; hasAuth {
+			t.Fatal("GET /api/settings must not expose auth")
+		}
 	}
 	if got.Runtime.ProxyAddr != ":80" || got.Runtime.APIAddr != "127.0.0.1:8080" || !got.Runtime.UpdaterAvailable {
 		t.Fatalf("unexpected runtime metadata: %+v", got.Runtime)

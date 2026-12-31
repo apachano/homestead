@@ -25,16 +25,19 @@ func TestSelectRecoveryBindAddrs(t *testing.T) {
 }
 
 func TestShouldServeRecovery(t *testing.T) {
-	if !shouldServeRecovery(system.CoreProxySettings{ProxyMode: system.ProxyModeExternal}, false) {
+	if !shouldServeRecovery(system.CoreProxySettings{ProxyMode: system.ProxyModeExternal}, false, false) {
 		t.Fatal("external mode should serve LAN recovery listener")
 	}
-	if !shouldServeRecovery(system.CoreProxySettings{ProxyMode: system.ProxyModeBuiltin}, false) {
+	if !shouldServeRecovery(system.CoreProxySettings{ProxyMode: system.ProxyModeBuiltin}, false, false) {
 		t.Fatal("builtin mode without active proxy should serve LAN recovery listener")
 	}
-	if shouldServeRecovery(system.CoreProxySettings{ProxyMode: system.ProxyModeBuiltin}, true) {
+	if shouldServeRecovery(system.CoreProxySettings{ProxyMode: system.ProxyModeBuiltin}, true, false) {
 		t.Fatal("builtin mode with active proxy should not need LAN recovery listener")
 	}
-	if shouldServeRecovery(system.CoreProxySettings{ProxyMode: system.ProxyModeCaddy, Enabled: true}, false) {
+	if shouldServeRecovery(system.CoreProxySettings{ProxyMode: system.ProxyModeCaddy, Enabled: true}, false, true) {
 		t.Fatal("active caddy mode should not expose LAN recovery listener")
+	}
+	if !shouldServeRecovery(system.CoreProxySettings{ProxyMode: system.ProxyModeCaddy, Enabled: true}, false, false) {
+		t.Fatal("caddy mode should serve LAN recovery listener when both Caddy and fallback proxy failed")
 	}
 }

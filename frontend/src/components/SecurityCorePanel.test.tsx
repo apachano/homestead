@@ -114,7 +114,7 @@ describe('SecurityCorePanel', () => {
     const toggle = await screen.findByRole('switch', { name: 'Safe Mode' });
     fireEvent.click(toggle);
 
-    expect(screen.getByRole('dialog', { name: 'Enable Safe Mode' })).toBeTruthy();
+    expect(screen.getByRole('region', { name: 'Enable Safe Mode' })).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Replace external & enable Safe Mode' }));
     await waitFor(() => {
       expect(authApi.enableSafeMode).toHaveBeenCalledWith(true);
@@ -149,7 +149,7 @@ describe('SecurityCorePanel', () => {
     expect(screen.queryByRole('button', { name: 'Enable Caddy' })).toBeNull();
 
     fireEvent.click(fallbackRadio);
-    expect(screen.getByRole('dialog', { name: 'Confirm proxy mode change' })).toBeTruthy();
+    expect(screen.getByRole('region', { name: 'Confirm proxy mode change' })).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Pause Caddy (keep container)' }));
     await waitFor(() => {
       expect(authApi.updateCoreModes).toHaveBeenCalledWith({
@@ -298,7 +298,7 @@ describe('SecurityCorePanel', () => {
     render(() => <SecurityCorePanel />);
     const offRadio = await screen.findByRole('radio', { name: /Off/ });
     fireEvent.click(offRadio);
-    expect(screen.getByRole('dialog', { name: 'Confirm SSO mode change' })).toBeTruthy();
+    expect(screen.getByRole('region', { name: 'Confirm SSO mode change' })).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Pause Rauthy (keep container)' }));
     await waitFor(() => {
       expect(authApi.updateCoreModes).toHaveBeenCalledWith({

@@ -80,6 +80,11 @@ func LoadCoreManifest(id string) (AppManifest, error) {
 // creates persistent dirs, generates missing 0600 secrets once, writes declared Compose/config files,
 // and emits a 0600 .env file read natively by docker compose.
 func PrepareCoreApp(appDir string, manifest AppManifest, serverName string, extraEnv map[string]string) (map[string]string, error) {
+	return prepareCoreApp(appDir, manifest, serverName, extraEnv, nil)
+}
+
+// prepareCoreApp writes the app bundle while optionally preserving existing config files listed in skipExisting.
+func prepareCoreApp(appDir string, manifest AppManifest, serverName string, extraEnv map[string]string, skipExisting map[string]bool) (map[string]string, error) {
 	if err := os.MkdirAll(appDir, 0o755); err != nil {
 		return nil, fmt.Errorf("create app dir %s: %w", appDir, err)
 	}
@@ -126,13 +131,18 @@ func PrepareCoreApp(appDir string, manifest AppManifest, serverName string, extr
 	}
 
 	for _, rel := range manifest.ConfigFiles {
+		target := filepath.Join(appDir, filepath.FromSlash(rel))
+		if skipExisting[rel] {
+			if _, statErr := os.Stat(target); statErr == nil {
+				continue
+			}
+		}
 		srcPath := "catalog/" + manifest.ID + "/" + rel
 		raw, readErr := coreCatalog.ReadFile(srcPath)
 		if readErr != nil {
 			return nil, fmt.Errorf("read config template %s: %w", srcPath, readErr)
 		}
 		rendered := substituteEnv(string(raw), env)
-		target := filepath.Join(appDir, filepath.FromSlash(rel))
 		if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
 			return nil, fmt.Errorf("create config dir for %s: %w", rel, err)
 		}
@@ -141,7 +151,15 @@ func PrepareCoreApp(appDir string, manifest AppManifest, serverName string, extr
 		}
 	}
 
-	if err := writeEnvFile(filepath.Join(appDir, ".env"), env); err != nil {
+	composeEnv := make(map[string]string, len(env))
+	composeText := string(composeBytes)
+	for key, val := range env {
+		if strings.HasPrefix(key, "HOMESTEAD_SECRET_") && !strings.Contains(composeText, key) {
+			continue
+		}
+		composeEnv[key] = val
+	}
+	if err := writeEnvFile(filepath.Join(appDir, ".env"), composeEnv); err != nil {
 		return nil, fmt.Errorf("write .env for %s: %w", manifest.ID, err)
 	}
 	return env, nil

@@ -98,6 +98,7 @@ type recoveryManager struct {
 	handler       http.Handler
 	stateStore    *system.StateStore
 	isProxyActive func() bool
+	isCaddyActive func() bool
 	startGoProxy  func() error
 
 	mu      sync.Mutex
@@ -122,10 +123,13 @@ func newRecoveryManager(
 }
 
 // shouldServeRecovery reports whether the LAN recovery listener should be active.
-func shouldServeRecovery(core system.CoreProxySettings, proxyActive bool) bool {
+func shouldServeRecovery(core system.CoreProxySettings, proxyActive bool, caddyActive bool) bool {
 	core = system.NormalizeCoreProxy(core)
 	if core.ProxyMode == system.ProxyModeExternal {
 		return true
+	}
+	if core.ProxyMode == system.ProxyModeCaddy {
+		return !proxyActive && !caddyActive
 	}
 	return core.ProxyMode == system.ProxyModeBuiltin && !proxyActive
 }
@@ -142,7 +146,8 @@ func (rm *recoveryManager) Reconcile() {
 		}
 	}
 
-	wantRecovery := shouldServeRecovery(core, rm.isProxyActive())
+	caddyActive := rm.isCaddyActive != nil && rm.isCaddyActive()
+	wantRecovery := shouldServeRecovery(core, rm.isProxyActive(), caddyActive)
 	rm.mu.Lock()
 	defer rm.mu.Unlock()
 	if !wantRecovery {

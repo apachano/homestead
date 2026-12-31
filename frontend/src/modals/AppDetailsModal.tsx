@@ -85,15 +85,21 @@ export function AppDetailsModal(props: AppDetailsModalProps): JSX.Element {
   const isContainerView = (): boolean => props.container !== undefined;
   const isManaged = (): boolean => props.app !== undefined;
   const primaryLabel = (): string => (isContainerView() ? 'Details' : 'Configuration');
+  const isRauthyContainer = (): boolean =>
+    isContainerView() && props.container?.().name.replace(/^\//, '') === 'homestead-rauthy';
   const eyebrow = (): string => {
-    if (isManaged()) return 'Application';
+    if (isManaged() || isRauthyContainer()) return 'Application';
     if (isContainerView()) {
       return props.container?.().origin === 'foreign' ? 'Unmanaged Container' : 'Container';
     }
     return 'Imported Application';
   };
-  const title = (): string =>
-    props.app?.().app_name ?? props.importedApp?.().project_name ?? props.container?.().name ?? '';
+  const title = (): string => {
+    if (isRauthyContainer()) return 'rauthy';
+    return (
+      props.app?.().app_name ?? props.importedApp?.().project_name ?? props.container?.().name ?? ''
+    );
+  };
   const composeKind = (): 'managed' | 'imported' | 'container' => {
     if (isManaged()) return 'managed';
     if (isContainerView()) return 'container';
