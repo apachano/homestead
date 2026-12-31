@@ -271,17 +271,44 @@ func (router *Router) handleEnableSafeMode(w http.ResponseWriter, r *http.Reques
 
 	lifecycleCtx, cancel := coreLifecycleContext(r)
 	defer cancel()
+	enabledCaddy := false
+	enabledSSO := false
+	updatedCore := false
+	rollback := func() {
+		rbCtx, rbCancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer rbCancel()
+		if updatedCore {
+			if _, rbErr := router.state.UpdateCoreProxy(coreProxyRestorePatch(coreState)); rbErr != nil {
+				slog.Warn("could not restore core proxy state during Safe Mode rollback", "error", rbErr)
+			}
+		}
+		if enabledSSO {
+			if controller, ok := router.coreManager.(ssoController); ok {
+				if rbErr := controller.DisableSSO(rbCtx, false); rbErr != nil {
+					slog.Warn("could not roll back Rauthy during Safe Mode enable failure", "error", rbErr)
+				}
+			}
+		}
+		if enabledCaddy && router.coreManager != nil {
+			if rbErr := router.coreManager.Disable(rbCtx); rbErr != nil {
+				slog.Warn("could not roll back Caddy during Safe Mode enable failure", "error", rbErr)
+			}
+		}
+	}
 	if router.coreManager != nil && (coreState.ProxyMode != system.ProxyModeCaddy || coreState.Decoupled) {
 		if err := router.coreManager.Enable(lifecycleCtx); err != nil {
 			writeServiceError(w, http.StatusBadGateway, err.Error())
 			return
 		}
+		enabledCaddy = true
 	}
 	if controller, ok := router.coreManager.(ssoController); ok && coreState.AuthProvider != system.AuthProviderRauthy {
 		if err := controller.EnableSSO(lifecycleCtx, "", ""); err != nil {
+			rollback()
 			writeServiceError(w, http.StatusBadGateway, err.Error())
 			return
 		}
+		enabledSSO = true
 	}
 
 	caddyMode := system.ProxyModeCaddy
@@ -295,11 +322,14 @@ func (router *Router) handleEnableSafeMode(w http.ResponseWriter, r *http.Reques
 		DecoupledReason:  &empty,
 		ClearExternalSSO: true,
 	}); err != nil {
+		rollback()
 		writeInternalError(w, err)
 		return
 	}
+	updatedCore = true
 	safeOn := true
 	if _, err := router.state.UpdateSettings(system.SettingsPatch{SafeMode: &safeOn}); err != nil {
+		rollback()
 		writeInternalError(w, err)
 		return
 	}
@@ -494,4 +524,127 @@ func (router *Router) handleCoreDecouple(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	writeJSON(w, http.StatusOK, router.buildCoreStatusResponse())
+}
+
+type promoteSystemAppRequest struct {
+	Confirm bool `json:"confirm"`
+}
+
+// handlePromoteSystemApp performs the explicit System -> Marketplace migration step for
+// caddy or rauthy when Safe Mode is off. docker-socket-proxy stays System permanently.
+func (router *Router) handlePromoteSystemApp(w http.ResponseWriter, r *http.Request) {
+	id := strings.ToLower(strings.TrimSpace(r.PathValue("id")))
+	if strings.HasPrefix(id, "docker-socket-proxy") || (id != "caddy" && id != "rauthy") {
+		writeServiceError(w, http.StatusForbidden, "only caddy or rauthy can be migrated from System to Marketplace; docker-socket-proxy stays locked")
+		return
+	}
+	snap := router.state.Snapshot()
+	if snap.Settings.SafeMode {
+		writeServiceError(w, http.StatusForbidden, "turn off Safe Mode before migrating System apps to Marketplace")
+		return
+	}
+	req, err := decodeJSON[promoteSystemAppRequest](w, r)
+	if err != nil {
+		return
+	}
+	if !req.Confirm {
+		writeServiceError(w, http.StatusUnprocessableEntity, "explicit confirmation is required to migrate a System app to Marketplace")
+		return
+	}
+	if _, exists := snap.Apps[id]; exists {
+		writeServiceError(w, http.StatusConflict, id+" is already migrated to Marketplace")
+		return
+	}
+
+	var srcDir, projectName string
+	switch id {
+	case "caddy":
+		srcDir = core.CaddyDir(router.cfg.DataDir)
+		projectName = "core"
+	case "rauthy":
+		srcDir = core.SSODir(router.cfg.DataDir, system.AuthProviderRauthy)
+		projectName = "rauthy"
+	}
+	composeSrc := filepath.Join(srcDir, "docker-compose.yml")
+	rawCompose, readErr := os.ReadFile(composeSrc)
+	if readErr != nil {
+		writeServiceError(w, http.StatusNotFound, "could not find Compose file for "+id)
+		return
+	}
+	dstDir := filepath.Join(router.cfg.DataDir, "apps", id)
+	if err := os.MkdirAll(filepath.Dir(dstDir), 0o700); err != nil {
+		writeInternalError(w, err)
+		return
+	}
+	if err := os.Mkdir(dstDir, 0o700); err != nil {
+		if errors.Is(err, os.ErrExist) {
+			writeServiceError(w, http.StatusConflict, id+" app directory already exists")
+			return
+		}
+		writeInternalError(w, err)
+		return
+	}
+	cleanupDir := func() {
+		if rmErr := os.RemoveAll(dstDir); rmErr != nil {
+			slog.Warn("could not clean up partial System promotion dir", "dir", dstDir, "error", rmErr)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dstDir, "docker-compose.yml"), rawCompose, 0o600); err != nil {
+		cleanupDir()
+		writeInternalError(w, err)
+		return
+	}
+	if envData, envErr := os.ReadFile(filepath.Join(srcDir, ".env")); envErr == nil {
+		if writeErr := os.WriteFile(filepath.Join(dstDir, ".env"), envData, 0o600); writeErr != nil {
+			cleanupDir()
+			writeInternalError(w, writeErr)
+			return
+		}
+	} else if !errors.Is(envErr, os.ErrNotExist) {
+		cleanupDir()
+		writeInternalError(w, envErr)
+		return
+	}
+	status := "stopped"
+	if router.containerList != nil {
+		containers, listErr := router.containerList.List(r.Context())
+		if listErr != nil {
+			cleanupDir()
+			writeServiceError(w, http.StatusServiceUnavailable, "could not verify "+id+" container status; retry once Docker is reachable")
+			return
+		}
+		targetName := core.CaddyContainerName
+		if id == "rauthy" {
+			targetName = "homestead-rauthy"
+		}
+		for _, c := range containers {
+			if strings.TrimPrefix(c.Name, "/") == targetName {
+				if c.Status == "running" {
+					status = "running"
+				}
+				break
+			}
+		}
+	}
+	record := system.AppRecord{
+		Domain:              id,
+		Port:                0,
+		Routes:              []system.Route{},
+		Status:              status,
+		Source:              "marketplace",
+		Origin:              "system",
+		ComposeProject:      projectName,
+		MarketplaceID:       id,
+		OriginalComposeFile: composeSrc,
+	}
+	if err := router.state.PutApp(id, record); err != nil {
+		cleanupDir()
+		writeInternalError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{
+		"status":   "promoted",
+		"app_name": id,
+		"source":   "marketplace",
+	})
 }

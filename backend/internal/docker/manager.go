@@ -978,7 +978,93 @@ func (manager *Manager) projectContainerCount(ctx context.Context, projectName s
 	return len(ids), nil
 }
 
-// Import stores a normalized, existing Compose project in Homestead without recreating it.
+// ImportPreview inspects a Compose-backed Foreign container and previews what Import will copy and adopt.
+func (manager *Manager) ImportPreview(ctx context.Context, id string) (ImportPreview, error) {
+	if !containerIDPattern.MatchString(id) {
+		return ImportPreview{}, ErrInvalidContainerID
+	}
+	labels, err := manager.inspectLabels(ctx, id)
+	if err != nil {
+		return ImportPreview{}, err
+	}
+	projectName := labels["com.docker.compose.project"]
+	if !projectNamePattern.MatchString(projectName) {
+		return ImportPreview{
+			ContainerID:   id,
+			CanImport:     false,
+			BlockedReason: "Created without Docker Compose — standalone container import isn't supported yet.",
+		}, nil
+	}
+	state := manager.state.Snapshot()
+	if _, managed := manager.managedAppName(projectName, labels, state); managed {
+		return ImportPreview{
+			ContainerID:   id,
+			ProjectName:   projectName,
+			CanImport:     false,
+			BlockedReason: "This Compose project is already managed by Homestead.",
+		}, nil
+	}
+	composeFiles, projectDirectory, err := importSource(labels)
+	if err != nil {
+		return ImportPreview{
+			ContainerID:   id,
+			ProjectName:   projectName,
+			CanImport:     false,
+			BlockedReason: "Original Compose source file is missing or inaccessible from Homestead.",
+		}, nil
+	}
+	arguments := []string{"compose", "--project-name", projectName, "--project-directory", projectDirectory}
+	for _, composeFile := range composeFiles {
+		arguments = append(arguments, "-f", composeFile)
+	}
+	arguments = append(arguments, "config", "--format", "yaml", "--no-interpolate", "--no-env-resolution")
+	composeYAML, err := manager.run(ctx, commandRequest{
+		timeout: 30 * time.Second, directory: projectDirectory, arguments: arguments, maxOutput: maxComposeBytes,
+	})
+	if err != nil || len(composeYAML) > maxComposeBytes || !validCompose(composeYAML) {
+		return ImportPreview{
+			ContainerID:   id,
+			ProjectName:   projectName,
+			SourceFiles:   composeFiles,
+			ProjectDir:    projectDirectory,
+			CanImport:     false,
+			BlockedReason: "Could not resolve the Compose configuration for this project.",
+		}, nil
+	}
+	resolved, err := resolveComposeForImport(composeYAML, projectDirectory)
+	if err != nil {
+		return ImportPreview{
+			ContainerID:   id,
+			ProjectName:   projectName,
+			SourceFiles:   composeFiles,
+			ProjectDir:    projectDirectory,
+			CanImport:     false,
+			BlockedReason: "Could not inspect Compose mounts and environment files.",
+		}, nil
+	}
+	preview := ImportPreview{
+		ContainerID:      id,
+		ProjectName:      projectName,
+		SuggestedAppName: deriveImportedAppName(projectName, state.Apps),
+		SourceFiles:      composeFiles,
+		ProjectDir:       projectDirectory,
+		ResolvedMounts:   resolved.resolvedMounts,
+		HostFeatures:     resolved.hostFeatures,
+		RestartPolicy:    resolved.restartPolicy,
+		CanImport:        true,
+	}
+	for _, ef := range resolved.envFiles {
+		preview.EnvFiles = append(preview.EnvFiles, ef.sourcePath)
+	}
+	if resolved.hasBuild {
+		preview.CanImport = false
+		preview.BlockedReason = "Compose projects using build: contexts cannot be imported because build sources are not copied."
+	}
+	return preview, nil
+}
+
+// Import copies a Compose-backed Foreign project into <DataDir>/apps/<appName>/ so it becomes a
+// first-class Managed app while preserving its original Compose project name (zero recreation).
 func (manager *Manager) Import(ctx context.Context, id string) (system.ImportedProject, string, error) {
 	if !containerIDPattern.MatchString(id) {
 		return system.ImportedProject{}, "", ErrInvalidContainerID
@@ -1022,32 +1108,67 @@ func (manager *Manager) Import(ctx context.Context, id string) (system.ImportedP
 	if len(composeYAML) > maxComposeBytes || !validCompose(composeYAML) {
 		return system.ImportedProject{}, "", ErrInvalidCompose
 	}
+	resolved, err := resolveComposeForImport(composeYAML, projectDirectory)
+	if err != nil {
+		return system.ImportedProject{}, "", ErrInvalidCompose
+	}
+	if resolved.hasBuild {
+		return system.ImportedProject{}, "", fmt.Errorf("%w: Compose projects using build: contexts cannot be imported", ErrNotImportable)
+	}
 
-	project := system.ImportedProject{AppName: importDirectoryName(projectName)}
-	directory := filepath.Join(manager.cfg.DataDir, "imports", project.AppName)
+	appName := deriveImportedAppName(projectName, state.Apps)
+	directory := filepath.Join(manager.cfg.DataDir, "apps", appName)
 	if err := os.MkdirAll(filepath.Dir(directory), 0o700); err != nil {
-		return system.ImportedProject{}, "", fmt.Errorf("create import directory: %w", err)
+		return system.ImportedProject{}, "", fmt.Errorf("create apps directory: %w", err)
 	}
 	if err := os.Mkdir(directory, 0o700); err != nil {
 		if errors.Is(err, os.ErrExist) {
 			return system.ImportedProject{}, "", ErrAlreadyManaged
 		}
-		return system.ImportedProject{}, "", fmt.Errorf("create project directory: %w", err)
+		return system.ImportedProject{}, "", fmt.Errorf("create app directory: %w", err)
+	}
+	for _, ef := range resolved.envFiles {
+		targetPath := filepath.Join(directory, filepath.FromSlash(ef.targetRel))
+		if err := os.MkdirAll(filepath.Dir(targetPath), 0o700); err != nil {
+			return system.ImportedProject{}, "", removeImportDirectory(directory, fmt.Errorf("create env dir: %w", err))
+		}
+		content, readErr := os.ReadFile(ef.sourcePath)
+		if readErr != nil {
+			return system.ImportedProject{}, "", removeImportDirectory(directory, fmt.Errorf("read referenced env file: %w", readErr))
+		}
+		if writeErr := os.WriteFile(targetPath, content, 0o600); writeErr != nil {
+			return system.ImportedProject{}, "", removeImportDirectory(directory, fmt.Errorf("copy referenced env file: %w", writeErr))
+		}
 	}
 	composePath := filepath.Join(directory, "docker-compose.yml")
-	if err := os.WriteFile(composePath, composeYAML, 0o600); err != nil {
+	if err := os.WriteFile(composePath, resolved.yamlBytes, 0o600); err != nil {
 		return system.ImportedProject{}, "", removeImportDirectory(directory, fmt.Errorf("store imported Compose file: %w", err))
 	}
-	if err := manager.state.PutImportedProject(projectName, project); err != nil {
+
+	status := "running"
+	if inspected, inspectErr := manager.inspectContainer(ctx, id); inspectErr == nil && !inspected.Active {
+		status = "stopped"
+	}
+	record := system.AppRecord{
+		Domain:              appName,
+		Port:                0,
+		Routes:              []system.Route{},
+		Status:              status,
+		Source:              "custom",
+		Origin:              "import",
+		ComposeProject:      projectName,
+		OriginalComposeFile: composeFiles[0],
+	}
+	if err := manager.state.PutApp(appName, record); err != nil {
 		if errors.Is(err, system.ErrConflict) {
 			return system.ImportedProject{}, "", removeImportDirectory(directory, ErrAlreadyManaged)
 		}
 		return system.ImportedProject{}, "", removeImportDirectory(
 			directory,
-			fmt.Errorf("record imported Compose project: %w", err),
+			fmt.Errorf("record imported Managed app: %w", err),
 		)
 	}
-	return project, projectName, nil
+	return system.ImportedProject{AppName: appName}, projectName, nil
 }
 
 // inspectLabels retrieves the Docker labels for a container.
@@ -1118,6 +1239,11 @@ func applyCoreUpdateProtection(canUpdate bool, reason, scope string, labels map[
 func (manager *Manager) managedAppName(projectName string, labels map[string]string, state system.State) (string, bool) {
 	if projectName == "homestead" {
 		return "", true
+	}
+	for appName, app := range state.Apps {
+		if system.EffectiveComposeProject(appName, app) == projectName {
+			return appName, true
+		}
 	}
 	if labels["io.appliance.managed"] == "true" {
 		return "", true

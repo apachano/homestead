@@ -12,9 +12,12 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"time"
+
+	"gopkg.in/yaml.v3"
 
 	"homestead/internal/config"
 	"homestead/internal/system"
@@ -26,7 +29,7 @@ var (
 	// ErrNotFound indicates that an app does not exist.
 	ErrNotFound = errors.New("not found")
 	// ErrReadOnly indicates that an app's Compose file is managed by the Marketplace and cannot be edited directly.
-	ErrReadOnly = errors.New("marketplace-managed app Compose is read-only; detach to customize")
+	ErrReadOnly = errors.New("marketplace-managed app Compose is read-only; migrate to Managed to customize")
 	// ErrNotMarketplace indicates a Marketplace-only action was attempted on a custom app.
 	ErrNotMarketplace = errors.New("app is not managed by the Marketplace")
 )
@@ -289,7 +292,8 @@ func (manager *Manager) Update(name string) error {
 			return
 		}
 		appDir := filepath.Join(manager.cfg.DataDir, "apps", name)
-		if err := manager.run(ctx, appDir, "pull"); err != nil {
+		projectName := system.EffectiveComposeProject(name, app)
+		if err := manager.runProject(ctx, appDir, projectName, "pull"); err != nil {
 			slog.Error("app update pull failed", "app", name, "error", err)
 			app.Status = previousStatus
 			app.LastError = ""
@@ -299,7 +303,7 @@ func (manager *Manager) Update(name string) error {
 			}
 			return
 		}
-		if err := manager.run(ctx, appDir, "up", "-d"); err != nil {
+		if err := manager.runProject(ctx, appDir, projectName, "up", "-d"); err != nil {
 			slog.Error("app update apply failed", "app", name, "error", err)
 			app.Status = "failed"
 			app.UpdateError = summarizeUpdateError(err, previousStatus, false)
@@ -315,7 +319,7 @@ func (manager *Manager) Update(name string) error {
 		if err := manager.state.PutApp(name, app); err != nil {
 			slog.Error("could not persist running state after app update", "app", name, "error", err)
 		}
-		manager.notifyProjectUpdated("homestead-" + name)
+		manager.notifyProjectUpdated(projectName)
 	}()
 	return nil
 }
@@ -396,6 +400,7 @@ func (manager *Manager) UpgradeMarketplace(name, composeYAML, marketplaceID, ver
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 		defer cancel()
 		previousStatus := stableRuntimeStatus(app.Status)
+		projectName := system.EffectiveComposeProject(name, app)
 		app.Status = "updating"
 		app.LastError = ""
 		app.UpdateError = ""
@@ -406,7 +411,7 @@ func (manager *Manager) UpgradeMarketplace(name, composeYAML, marketplaceID, ver
 			}
 			return
 		}
-		if err := manager.run(ctx, appDir, "pull"); err != nil {
+		if err := manager.runProject(ctx, appDir, projectName, "pull"); err != nil {
 			slog.Error("Marketplace upgrade pull failed", "app", name, "version", version, "error", err)
 			if restoreErr := writeFileAtomic(composePath, previousYAML, 0o600); restoreErr != nil {
 				slog.Error("could not restore previous Compose after Marketplace pull failure", "app", name, "error", restoreErr)
@@ -423,7 +428,7 @@ func (manager *Manager) UpgradeMarketplace(name, composeYAML, marketplaceID, ver
 			}
 			return
 		}
-		if err := manager.run(ctx, appDir, "up", "-d", "--remove-orphans"); err != nil {
+		if err := manager.runProject(ctx, appDir, projectName, "up", "-d", "--remove-orphans"); err != nil {
 			slog.Error("Marketplace upgrade apply failed", "app", name, "version", version, "error", err)
 			restored, detail := manager.rollbackComposeWithStatus(appDir, composePath, previousYAML, previousStatus, err)
 			if restored {
@@ -449,7 +454,7 @@ func (manager *Manager) UpgradeMarketplace(name, composeYAML, marketplaceID, ver
 		if err := manager.state.PutApp(name, app); err != nil {
 			slog.Error("could not persist running state after Marketplace upgrade", "app", name, "error", err)
 		}
-		manager.notifyProjectUpdated("homestead-" + name)
+		manager.notifyProjectUpdated(projectName)
 	}()
 	return nil
 }
@@ -498,7 +503,7 @@ func (manager *Manager) ReadCompose(name string) (ComposeFile, error) {
 			Compose:        string(data),
 			Source:         source,
 			Writable:       false,
-			ReadOnlyReason: "Managed by Marketplace — detach to customize",
+			ReadOnlyReason: "Managed by Marketplace — migrate to Managed to customize",
 		}, nil
 	}
 	return ComposeFile{
@@ -533,11 +538,14 @@ func (manager *Manager) UpdateCompose(name, composeYAML string) error {
 		lock.Unlock()
 		return ErrReadOnly
 	}
-	if err := ValidatePolicy(name, composeYAML, manager.cfg.DataDir, app.Port); err != nil {
-		lock.Unlock()
-		return err
+	if app.Origin != "import" && app.Origin != "system" {
+		if err := ValidatePolicy(name, composeYAML, manager.cfg.DataDir, app.Port); err != nil {
+			lock.Unlock()
+			return err
+		}
 	}
 	appDir := filepath.Join(manager.cfg.DataDir, "apps", name)
+	projectName := system.EffectiveComposeProject(name, app)
 	composePath := filepath.Join(appDir, "docker-compose.yml")
 	previousYAML, err := os.ReadFile(composePath)
 	if err != nil {
@@ -566,7 +574,7 @@ func (manager *Manager) UpdateCompose(name, composeYAML string) error {
 			}
 			return
 		}
-		if err := manager.run(ctx, appDir, "up", "-d", "--remove-orphans"); err != nil {
+		if err := manager.runProject(ctx, appDir, projectName, "up", "-d", "--remove-orphans"); err != nil {
 			app.Status = "failed"
 			app.LastError = manager.rollbackCompose(appDir, composePath, previousYAML, err)
 			if saveErr := manager.state.PutApp(name, app); saveErr != nil {
@@ -726,7 +734,12 @@ func (manager *Manager) Delete(name string) error {
 			slog.Error("could not persist deleting state", "app", name, "error", err)
 		}
 		appDir := filepath.Join(manager.cfg.DataDir, "apps", name)
-		if err := manager.run(ctx, appDir, "down", "--volumes", "--remove-orphans"); err != nil {
+		projectName := system.EffectiveComposeProject(name, app)
+		downArgs := []string{"down", "--remove-orphans"}
+		if app.Origin != "import" && app.Origin != "system" {
+			downArgs = []string{"down", "--volumes", "--remove-orphans"}
+		}
+		if err := manager.runProject(ctx, appDir, projectName, downArgs...); err != nil {
 			app.Status = "failed"
 			app.LastError = err.Error()
 			if saveErr := manager.state.PutApp(name, app); saveErr != nil {
@@ -804,13 +817,14 @@ func (manager *Manager) Logs(ctx context.Context, name string, timestamps ...boo
 	if !system.IsValidDNSLabel(name) {
 		return "", false, ErrNotFound
 	}
-	if _, exists := manager.app(name); !exists {
+	app, exists := manager.app(name)
+	if !exists {
 		return "", false, ErrNotFound
 	}
 
 	appDir := filepath.Join(manager.cfg.DataDir, "apps", name)
 	commandArgs := []string{
-		"compose", "-p", "homestead-" + name,
+		"compose", "-p", system.EffectiveComposeProject(name, app),
 		"-f", filepath.Join(appDir, "docker-compose.yml"),
 		"logs", "--tail", fmt.Sprint(maxAppLogLines), "--no-color",
 	}
@@ -883,7 +897,8 @@ func (manager *Manager) lifecycle(name, transitional, finalStatus, action string
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
 		appDir := filepath.Join(manager.cfg.DataDir, "apps", name)
-		if err := manager.run(ctx, appDir, action); err != nil {
+		projectName := system.EffectiveComposeProject(name, app)
+		if err := manager.runProject(ctx, appDir, projectName, action); err != nil {
 			app.Status = "failed"
 			app.LastError = err.Error()
 		} else {
@@ -936,9 +951,15 @@ func (manager *Manager) ActiveOperations() []string {
 	return registry.ActiveWithPrefix("homestead-")
 }
 
-// run executes Docker Compose with only the environment required to reach Docker.
+// run executes Docker Compose for a default Homestead-prefixed app project.
 func (manager *Manager) run(ctx context.Context, appDir string, args ...string) error {
-	commandArgs := append([]string{"compose", "-p", "homestead-" + filepath.Base(appDir), "-f", filepath.Join(appDir, "docker-compose.yml")}, args...)
+	return manager.runProject(ctx, appDir, "homestead-"+filepath.Base(appDir), args...)
+}
+
+// runProject executes Docker Compose targeting an explicit Compose project name
+// (preserving original project names for imported and promoted system apps).
+func (manager *Manager) runProject(ctx context.Context, appDir, projectName string, args ...string) error {
+	commandArgs := append([]string{"compose", "-p", projectName, "-f", filepath.Join(appDir, "docker-compose.yml")}, args...)
 	command := exec.CommandContext(ctx, "docker", commandArgs...)
 	command.Dir = appDir
 	command.Env = config.DockerEnv(manager.cfg.DockerHost)
@@ -947,6 +968,42 @@ func (manager *Manager) run(ctx context.Context, appDir string, args ...string) 
 		return fmt.Errorf("docker compose failed: %w: %s", err, string(output))
 	}
 	return nil
+}
+
+// ReadRestartPolicy reads the stored Compose file for an app and returns its restart policy summary.
+func (manager *Manager) ReadRestartPolicy(name string) string {
+	if !system.IsValidDNSLabel(name) {
+		return ""
+	}
+	data, err := os.ReadFile(filepath.Join(manager.cfg.DataDir, "apps", name, "docker-compose.yml"))
+	if err != nil {
+		return ""
+	}
+	return ExtractRestartPolicy(string(data))
+}
+
+// ExtractRestartPolicy summarizes service restart policies declared in a Compose YAML document.
+func ExtractRestartPolicy(composeYAML string) string {
+	var doc struct {
+		Services map[string]struct {
+			Restart string `yaml:"restart"`
+		} `yaml:"services"`
+	}
+	if err := yaml.Unmarshal([]byte(composeYAML), &doc); err != nil {
+		return ""
+	}
+	seen := make([]string, 0, len(doc.Services))
+	seenSet := make(map[string]bool)
+	for _, svc := range doc.Services {
+		policy := strings.TrimSpace(svc.Restart)
+		if policy == "" || seenSet[policy] {
+			continue
+		}
+		seenSet[policy] = true
+		seen = append(seen, policy)
+	}
+	sort.Strings(seen)
+	return strings.Join(seen, ", ")
 }
 
 // markFailed persists a failed status and the associated operation error.

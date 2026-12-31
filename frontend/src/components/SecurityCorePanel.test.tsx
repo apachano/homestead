@@ -78,16 +78,17 @@ describe('SecurityCorePanel', () => {
     vi.clearAllMocks();
   });
 
-  it('hides Reverse Proxy and Household SSO cards while Safe Mode is on and confirms turning it off', async () => {
+  it('hides Reverse Proxy and Household SSO cards while Safe Mode is on and opens Disable modal', async () => {
     render(() => <SecurityCorePanel />);
-    const toggle = await screen.findByRole('switch', { name: 'Safe Mode' });
+    const disableBtn = await screen.findByRole('button', { name: 'Disable' });
     expect(screen.queryByRole('region', { name: 'Reverse Proxy' })).toBeNull();
     expect(screen.queryByRole('region', { name: 'Household SSO' })).toBeNull();
     expect(screen.getByRole('region', { name: 'Recovery Code' })).toBeTruthy();
 
-    fireEvent.click(toggle);
+    fireEvent.click(disableBtn);
     expect(api.updateSettings).not.toHaveBeenCalled();
-    expect(screen.getByRole('alert').textContent).toContain('will not be deleted');
+    const dialog = await screen.findByRole('dialog', { name: 'Disable Safe Mode?' });
+    expect(dialog.textContent).toContain('will not be deleted');
 
     authApi.getCoreStatus.mockResolvedValue({ ...baseCore, safe_mode: false });
     fireEvent.click(screen.getByRole('button', { name: 'Turn off Safe Mode' }));
@@ -111,8 +112,8 @@ describe('SecurityCorePanel', () => {
     authApi.enableSafeMode.mockResolvedValue(baseCore);
 
     render(() => <SecurityCorePanel />);
-    const toggle = await screen.findByRole('switch', { name: 'Safe Mode' });
-    fireEvent.click(toggle);
+    const enableBtn = await screen.findByRole('button', { name: 'Enable Safe Mode' });
+    fireEvent.click(enableBtn);
 
     expect(screen.getByRole('region', { name: 'Enable Safe Mode' })).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Replace external & enable Safe Mode' }));

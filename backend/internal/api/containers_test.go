@@ -260,6 +260,10 @@ func TestImportContainerHTTPStatuses(t *testing.T) {
 					importErr: test.importErr,
 				},
 			})
+			safeOff := false
+			if _, err := router.state.UpdateSettings(system.SettingsPatch{SafeMode: &safeOff}); err != nil {
+				t.Fatal(err)
+			}
 			request := httptest.NewRequest(
 				http.MethodPost, "http://localhost/api/containers/a1b2c3d4e5f6/import", nil,
 			)

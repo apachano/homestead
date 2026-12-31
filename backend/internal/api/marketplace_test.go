@@ -270,7 +270,20 @@ func TestAppsReportsMarketplaceUpgradeAvailabilityAndEndpoints(t *testing.T) {
 		t.Fatalf("equal version upgrade status = %d, want 409: %s", equalUpgradeRes.Code, equalUpgradeRes.Body.String())
 	}
 
-	// Detach converts marketplace -> custom.
+	// Detach (Migrate to Managed) is blocked while Safe Mode is ON.
+	blockedDetach := httptest.NewRequest(http.MethodPost, "http://localhost:8080/api/apps/nginx-demo/detach", nil)
+	blockedDetach.Header.Set("Content-Type", "application/json")
+	blockedDetachRes := httptest.NewRecorder()
+	router.ServeHTTP(blockedDetachRes, blockedDetach)
+	if blockedDetachRes.Code != http.StatusForbidden {
+		t.Fatalf("detach with Safe Mode on status = %d, want 403: %s", blockedDetachRes.Code, blockedDetachRes.Body.String())
+	}
+
+	// Turn Safe Mode off, then detach converts marketplace -> custom (Managed).
+	safeOff := false
+	if _, err := state.UpdateSettings(system.SettingsPatch{SafeMode: &safeOff}); err != nil {
+		t.Fatal(err)
+	}
 	detachReq := httptest.NewRequest(http.MethodPost, "http://localhost:8080/api/apps/nginx-demo/detach", nil)
 	detachReq.Header.Set("Content-Type", "application/json")
 	detachRes := httptest.NewRecorder()

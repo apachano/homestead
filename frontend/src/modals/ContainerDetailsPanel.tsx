@@ -23,12 +23,16 @@ interface ContainerDetailsPanelProps {
   readonly container: Accessor<ContainerTelemetry>;
   readonly pending: Accessor<Record<string, ContainerOperation>>;
   readonly dockerReachable: Accessor<boolean>;
+  readonly safeMode?: Accessor<boolean>;
+  readonly onRequestDisableSafeMode?:
+    ((actionLabel: string, onDisabled?: () => void) => void) | undefined;
   readonly actionError?: Accessor<string> | undefined;
   readonly onStart: (containerID: string) => void;
   readonly onStop: (containerID: string) => void;
   readonly onRestart: (containerID: string) => void;
   readonly onUpdate?: ((container: ContainerTelemetry) => void) | undefined;
   readonly onImport: (containerID: string) => void;
+  readonly onPromoteSystemApp?: ((id: 'caddy' | 'rauthy') => Promise<void>) | undefined;
   readonly onDelete: (container: ContainerTelemetry) => void;
 }
 
@@ -42,6 +46,8 @@ export function ContainerDetailsPanel(props: ContainerDetailsPanelProps): JSX.El
   const [details, setDetails] = createSignal<ContainerDetails | undefined>(undefined);
   const [isLoading, setIsLoading] = createSignal(true);
   const [loadError, setLoadError] = createSignal('');
+  const [confirmingPromote, setConfirmingPromote] = createSignal(false);
+  const [isPromoting, setIsPromoting] = createSignal(false);
   let activeRequest: AbortController | undefined;
 
   const loadDetails = async (containerID: string): Promise<void> => {
@@ -88,12 +94,31 @@ export function ContainerDetailsPanel(props: ContainerDetailsPanelProps): JSX.El
     props.container().origin === 'homestead' &&
     !props.container().app_name &&
     props.container().project_name === 'homestead';
+  const isSafeModeOn = (): boolean => props.safeMode?.() === true;
+  const cleanName = (): string => props.container().name.replace(/^\//, '');
+  const isSocketProxy = (): boolean => cleanName().startsWith('homestead-docker-socket-proxy');
+  const systemAppID = (): 'caddy' | 'rauthy' | undefined => {
+    if (cleanName() === 'homestead-caddy') return 'caddy';
+    if (cleanName() === 'homestead-rauthy') return 'rauthy';
+    return undefined;
+  };
   const isSafeModeManaged = (): boolean =>
     props.container().origin === 'homestead' &&
     !props.container().app_name &&
     (details()?.delete_disabled_reason || props.container().delete_disabled_reason || '').includes(
       'Safe Mode',
     );
+  const handleConfirmPromote = async (): Promise<void> => {
+    const id = systemAppID();
+    if (!id || !props.onPromoteSystemApp) return;
+    setIsPromoting(true);
+    try {
+      await props.onPromoteSystemApp(id);
+      setConfirmingPromote(false);
+    } finally {
+      setIsPromoting(false);
+    }
+  };
   const stopIsProtected = (): boolean => isActive() && isProtected();
   const canToggle = (): boolean =>
     props.container().status !== 'restarting' && props.container().status !== 'removing';
@@ -136,7 +161,7 @@ export function ContainerDetailsPanel(props: ContainerDetailsPanelProps): JSX.El
 
           <dt class={styles.detailLabel}>Origin</dt>
           <dd class={styles.detailValue}>
-            {props.container().origin === 'foreign' ? 'Foreign (unmanaged)' : 'Homestead managed'}
+            {props.container().origin === 'foreign' ? 'Foreign' : 'System'}
           </dd>
 
           <dt class={styles.detailLabel}>Image</dt>
@@ -258,10 +283,37 @@ export function ContainerDetailsPanel(props: ContainerDetailsPanelProps): JSX.El
               type="button"
               class={sharedStyles.primaryAction}
               aria-label={`${operation() === 'importing' ? 'Importing' : 'Import'} ${props.container().name}`}
+              title={isSafeModeOn() ? 'Requires turning off Safe Mode' : undefined}
               disabled={isBusy() || !props.dockerReachable()}
-              onClick={() => props.onImport(props.container().id)}
+              onClick={() => {
+                if (isSafeModeOn()) {
+                  props.onRequestDisableSafeMode?.(`import ${props.container().name}`, () =>
+                    props.onImport(props.container().id),
+                  );
+                  return;
+                }
+                props.onImport(props.container().id);
+              }}
             >
               {operation() === 'importing' ? 'Importing...' : 'Import'}
+            </button>
+          </Show>
+          <Show
+            when={
+              systemAppID() !== undefined &&
+              !props.container().app_name &&
+              !isSafeModeOn() &&
+              props.onPromoteSystemApp &&
+              !confirmingPromote()
+            }
+          >
+            <button
+              type="button"
+              class={sharedStyles.secondaryAction}
+              disabled={isBusy() || !props.dockerReachable()}
+              onClick={() => setConfirmingPromote(true)}
+            >
+              Migrate to Marketplace
             </button>
           </Show>
           <button
@@ -275,10 +327,64 @@ export function ContainerDetailsPanel(props: ContainerDetailsPanelProps): JSX.El
             {operation() === 'deleting' ? 'Deleting...' : 'Delete'}
           </button>
         </div>
-        <Show when={isSafeModeManaged()}>
+        <Show when={confirmingPromote() && systemAppID()}>
+          {(id) => (
+            <div class={sharedStyles.calloutNotice} role="alert">
+              <p class={styles.mutedMessage}>
+                Migrating <b>{id()}</b> from <b>System</b> to <b>Marketplace</b> unlocks Marketplace
+                controls (including migrating to Managed or deleting it). Only do this if you are
+                replacing Homestead&apos;s default {id()}.
+              </p>
+              <div class={styles.actions}>
+                <button
+                  type="button"
+                  class={sharedStyles.primaryAction}
+                  disabled={isPromoting()}
+                  onClick={() => void handleConfirmPromote()}
+                >
+                  {isPromoting() ? 'Migrating...' : `Confirm migrate ${id()}`}
+                </button>
+                <button
+                  type="button"
+                  class={sharedStyles.secondaryAction}
+                  disabled={isPromoting()}
+                  onClick={() => setConfirmingPromote(false)}
+                >
+                  Cancel
+                </button>
+              </div>
+            </div>
+          )}
+        </Show>
+        <Show when={isSocketProxy()}>
           <p class={styles.mutedMessage}>
-            Managed by Safe Mode — turn off Safe Mode in Settings → Security &amp; Core to stop,
-            update, or remove this app.
+            System container — always locked regardless of Safe Mode because Homestead requires it
+            to communicate with Docker.
+          </p>
+        </Show>
+        <Show when={isSafeModeManaged() && !isSocketProxy()}>
+          <p class={styles.mutedMessage}>
+            System container locked by Safe Mode — disable Safe Mode to migrate it to Marketplace.
+          </p>
+          <Show when={props.onRequestDisableSafeMode}>
+            <div class={styles.actions}>
+              <button
+                type="button"
+                class={sharedStyles.dangerAction}
+                onClick={() =>
+                  props.onRequestDisableSafeMode?.(
+                    `manage ${systemAppID() ?? props.container().name}`,
+                  )
+                }
+              >
+                Disable Safe Mode
+              </button>
+            </div>
+          </Show>
+        </Show>
+        <Show when={canImport() && isSafeModeOn()}>
+          <p class={styles.mutedMessage}>
+            Importing foreign containers requires disabling Safe Mode.
           </p>
         </Show>
         <Show when={props.actionError?.()}>
