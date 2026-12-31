@@ -19,4 +19,5 @@ export const sharedStyles = {
   sectionHeader: styles.sectionHeader,
   sectionTitle: styles.sectionTitle,
   sectionHint: styles.sectionHint,
+  checkboxRow: styles.checkboxRow,
 } as const;

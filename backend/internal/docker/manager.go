@@ -572,7 +572,7 @@ func (manager *Manager) ReadContainerCompose(ctx context.Context, id string) (st
 	if !containerIDPattern.MatchString(id) {
 		return "", "", ErrInvalidContainerID
 	}
-	labels, err := manager.inspectLabels(ctx, id)
+	containerName, labels, err := manager.inspectNameAndLabels(ctx, id)
 	if err != nil {
 		return "", "", err
 	}
@@ -580,10 +580,13 @@ func (manager *Manager) ReadContainerCompose(ctx context.Context, id string) (st
 	if err != nil {
 		return "", "No accessible Compose file found for this container.", nil
 	}
+	expectedCoreCompose := manager.expectedCoreComposePath(containerName)
+	isVerifiedCore := expectedCoreCompose != "" && len(files) == 1 && manager.sameCanonicalPath(files[0], expectedCoreCompose)
+	isVerifiedInfra := strings.HasPrefix(containerName, "homestead-docker-socket-proxy")
 	var builder strings.Builder
 	remaining := int64(maxComposeBytes)
 	for index, file := range files {
-		if manager.isInsideHomesteadDataDir(file) {
+		if manager.isInsideHomesteadDataDir(file) && !isVerifiedCore {
 			return "", "Compose file is inside Homestead's managed data directory.", nil
 		}
 		source, openErr := os.Open(file)
@@ -606,6 +609,9 @@ func (manager *Manager) ReadContainerCompose(ctx context.Context, id string) (st
 		}
 		builder.Write(data)
 		remaining -= int64(len(data))
+	}
+	if isVerifiedCore || isVerifiedInfra {
+		return builder.String(), "System container — read-only view of the managed docker-compose.yml.", nil
 	}
 	return builder.String(), "External container — edit the original file on disk", nil
 }
@@ -806,8 +812,8 @@ func isSafePathSegment(name string) bool {
 		!strings.ContainsAny(name, `/\`) && filepath.Base(name) == name
 }
 
-// isInsideHomesteadDataDir reports whether file resides under Homestead's managed apps or imports trees.
-func (manager *Manager) isInsideHomesteadDataDir(file string) bool {
+// isInsideHomesteadSubdir reports whether file resides under <DataDir>/<subDir>.
+func (manager *Manager) isInsideHomesteadSubdir(file, subDir string) bool {
 	if manager.cfg.DataDir == "" {
 		return false
 	}
@@ -815,13 +821,18 @@ func (manager *Manager) isInsideHomesteadDataDir(file string) bool {
 	if err != nil {
 		return false
 	}
+	root, rootErr := canonicalPath(filepath.Join(manager.cfg.DataDir, subDir))
+	if rootErr != nil {
+		return false
+	}
+	rel, relErr := filepath.Rel(root, target)
+	return relErr == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator))
+}
+
+// isInsideHomesteadDataDir reports whether file resides under Homestead's managed data trees.
+func (manager *Manager) isInsideHomesteadDataDir(file string) bool {
 	for _, sub := range []string{"apps", "imports", "core", "backups"} {
-		root, rootErr := canonicalPath(filepath.Join(manager.cfg.DataDir, sub))
-		if rootErr != nil {
-			continue
-		}
-		rel, relErr := filepath.Rel(root, target)
-		if relErr == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+		if manager.isInsideHomesteadSubdir(file, sub) {
 			return true
 		}
 	}
@@ -1169,6 +1180,56 @@ func (manager *Manager) Import(ctx context.Context, id string) (system.ImportedP
 		)
 	}
 	return system.ImportedProject{AppName: appName}, projectName, nil
+}
+
+// expectedCoreComposePath returns the canonical Compose path owned by a named core container.
+func (manager *Manager) expectedCoreComposePath(containerName string) string {
+	if manager.cfg.DataDir == "" {
+		return ""
+	}
+	switch containerName {
+	case "homestead-caddy":
+		return filepath.Join(manager.cfg.DataDir, "core", "docker-compose.yml")
+	case "homestead-rauthy":
+		return filepath.Join(manager.cfg.DataDir, "core", "rauthy", "docker-compose.yml")
+	default:
+		return ""
+	}
+}
+
+// sameCanonicalPath reports whether two paths resolve to the same canonical filesystem path.
+func (manager *Manager) sameCanonicalPath(left, right string) bool {
+	leftCanonical, err := canonicalPath(left)
+	if err != nil {
+		return false
+	}
+	rightCanonical, err := canonicalPath(right)
+	if err != nil {
+		return false
+	}
+	return leftCanonical == rightCanonical
+}
+
+// inspectNameAndLabels reads a container's daemon-unique name and labels in one docker inspect call.
+func (manager *Manager) inspectNameAndLabels(ctx context.Context, id string) (string, map[string]string, error) {
+	output, err := manager.run(ctx, commandRequest{
+		timeout: 10 * time.Second, arguments: []string{"inspect", "--format={{.Name}}\n{{json .Config.Labels}}", id},
+	})
+	if err != nil {
+		return "", nil, dockerCommandError("inspect Docker container", err)
+	}
+	nameLine, labelsRaw, ok := bytes.Cut(bytes.TrimSpace(output), []byte("\n"))
+	if !ok {
+		return "", nil, fmt.Errorf("%w: decode Docker container metadata", ErrDockerUnavailable)
+	}
+	var labels map[string]string
+	if err := json.Unmarshal(labelsRaw, &labels); err != nil {
+		return "", nil, fmt.Errorf("%w: decode Docker container labels: %v", ErrDockerUnavailable, err)
+	}
+	if labels == nil {
+		labels = make(map[string]string)
+	}
+	return strings.TrimPrefix(strings.TrimSpace(string(nameLine)), "/"), labels, nil
 }
 
 // inspectLabels retrieves the Docker labels for a container.

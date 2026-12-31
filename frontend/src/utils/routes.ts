@@ -34,10 +34,10 @@ function decodeSegment(raw: string): string {
   }
 }
 
-/** Parses an optional details tab path suffix ('compose' | 'logs') into a DetailsTab. */
+/** Parses an optional details tab path suffix ('configuration' | 'compose' | 'logs') into a DetailsTab. */
 function parseDetailsTab(raw: string | undefined): DetailsTab {
-  if (raw === 'compose' || raw === 'logs') return raw;
-  return 'primary';
+  if (raw === 'configuration' || raw === 'compose' || raw === 'logs') return raw;
+  return 'details';
 }
 
 /**
@@ -107,12 +107,20 @@ export function buildRoutePath(route: ParsedRoute): string {
   }
   if (route.appName) {
     const suffix =
-      route.detailsTab === 'compose' || route.detailsTab === 'logs' ? `/${route.detailsTab}` : '';
+      route.detailsTab === 'configuration' ||
+      route.detailsTab === 'compose' ||
+      route.detailsTab === 'logs'
+        ? `/${route.detailsTab}`
+        : '';
     return `/apps/${encodeURIComponent(route.appName)}${suffix}`;
   }
   if (route.containerID) {
     const suffix =
-      route.detailsTab === 'compose' || route.detailsTab === 'logs' ? `/${route.detailsTab}` : '';
+      route.detailsTab === 'configuration' ||
+      route.detailsTab === 'compose' ||
+      route.detailsTab === 'logs'
+        ? `/${route.detailsTab}`
+        : '';
     return `/containers/${encodeURIComponent(route.containerID)}${suffix}`;
   }
   return '/';

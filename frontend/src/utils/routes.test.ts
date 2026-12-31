@@ -33,7 +33,7 @@ describe('routes', () => {
     expect(parseRoute('/apps/media')).toEqual({
       page: 'dashboard',
       appName: 'media',
-      detailsTab: 'primary',
+      detailsTab: 'details',
     });
     expect(parseRoute('/apps/media/compose')).toEqual({
       page: 'dashboard',
@@ -62,7 +62,7 @@ describe('routes', () => {
     );
     expect(buildRoutePath({ page: 'settings', settingsCategory: 'theme' })).toBe('/settings/theme');
     expect(buildRoutePath({ page: 'ca' })).toBe('/ca');
-    expect(buildRoutePath({ page: 'dashboard', appName: 'media', detailsTab: 'primary' })).toBe(
+    expect(buildRoutePath({ page: 'dashboard', appName: 'media', detailsTab: 'details' })).toBe(
       '/apps/media',
     );
     expect(buildRoutePath({ page: 'dashboard', appName: 'media', detailsTab: 'compose' })).toBe(

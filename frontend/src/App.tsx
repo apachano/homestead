@@ -18,7 +18,6 @@ import { StatusBadge } from '@/components/StatusBadge';
 import { UpdateBanner } from '@/components/UpdateBanner';
 import { UpdateStatusPill } from '@/components/UpdateStatusPill';
 import { AppDetailsModal, type DetailsTab } from '@/modals/AppDetailsModal';
-import { CoreServicesModal } from '@/modals/CoreServicesModal';
 import { DeleteContainerModal, type DeleteTarget } from '@/modals/DeleteContainerModal';
 import { DeployModal } from '@/modals/DeployModal';
 import { DisableSafeModeModal } from '@/modals/DisableSafeModeModal';
@@ -122,7 +121,6 @@ function HomesteadApp(): JSX.Element {
   const [authProvider, setAuthProvider] = createSignal<AuthProvider>('none');
   const [ssoAdminURL, setSSOAdminURL] = createSignal('');
   const [safeMode, setSafeMode] = createSignal(false);
-  const [coreServicesOpen, setCoreServicesOpen] = createSignal(false);
   const [authError, setAuthError] = createSignal('');
   const [system, setSystem] = createSignal<SystemState>({
     server_name: 'homestead',
@@ -166,7 +164,7 @@ function HomesteadApp(): JSX.Element {
     initialRoute.containerID ?? '',
   );
   const [detailsInitialTab, setDetailsInitialTab] = createSignal<DetailsTab>(
-    initialRoute.detailsTab ?? 'primary',
+    initialRoute.detailsTab ?? 'details',
   );
   const [pendingMarketplaceInstalls, setPendingMarketplaceInstalls] = createSignal<
     Record<string, boolean>
@@ -242,16 +240,8 @@ function HomesteadApp(): JSX.Element {
   const coreContainers = createMemo<ContainerTelemetry[]>(() =>
     containers.filter(isCoreContainer).sort((left, right) => left.name.localeCompare(right.name)),
   );
-  /** Number of grouped core service containers currently running. */
-  const coreRunningCount = createMemo<number>(
-    () => coreContainers().filter((container) => container.status === 'running').length,
-  );
-  /** Whether every discovered core service container is currently running. */
-  const coreAllRunning = createMemo<boolean>(
-    () => coreContainers().length > 0 && coreRunningCount() === coreContainers().length,
-  );
   /** Container IDs hidden from the Foreign inventory because they belong to System cards. */
-  const groupedCoreContainerIDs = createMemo<ReadonlySet<string>>(() => {
+  const systemContainerIDs = createMemo<ReadonlySet<string>>(() => {
     const ids = new Set<string>();
     const rauthy = rauthyContainer();
     if (rauthy) ids.add(rauthy.id);
@@ -295,7 +285,7 @@ function HomesteadApp(): JSX.Element {
     setSelectedAppName(route.appName ?? '');
     setSelectedImportProject('');
     setSelectedContainerID(route.containerID ?? '');
-    setDetailsInitialTab(route.detailsTab ?? 'primary');
+    setDetailsInitialTab(route.detailsTab ?? 'details');
     setUpdateModalOpen(route.openUpdates === true);
   };
 
@@ -555,7 +545,6 @@ function HomesteadApp(): JSX.Element {
     setSelectedContainerID('');
     setDeployOpen(false);
     setUpdateModalOpen(false);
-    setCoreServicesOpen(false);
     setPendingOperations({});
     setPendingContainerOperations({});
     setPendingMarketplaceInstalls({});
@@ -743,9 +732,9 @@ function HomesteadApp(): JSX.Element {
     setAppActionNotice('');
     setSelectedImportProject('');
     setSelectedContainerID('');
-    setDetailsInitialTab('primary');
+    setDetailsInitialTab('details');
     setSelectedAppName(appName);
-    syncUrl({ page: 'dashboard', appName, detailsTab: 'primary' });
+    syncUrl({ page: 'dashboard', appName, detailsTab: 'details' });
   };
 
   /** Opens details for an imported Compose project card. */
@@ -754,14 +743,14 @@ function HomesteadApp(): JSX.Element {
     setAppActionNotice(notice);
     setSelectedAppName('');
     setSelectedContainerID('');
-    setDetailsInitialTab('primary');
+    setDetailsInitialTab('details');
     setSelectedImportProject(projectName);
   };
 
   /** Opens the unified modal for an individual container on the requested tab. */
   const openContainerDetails = (
     container: ContainerTelemetry,
-    tab: DetailsTab = 'primary',
+    tab: DetailsTab = 'details',
   ): void => {
     setAppActionError('');
     setAppActionNotice('');
@@ -1524,7 +1513,7 @@ function HomesteadApp(): JSX.Element {
                           class={`${styles.card} ${rauthyContainer() ? styles.clickableCard : ''}`}
                           onClick={() => {
                             const container = rauthyContainer();
-                            if (container) openContainerDetails(container, 'primary');
+                            if (container) openContainerDetails(container, 'details');
                           }}
                         >
                           <div class={styles.cardHeader}>
@@ -1535,7 +1524,7 @@ function HomesteadApp(): JSX.Element {
                               onClick={(event) => {
                                 event.stopPropagation();
                                 const container = rauthyContainer();
-                                if (container) openContainerDetails(container, 'primary');
+                                if (container) openContainerDetails(container, 'details');
                               }}
                             >
                               rauthy
@@ -1577,76 +1566,45 @@ function HomesteadApp(): JSX.Element {
                           </p>
                         </article>
                       </Show>
-                      <Show when={safeMode() && coreContainers().length > 0}>
-                        <article
-                          class={`${styles.card} ${styles.clickableCard}`}
-                          onClick={() => setCoreServicesOpen(true)}
-                        >
-                          <div class={styles.cardHeader}>
-                            <button
-                              type="button"
-                              class={styles.appTitleButton}
-                              aria-label="View Core Services details"
-                              onClick={(event) => {
-                                event.stopPropagation();
-                                setCoreServicesOpen(true);
-                              }}
-                            >
-                              Core Services
-                            </button>
-                            <span class={coreAllRunning() ? styles.statusRunning : styles.status}>
-                              {coreAllRunning() ? 'protected' : 'degraded'}
-                            </span>
-                          </div>
-                          <p>
-                            <b>Services:</b> {coreRunningCount()}/{coreContainers().length} running
-                          </p>
-                          <p>
-                            <b>Mode:</b> System (Locked)
-                          </p>
-                        </article>
-                      </Show>
-                      <Show when={!safeMode()}>
-                        <For each={coreContainers()}>
-                          {(container) => (
-                            <article
-                              class={`${styles.card} ${styles.clickableCard}`}
-                              onClick={() => openContainerDetails(container, 'primary')}
-                            >
-                              <div class={styles.cardHeader}>
-                                <button
-                                  type="button"
-                                  class={styles.appTitleButton}
-                                  aria-label={`View ${container.name} details`}
-                                  onClick={(event) => {
-                                    event.stopPropagation();
-                                    openContainerDetails(container, 'primary');
-                                  }}
-                                >
-                                  {container.name}
-                                </button>
-                                <span
-                                  class={
-                                    container.status === 'running'
-                                      ? styles.statusRunning
-                                      : styles.status
-                                  }
-                                >
-                                  {container.status}
-                                </span>
-                              </div>
-                              <Show when={container.image}>
-                                <p>
-                                  <b>Image:</b> {container.image}
-                                </p>
-                              </Show>
+                      <For each={coreContainers()}>
+                        {(container) => (
+                          <article
+                            class={`${styles.card} ${styles.clickableCard}`}
+                            onClick={() => openContainerDetails(container, 'details')}
+                          >
+                            <div class={styles.cardHeader}>
+                              <button
+                                type="button"
+                                class={styles.appTitleButton}
+                                aria-label={`View ${container.name} details`}
+                                onClick={(event) => {
+                                  event.stopPropagation();
+                                  openContainerDetails(container, 'details');
+                                }}
+                              >
+                                {container.name}
+                              </button>
+                              <span
+                                class={
+                                  container.status === 'running'
+                                    ? styles.statusRunning
+                                    : styles.status
+                                }
+                              >
+                                {container.status}
+                              </span>
+                            </div>
+                            <Show when={container.image}>
                               <p>
-                                <b>Mode:</b> System
+                                <b>Image:</b> {container.image}
                               </p>
-                            </article>
-                          )}
-                        </For>
-                      </Show>
+                            </Show>
+                            <p>
+                              <b>Mode:</b> System
+                            </p>
+                          </article>
+                        )}
+                      </For>
                     </div>
                   </section>
                 </Show>
@@ -1654,22 +1612,10 @@ function HomesteadApp(): JSX.Element {
                 <ContainerInventory
                   containers={() => containers}
                   managedProjectNames={managedProjectNames}
-                  managedContainerIDs={groupedCoreContainerIDs}
+                  managedContainerIDs={systemContainerIDs}
                   pending={pendingContainerOperations}
-                  onSelect={(container) => openContainerDetails(container, 'primary')}
+                  onSelect={(container) => openContainerDetails(container, 'details')}
                 />
-
-                <Show when={coreServicesOpen()}>
-                  <CoreServicesModal
-                    containers={coreContainers}
-                    onOpenSecurity={() => {
-                      setSettingsCategory('security');
-                      setPage('settings');
-                      syncUrl({ page: 'settings', settingsCategory: 'security' });
-                    }}
-                    onClose={() => setCoreServicesOpen(false)}
-                  />
-                </Show>
 
                 <Show when={deployOpen()}>
                   <DeployModal
@@ -1785,7 +1731,17 @@ function HomesteadApp(): JSX.Element {
                         true,
                       )
                     }
-                    containers={() => [container()]}
+                    containers={() => {
+                      const current = container();
+                      if (current.origin === 'foreign' && current.project_name) {
+                        const group = containers.filter(
+                          (item) =>
+                            item.origin === 'foreign' && item.project_name === current.project_name,
+                        );
+                        if (group.length > 0) return group;
+                      }
+                      return [current];
+                    }}
                     pendingContainers={pendingContainerOperations}
                     dockerReachable={() => system().docker_reachable}
                     busy={() => pendingContainerOperations()[container().id] !== undefined}
