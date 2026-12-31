@@ -1,4 +1,4 @@
-import { createSignal, For, onMount, Show, type JSX } from 'solid-js';
+import { createSignal, For, onCleanup, onMount, Show, type JSX } from 'solid-js';
 
 import { CATrustPanel } from '@/components/CATrustPanel';
 import { RecoveryCodeModal } from '@/components/RecoveryCodeModal';
@@ -126,6 +126,24 @@ export function SecurityCorePanel(props: SecurityCorePanelProps): JSX.Element {
     void refreshAll();
   });
 
+  let redirectTimer: number | undefined;
+  onCleanup((): void => {
+    if (redirectTimer !== undefined) {
+      window.clearTimeout(redirectTimer);
+      redirectTimer = undefined;
+    }
+  });
+
+  const scheduleProxyRedirect = (url: string, delayMs: number): void => {
+    if (redirectTimer !== undefined) {
+      window.clearTimeout(redirectTimer);
+    }
+    redirectTimer = window.setTimeout((): void => {
+      redirectTimer = undefined;
+      window.location.assign(url);
+    }, delayMs);
+  };
+
   const runCoreAction = async (
     action: () => Promise<CoreStatusResponse>,
     successMessage: string,
@@ -165,11 +183,6 @@ export function SecurityCorePanel(props: SecurityCorePanelProps): JSX.Element {
           ? 'Stopping Caddy… this HTTPS address will close once Caddy stops.'
           : '',
     );
-    const scheduleRedirect = (url: string, delayMs: number): void => {
-      window.setTimeout((): void => {
-        window.location.assign(url);
-      }, delayMs);
-    };
     const showManualHandoff = (url: string): void => {
       setHandoffLink(url);
       setNotice(
@@ -184,7 +197,7 @@ export function SecurityCorePanel(props: SecurityCorePanelProps): JSX.Element {
       syncStatus(next);
       if (redirectURL) {
         setNotice(`Proxy mode updated. Redirecting to ${redirectURL}…`);
-        scheduleRedirect(redirectURL, 0);
+        scheduleProxyRedirect(redirectURL, 0);
         return;
       }
       if (manualHTTPURL) {
@@ -199,15 +212,17 @@ export function SecurityCorePanel(props: SecurityCorePanelProps): JSX.Element {
         setError(getErrorMessage(caughtError, 'Could not change proxy mode'));
         return;
       }
-      // Network errors during a scheme switch happen when Caddy/Go drops the socket mid-handoff.
-      if (redirectURL) {
-        setNotice(`Connection closed during proxy handoff. Opening ${redirectURL}…`);
-        scheduleRedirect(redirectURL, PROXY_HANDOFF_DELAY_MS);
-        return;
-      }
-      if (manualHTTPURL) {
-        showManualHandoff(manualHTTPURL);
-        return;
+      // Only treat fetch transport errors (TypeError) as a Caddy/Go socket drop mid-handoff.
+      if (caughtError instanceof TypeError) {
+        if (redirectURL) {
+          setNotice(`Connection closed during proxy handoff. Opening ${redirectURL}…`);
+          scheduleProxyRedirect(redirectURL, PROXY_HANDOFF_DELAY_MS);
+          return;
+        }
+        if (manualHTTPURL) {
+          showManualHandoff(manualHTTPURL);
+          return;
+        }
       }
       setNotice('');
       setError(getErrorMessage(caughtError, 'Could not change proxy mode'));

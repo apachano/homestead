@@ -503,25 +503,28 @@ func (manager *Manager) UpdateCompose(name, composeYAML string) error {
 	if !system.IsValidDNSLabel(name) {
 		return ErrNotFound
 	}
-	app, exists := manager.app(name)
-	if !exists {
-		return ErrNotFound
-	}
-	if app.Source == "marketplace" {
-		return ErrReadOnly
-	}
 	if strings.TrimSpace(composeYAML) == "" {
 		return fmt.Errorf("compose cannot be empty")
 	}
 	if len(composeYAML) > maxComposeFileBytes {
 		return fmt.Errorf("compose exceeds %d bytes", maxComposeFileBytes)
 	}
-	if err := ValidatePolicy(name, composeYAML, manager.cfg.DataDir, app.Port); err != nil {
-		return err
-	}
 	lock := manager.lock(name)
 	if !lock.TryLock() {
 		return ErrConflict
+	}
+	app, exists := manager.app(name)
+	if !exists {
+		lock.Unlock()
+		return ErrNotFound
+	}
+	if app.Source == "marketplace" {
+		lock.Unlock()
+		return ErrReadOnly
+	}
+	if err := ValidatePolicy(name, composeYAML, manager.cfg.DataDir, app.Port); err != nil {
+		lock.Unlock()
+		return err
 	}
 	appDir := filepath.Join(manager.cfg.DataDir, "apps", name)
 	composePath := filepath.Join(appDir, "docker-compose.yml")
@@ -688,13 +691,17 @@ func writeFileAtomic(path string, data []byte, mode os.FileMode) error {
 
 // Delete removes an application and retains state on teardown failure.
 func (manager *Manager) Delete(name string) error {
-	app, exists := manager.app(name)
-	if !exists {
+	if !system.IsValidDNSLabel(name) {
 		return ErrNotFound
 	}
 	lock := manager.lock(name)
 	if !lock.TryLock() {
 		return ErrConflict
+	}
+	app, exists := manager.app(name)
+	if !exists {
+		lock.Unlock()
+		return ErrNotFound
 	}
 	manager.wg.Add(1)
 	go func() {
@@ -733,6 +740,9 @@ func (manager *Manager) Delete(name string) error {
 
 // UpdateDomain updates persisted domain and port metadata.
 func (manager *Manager) UpdateDomain(name, domain string, port int) error {
+	if !system.IsValidDNSLabel(name) {
+		return ErrNotFound
+	}
 	if !system.IsValidDNSLabel(domain) {
 		return fmt.Errorf("invalid domain")
 	}
@@ -760,6 +770,9 @@ func (manager *Manager) UpdateDomain(name, domain string, port int) error {
 
 // UpdateAppSSO toggles opt-in forward_auth SSO protection for a managed app route.
 func (manager *Manager) UpdateAppSSO(name string, requireSSO bool) error {
+	if !system.IsValidDNSLabel(name) {
+		return ErrNotFound
+	}
 	lock := manager.lock(name)
 	if !lock.TryLock() {
 		return ErrConflict
@@ -835,13 +848,17 @@ func (buffer *limitedBuffer) Write(data []byte) (int, error) {
 
 // lifecycle schedules a serialized start or stop operation for an existing app.
 func (manager *Manager) lifecycle(name, transitional, finalStatus, action string) error {
-	app, exists := manager.app(name)
-	if !exists {
+	if !system.IsValidDNSLabel(name) {
 		return ErrNotFound
 	}
 	lock := manager.lock(name)
 	if !lock.TryLock() {
 		return ErrConflict
+	}
+	app, exists := manager.app(name)
+	if !exists {
+		lock.Unlock()
+		return ErrNotFound
 	}
 	manager.wg.Add(1)
 	go func() {
