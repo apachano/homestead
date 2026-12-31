@@ -203,8 +203,7 @@ export function AppOverviewPanel(props: AppOverviewPanelProps): JSX.Element {
                 disabled={props.busy() || isSaving()}
                 onChange={(event) => setRequireSSO(event.currentTarget.checked)}
               />{' '}
-              Require Authelia SSO (opt-in; leave unchecked for mobile apps like Jellyfin or Home
-              Assistant)
+              Require SSO (opt-in; leave unchecked for mobile apps like Jellyfin or Home Assistant)
             </label>
             <Show when={hasUnsavedChanges() || isSaving()}>
               <button

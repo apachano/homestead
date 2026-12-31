@@ -10,6 +10,6 @@ services:
       io.appliance.managed: "true"
       io.appliance.role: "core-proxy"
     volumes:
-      - "${HOMESTEAD_CADDY_DIR}/Caddyfile:/etc/caddy/Caddyfile:ro"
-      - "${HOMESTEAD_CADDY_DIR}/caddy-data:/data"
-      - "${HOMESTEAD_CADDY_DIR}/caddy-config:/config"
+      - "${HOMESTEAD_DATA_DIR}/Caddyfile:/etc/caddy/Caddyfile:ro"
+      - "${HOMESTEAD_DATA_DIR}/caddy-data:/data"
+      - "${HOMESTEAD_DATA_DIR}/caddy-config:/config"

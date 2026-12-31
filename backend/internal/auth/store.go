@@ -36,6 +36,10 @@ const (
 	// MaxConcurrentSessions caps stored sessions, evicting the least-recently-used entry.
 	MaxConcurrentSessions = 20
 
+	// recoveryAlphabet omits visually ambiguous characters (0, O, 1, I).
+	recoveryAlphabet = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
+	recoveryLength   = 16
+
 	argonTime    uint32 = 3
 	argonMemory  uint32 = 64 * 1024
 	argonThreads uint8  = 2
@@ -127,7 +131,25 @@ func (s *Store) Setup(password, clientIP, userAgent string) (string, SessionInfo
 	if err := validatePassword(password); err != nil {
 		return "", SessionInfo{}, err
 	}
-	hash, err := HashPassword(password)
+	return s.setupWithSecret(password, clientIP, userAgent)
+}
+
+// SetupWithRecoveryCode initializes auth.json with a freshly generated, Argon2id-hashed break-glass
+// recovery code (XXXX-XXXX-XXXX-XXXX) and returns the plaintext code once alongside a session.
+func (s *Store) SetupWithRecoveryCode(clientIP, userAgent string) (string, SessionInfo, string, error) {
+	code, err := GenerateRecoveryCode()
+	if err != nil {
+		return "", SessionInfo{}, "", err
+	}
+	token, info, err := s.setupWithSecret(NormalizeRecoveryCode(code), clientIP, userAgent)
+	if err != nil {
+		return "", SessionInfo{}, "", err
+	}
+	return token, info, code, nil
+}
+
+func (s *Store) setupWithSecret(secret, clientIP, userAgent string) (string, SessionInfo, error) {
+	hash, err := HashPassword(secret)
 	if err != nil {
 		return "", SessionInfo{}, err
 	}
@@ -152,6 +174,71 @@ func (s *Store) Setup(password, clientIP, userAgent string) (string, SessionInfo
 		return "", SessionInfo{}, err
 	}
 	return token, info, nil
+}
+
+// RegenerateRecoveryCode replaces the stored break-glass Argon2id hash with a newly generated
+// recovery code, revoking all sessions except keepSessionID.
+func (s *Store) RegenerateRecoveryCode(keepSessionID string) (string, error) {
+	code, err := GenerateRecoveryCode()
+	if err != nil {
+		return "", err
+	}
+	nextHash, err := HashPassword(NormalizeRecoveryCode(code))
+	if err != nil {
+		return "", err
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	prev := s.cloneData()
+	s.data.PasswordHash = nextHash
+	s.data.UpdatedAt = s.now().UTC()
+	kept := make([]sessionRecord, 0, 1)
+	for _, rec := range s.data.Sessions {
+		if keepSessionID != "" && rec.ID == keepSessionID {
+			kept = append(kept, rec)
+		}
+	}
+	s.data.Sessions = kept
+	if err := s.saveLocked(); err != nil {
+		s.data = prev
+		return "", err
+	}
+	return code, nil
+}
+
+// LoginWithRecoveryCode normalizes a formatted recovery code and delegates to Login.
+func (s *Store) LoginWithRecoveryCode(code, clientIP, userAgent string) (string, SessionInfo, error) {
+	return s.Login(NormalizeRecoveryCode(code), clientIP, userAgent)
+}
+
+// GenerateRecoveryCode returns a random formatted XXXX-XXXX-XXXX-XXXX break-glass code (80 bits entropy).
+func GenerateRecoveryCode() (string, error) {
+	buf := make([]byte, recoveryLength)
+	if _, err := rand.Read(buf); err != nil {
+		return "", fmt.Errorf("generate recovery code: %w", err)
+	}
+	var b strings.Builder
+	b.Grow(recoveryLength + 3)
+	for i, v := range buf {
+		if i > 0 && i%4 == 0 {
+			b.WriteByte('-')
+		}
+		b.WriteByte(recoveryAlphabet[int(v)%len(recoveryAlphabet)])
+	}
+	return b.String(), nil
+}
+
+// NormalizeRecoveryCode strips dashes/spaces and uppercases a recovery code for consistent verification.
+func NormalizeRecoveryCode(raw string) string {
+	var b strings.Builder
+	for _, r := range strings.ToUpper(strings.TrimSpace(raw)) {
+		if r == '-' || r == ' ' || r == '\t' {
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
 }
 
 // Login verifies the local admin password and issues a new opaque session token.
@@ -194,7 +281,7 @@ func (s *Store) Login(password, clientIP, userAgent string) (string, SessionInfo
 }
 
 // CreateSSOSession issues an opaque Manager session for a verified upstream SSO identity
-// (such as an Authelia user in homestead-managers).
+// (such as a Rauthy admin or user in homestead-managers).
 func (s *Store) CreateSSOSession(username, clientIP, userAgent string) (string, SessionInfo, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

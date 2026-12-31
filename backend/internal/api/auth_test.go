@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -169,8 +170,8 @@ func TestSSOLoginRequiresLoopbackAndManagerRole(t *testing.T) {
 	}
 	router.ConfigureAuth(authStore)
 	enabled := true
-	authelia := true
-	if _, err := router.state.UpdateCoreProxy(system.CoreProxyPatch{Enabled: &enabled, AutheliaEnabled: &authelia}); err != nil {
+	sso := true
+	if _, err := router.state.UpdateCoreProxy(system.CoreProxyPatch{Enabled: &enabled, SSOEnabled: &sso}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -220,6 +221,86 @@ func TestSSOLoginRequiresLoopbackAndManagerRole(t *testing.T) {
 	}
 	if ssoCookie == nil || !ssoCookie.Secure || !ssoCookie.HttpOnly {
 		t.Fatalf("unexpected SSO session cookie: %+v", ssoCookie)
+	}
+
+	// Bootstrapped Rauthy admin@localhost (role rauthy_admin, no group) also signs in cleanly.
+	adminReq := httptest.NewRequest(http.MethodGet, "/api/auth/sso/login", nil)
+	adminReq.Host = "homestead.local"
+	adminReq.RemoteAddr = "127.0.0.1:40001"
+	adminReq.Header.Set("X-Real-IP", "192.168.1.25")
+	adminReq.Header.Set("X-Forwarded-Proto", "https")
+	adminReq.Header.Set("Remote-User", "admin@localhost")
+	adminReq.Header.Set("Remote-Roles", "rauthy_admin")
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, adminReq)
+	if rec.Code != http.StatusFound || rec.Header().Get("Location") != "/" {
+		t.Fatalf("rauthy_admin SSO login = %d loc=%q, want 302 /", rec.Code, rec.Header().Get("Location"))
+	}
+}
+
+func TestRecoveryCodeSetupLoginAndRegenerate(t *testing.T) {
+	router, _ := newSettingsTestRouter(t, false)
+	authStore, err := auth.NewStore(filepath.Join(t.TempDir(), "auth.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	router.ConfigureAuth(authStore)
+
+	doJSON := func(method, path, body string, cookie *http.Cookie) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(method, path, bytes.NewBufferString(body))
+		req.Host = "localhost:8080"
+		req.Header.Set("Content-Type", "application/json")
+		if cookie != nil {
+			req.AddCookie(cookie)
+		}
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// Safe Mode ON setup returns a one-time formatted recovery code.
+	rec := doJSON(http.MethodPost, "/api/auth/setup", `{"safe_mode":true,"email":"admin@localhost","password":"super-secret-password"}`, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/auth/setup = %d: %s", rec.Code, rec.Body.String())
+	}
+	var setupResp authSessionResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &setupResp); err != nil {
+		t.Fatal(err)
+	}
+	if len(setupResp.RecoveryCode) != 19 {
+		t.Fatalf("expected XXXX-XXXX-XXXX-XXXX recovery code, got %q", setupResp.RecoveryCode)
+	}
+	var sessionCookie *http.Cookie
+	for _, c := range rec.Result().Cookies() {
+		if c.Name == auth.SessionCookieName {
+			sessionCookie = c
+		}
+	}
+
+	// Recovery code works without dashes and in lowercase (reusable until rotated).
+	normalized := strings.ToLower(strings.ReplaceAll(setupResp.RecoveryCode, "-", ""))
+	if loginRec := doJSON(http.MethodPost, "/api/auth/login", `{"recovery_code":"`+normalized+`"}`, nil); loginRec.Code != http.StatusOK {
+		t.Fatalf("recovery code login = %d: %s", loginRec.Code, loginRec.Body.String())
+	}
+
+	// Rotating returns a new code and invalidates the previous one.
+	regenRec := doJSON(http.MethodPost, "/api/auth/recovery/regenerate", `{}`, sessionCookie)
+	if regenRec.Code != http.StatusOK {
+		t.Fatalf("POST /api/auth/recovery/regenerate = %d: %s", regenRec.Code, regenRec.Body.String())
+	}
+	var regenResp recoveryCodeResponse
+	if err := json.Unmarshal(regenRec.Body.Bytes(), &regenResp); err != nil {
+		t.Fatal(err)
+	}
+	if regenResp.RecoveryCode == "" || regenResp.RecoveryCode == setupResp.RecoveryCode {
+		t.Fatalf("expected distinct regenerated recovery code, got %q", regenResp.RecoveryCode)
+	}
+	if oldRec := doJSON(http.MethodPost, "/api/auth/login", `{"recovery_code":"`+setupResp.RecoveryCode+`"}`, nil); oldRec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected old recovery code rejected with 401, got %d", oldRec.Code)
+	}
+	if newRec := doJSON(http.MethodPost, "/api/auth/login", `{"recovery_code":"`+regenResp.RecoveryCode+`"}`, nil); newRec.Code != http.StatusOK {
+		t.Fatalf("expected new recovery code accepted, got %d: %s", newRec.Code, newRec.Body.String())
 	}
 }
 

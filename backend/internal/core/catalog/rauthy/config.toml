@@ -1,0 +1,36 @@
+[server]
+listen_address = '127.0.0.1'
+port_http = 9091
+scheme = 'http'
+pub_url = 'rauthy.local'
+proxy_mode = true
+trusted_proxies = ['127.0.0.1/32']
+
+[database]
+hiqlite = true
+
+[cluster]
+node_id = 1
+nodes = ["1 127.0.0.1:8100 127.0.0.1:8200"]
+data_dir = '/app/data'
+secret_raft = '${HOMESTEAD_SECRET_RAFT_SECRET}'
+secret_api = '${HOMESTEAD_SECRET_API_SECRET}'
+
+[encryption]
+keys = ['${HOMESTEAD_SECRET_ENC_KEY}']
+key_active = 'hs1'
+
+[access]
+cookie_mode = 'host'
+cookie_set_path = true
+
+[webauthn]
+rp_id = 'rauthy.local'
+rp_name = 'Homestead'
+rp_origin = 'https://rauthy.local:443'
+
+[bootstrap]
+admin_email = '${HOMESTEAD_BOOTSTRAP_EMAIL}'
+${HOMESTEAD_BOOTSTRAP_PASSWORD_LINE}
+bootstrap_dir = '/app/bootstrap'
+reconcile = true

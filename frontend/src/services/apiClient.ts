@@ -490,11 +490,11 @@ export async function deleteApp(appName: string): Promise<void> {
 }
 
 /**
- * Updates an application's local hostname, proxy port, and optional Authelia SSO requirement.
+ * Updates an application's local hostname, proxy port, and optional SSO requirement.
  * @param appName - Application identifier.
  * @param domain - New local hostname label.
  * @param port - New loopback port.
- * @param requireSSO - Optional opt-in Authelia forward_auth toggle.
+ * @param requireSSO - Optional opt-in forward_auth SSO toggle.
  * @returns A promise that resolves when the update completes.
  */
 export async function updateDomain(

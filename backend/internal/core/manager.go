@@ -107,7 +107,8 @@ func defaultReadinessProbe(ctx context.Context) error {
 	return fmt.Errorf("Caddy admin API did not become ready at %s", CaddyAdminAddr)
 }
 
-// WriteFiles atomically writes the managed Caddyfile and Compose file and returns the Caddyfile SHA-256.
+// WriteFiles atomically writes the managed Caddyfile and prepares the Caddy app bundle
+// (Compose file + .env) using the shared generic core runner, returning the Caddyfile SHA-256.
 func (m *Manager) WriteFiles(state system.State) (string, error) {
 	dir := CaddyDir(m.cfg.DataDir)
 	for _, sub := range []string{dir, filepath.Join(dir, "caddy-data"), filepath.Join(dir, "caddy-config")} {
@@ -119,9 +120,12 @@ func (m *Manager) WriteFiles(state system.State) (string, error) {
 	if err := writeFileAtomic(CaddyfilePath(m.cfg.DataDir), caddyfile, 0o644); err != nil {
 		return "", fmt.Errorf("write Caddyfile: %w", err)
 	}
-	composeYAML := []byte(RenderComposeYAML(m.cfg.DataDir))
-	if err := writeFileAtomic(ComposePath(m.cfg.DataDir), composeYAML, 0o600); err != nil {
-		return "", fmt.Errorf("write Caddy compose file: %w", err)
+	manifest, err := LoadCoreManifest("caddy")
+	if err != nil {
+		return "", err
+	}
+	if _, err := PrepareCoreApp(dir, manifest, state.ServerName, nil); err != nil {
+		return "", err
 	}
 	return system.HashManagedConfig(caddyfile), nil
 }
@@ -168,12 +172,21 @@ func (m *Manager) Enable(ctx context.Context) error {
 	enabled := true
 	decoupled := false
 	empty := ""
-	if _, err := m.state.UpdateCoreProxy(system.CoreProxyPatch{
+	patch := system.CoreProxyPatch{
 		Enabled:         &enabled,
 		Decoupled:       &decoupled,
 		DecoupledReason: &empty,
 		ManagedHash:     &hash,
-	}); err != nil {
+	}
+	if manifest, err := LoadCoreManifest("caddy"); err == nil && manifest.Provides.Proxy != nil {
+		appID := manifest.ID
+		adapter := manifest.Provides.Proxy.Adapter
+		adminURL := manifest.Provides.Proxy.AdminURL
+		patch.AppID = &appID
+		patch.Adapter = &adapter
+		patch.AdminURL = &adminURL
+	}
+	if _, err := m.state.UpdateCoreProxy(patch); err != nil {
 		rollback()
 		return fmt.Errorf("persist enabled core proxy state (restored built-in proxy): %w", err)
 	}
@@ -183,13 +196,29 @@ func (m *Manager) Enable(ctx context.Context) error {
 // Disable stops Caddy (preserving CA cert volumes), persists enabled=false, and reclaims the Go :80 proxy.
 // If Caddy cannot be stopped, Disable returns an error without mutating persisted state or starting the Go proxy.
 func (m *Manager) Disable(ctx context.Context) error {
+	return m.DisableWithAction(ctx, true, true)
+}
+
+// DisableRelease stops Caddy without starting the built-in Go :80 proxy so an external proxy
+// (e.g. Traefik or Nginx Proxy Manager) can bind :80/:443 cleanly without port conflicts.
+func (m *Manager) DisableRelease(ctx context.Context) error {
+	return m.DisableWithAction(ctx, false, true)
+}
+
+// DisableWithAction stops ("stop") or removes ("down") the Caddy container while preserving
+// persistent CA/data directories, and optionally restarts Homestead's built-in Go :80 proxy.
+func (m *Manager) DisableWithAction(ctx context.Context, restartBuiltin, removeContainer bool) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
 	dir := CaddyDir(m.cfg.DataDir)
 	stoppedCaddy := false
+	action := "stop"
+	if removeContainer {
+		action = "down"
+	}
 	if _, err := os.Stat(ComposePath(m.cfg.DataDir)); err == nil {
-		if err := m.runCmd(ctx, dir, "down"); err != nil {
+		if err := m.runCmd(ctx, dir, action); err != nil {
 			return fmt.Errorf("stop Caddy container: %w", err)
 		}
 		stoppedCaddy = true
@@ -213,11 +242,103 @@ func (m *Manager) Disable(ctx context.Context) error {
 		}
 		return fmt.Errorf("persist disabled core proxy state: %w", err)
 	}
-	if m.onStart != nil {
+	if restartBuiltin && m.onStart != nil {
 		if err := m.onStart(); err != nil {
 			return fmt.Errorf("Caddy stopped and disabled, but built-in proxy failed to start: %w", err)
 		}
 	}
+	return nil
+}
+
+// SSODir returns the persistent directory for the managed SSO app bundle (e.g. "rauthy").
+func SSODir(dataDir, appID string) string {
+	return filepath.Join(CaddyDir(dataDir), appID)
+}
+
+// EnableSSO prepares the managed SSO app bundle via the generic core runner, starts its container,
+// persists sso_enabled=true and sso_app_id, and triggers a Caddy reload.
+// Plaintext passwords are never passed or stored; bootstrapPasswordHash must be an Argon2id PHC string.
+func (m *Manager) EnableSSO(ctx context.Context, bootstrapEmail, bootstrapPasswordHash string) error {
+	const ssoAppID = system.AuthProviderRauthy
+	manifest, err := LoadCoreManifest(ssoAppID)
+	if err != nil {
+		return err
+	}
+	m.mu.Lock()
+	snap := m.state.Snapshot()
+	dir := SSODir(m.cfg.DataDir, ssoAppID)
+	dataSubdir := filepath.Join(dir, "data")
+	if err := os.MkdirAll(dataSubdir, 0o700); err != nil {
+		m.mu.Unlock()
+		return fmt.Errorf("create SSO data dir %s: %w", dataSubdir, err)
+	}
+	email := strings.TrimSpace(bootstrapEmail)
+	if email == "" {
+		email = "admin@localhost"
+	}
+	pwLine := ""
+	if trimmedHash := strings.TrimSpace(bootstrapPasswordHash); trimmedHash != "" {
+		pwLine = "password_argon2id = '" + trimmedHash + "'"
+	}
+	if _, err := PrepareCoreApp(dir, manifest, snap.ServerName, map[string]string{
+		"HOMESTEAD_BOOTSTRAP_EMAIL":         email,
+		"HOMESTEAD_BOOTSTRAP_PASSWORD_LINE": pwLine,
+	}); err != nil {
+		m.mu.Unlock()
+		return err
+	}
+	if err := m.runCmd(ctx, dir, "up", "-d"); err != nil {
+		_ = m.runCmd(context.Background(), dir, "down")
+		m.mu.Unlock()
+		return err
+	}
+	enabled := true
+	appID := manifest.ID
+	if _, err := m.state.UpdateCoreProxy(system.CoreProxyPatch{
+		SSOEnabled: &enabled,
+		SSOAppID:   &appID,
+	}); err != nil {
+		_ = m.runCmd(context.Background(), dir, "down")
+		m.mu.Unlock()
+		return fmt.Errorf("persist sso_enabled state: %w", err)
+	}
+	m.mu.Unlock()
+	m.SyncConfig(m.state.Snapshot())
+	return nil
+}
+
+// DisableSSO stops ("stop") or removes ("down") the managed SSO container while preserving
+// persistent data and secrets, persists sso_enabled=false, and reloads Caddy.
+func (m *Manager) DisableSSO(ctx context.Context, removeContainer bool) error {
+	const ssoAppID = system.AuthProviderRauthy
+	m.mu.Lock()
+	dir := SSODir(m.cfg.DataDir, ssoAppID)
+	composeFile := filepath.Join(dir, "docker-compose.yml")
+	stopped := false
+	action := "stop"
+	if removeContainer {
+		action = "down"
+	}
+	if _, err := os.Stat(composeFile); err == nil {
+		if err := m.runCmd(ctx, dir, action); err != nil {
+			m.mu.Unlock()
+			return fmt.Errorf("stop SSO container: %w", err)
+		}
+		stopped = true
+	}
+	enabled := false
+	if _, err := m.state.UpdateCoreProxy(system.CoreProxyPatch{SSOEnabled: &enabled}); err != nil {
+		if stopped {
+			if upErr := m.runCmd(context.Background(), dir, "up", "-d"); upErr != nil {
+				m.mu.Unlock()
+				return fmt.Errorf("persist sso_enabled=false (%w) and restart SSO (%v)", err, upErr)
+			}
+		}
+		m.mu.Unlock()
+		return fmt.Errorf("persist sso_enabled=false: %w", err)
+	}
+	m.mu.Unlock()
+	m.SyncConfig(m.state.Snapshot())
 	return nil
 }
 

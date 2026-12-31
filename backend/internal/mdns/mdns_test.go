@@ -100,15 +100,18 @@ func TestRegistryRecordsAndLiveUpdates(t *testing.T) {
 	registry.SetState(system.State{
 		ServerName: "cosmos",
 		Settings: system.Settings{
-			CoreProxy: system.CoreProxySettings{AutheliaEnabled: true, AuthProvider: system.AuthProviderAuthelia},
+			CoreProxy: system.CoreProxySettings{SSOEnabled: true, AuthProvider: system.AuthProviderRauthy},
 		},
 		Apps: map[string]system.AppRecord{
 			"jellyfin": {Domain: "media", Port: 8096},
 			"bad":      {Domain: "Invalid_Name", Port: 8080},
+			"internal": {Domain: "db", Port: 5432, Routes: []system.Route{}},
+			"disabled": {Routes: []system.Route{{Host: "hidden", Port: 9000, Enabled: false}}},
+			"subpath":  {Routes: []system.Route{{Host: "", Path: "/docs", Port: 9001, Enabled: true}}},
 		},
 	})
 
-	wantHosts := []string{"cosmos.local", "media.local"}
+	wantHosts := []string{"cosmos.local", "media.local", "rauthy.local"}
 	if got := registry.Hostnames(); !reflect.DeepEqual(got, wantHosts) {
 		t.Fatalf("Hostnames() = %v, want %v", got, wantHosts)
 	}

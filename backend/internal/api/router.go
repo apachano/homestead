@@ -182,22 +182,22 @@ func (router *Router) routes() {
 	router.mux.HandleFunc("POST /api/core/decouple", router.handleCoreDecouple)
 	router.mux.HandleFunc("POST /api/core/safe-mode/enable", router.handleEnableSafeMode)
 	router.mux.HandleFunc("POST /api/core/modes", router.handleUpdateCoreModes)
-	router.mux.HandleFunc("POST /api/core/authelia/enable", router.handleAutheliaEnable)
-	router.mux.HandleFunc("POST /api/core/authelia/disable", router.handleAutheliaDisable)
-	router.mux.HandleFunc("GET /api/core/authelia/users", router.handleAutheliaListUsers)
-	router.mux.HandleFunc("POST /api/core/authelia/users", router.handleAutheliaPutUser)
-	router.mux.HandleFunc("DELETE /api/core/authelia/users/{username}", router.handleAutheliaDeleteUser)
+	router.mux.HandleFunc("POST /api/core/sso/enable", router.handleSSOEnable)
+	router.mux.HandleFunc("POST /api/core/sso/disable", router.handleSSODisable)
 	router.mux.HandleFunc("GET /api/core/ca.crt", router.handleCoreRootCA)
 	router.mux.HandleFunc("GET /api/auth/status", router.handleAuthStatus)
 	router.mux.HandleFunc("POST /api/auth/setup", router.handleAuthSetup)
 	router.mux.HandleFunc("POST /api/auth/login", router.handleAuthLogin)
 	router.mux.HandleFunc("GET /api/auth/sso/login", router.handleAuthSSOLogin)
+	router.mux.HandleFunc("GET /api/auth/oidc/login", router.handleAuthOIDCLogin)
+	router.mux.HandleFunc("GET /api/auth/oidc/callback", router.handleAuthOIDCCallback)
 	router.mux.HandleFunc("POST /api/auth/logout", router.handleAuthLogout)
 	router.mux.HandleFunc("GET /api/auth/me", router.handleAuthMe)
 	router.mux.HandleFunc("GET /api/auth/sessions", router.handleAuthListSessions)
 	router.mux.HandleFunc("DELETE /api/auth/sessions/{id}", router.handleAuthRevokeSession)
 	router.mux.HandleFunc("POST /api/auth/sessions/revoke-all", router.handleAuthRevokeAllSessions)
 	router.mux.HandleFunc("POST /api/auth/password", router.handleAuthChangePassword)
+	router.mux.HandleFunc("POST /api/auth/recovery/regenerate", router.handleAuthRegenerateRecovery)
 	router.mux.HandleFunc("GET /api/updates/status", router.handleUpdateStatus)
 	router.mux.HandleFunc("POST /api/updates/check", router.handleUpdateCheck)
 	router.mux.HandleFunc("PATCH /api/updates/channel", router.handleUpdateChannel)
@@ -620,7 +620,7 @@ func (router *Router) handleDeleteContainer(w http.ResponseWriter, r *http.Reque
 						writeServiceError(w, http.StatusForbidden, "docker-socket-proxy is a required system container and cannot be deleted")
 						return
 					}
-					if safeMode && (name == core.CaddyContainerName || name == core.AutheliaContainerName) {
+					if safeMode && (name == core.CaddyContainerName || name == "homestead-rauthy") {
 						writeServiceError(w, http.StatusForbidden, "Safe Mode protects "+name+"; turn off Safe Mode in Settings -> Security & Core to remove it")
 						return
 					}
