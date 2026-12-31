@@ -58,8 +58,8 @@ HOMESTEAD_UPDATE_CHANNEL=stable # or beta
 HOMESTEAD_UPDATE_CHECK_INTERVAL=6h
 ```
 
-Versioning uses strict semver (previous stable release is `v0.2.0`;
-prerelease tags such as `v0.3.0-beta.1` automatically publish to the `beta`
+Versioning uses strict semver (previous stable release is `v0.3.0`;
+prerelease tags such as `v0.4.0-beta.1` automatically publish to the `beta`
 channel).
 
 > **Upgrade notes:**
@@ -130,7 +130,7 @@ Emergency updater CLI commands on the host:
 sudo /usr/local/sbin/homestead-updater -status
 sudo /usr/local/sbin/homestead-updater -check
 sudo /usr/local/sbin/homestead-updater -rollback
-sudo /usr/local/sbin/homestead-updater -install-local /path/to/homestead-manager -local-version 0.1.0
+sudo /usr/local/sbin/homestead-updater -install-local /path/to/homestead-manager -local-version 0.4.0
 ```
 The proxy container is started by `docker compose` and remains loopback-only on
 `127.0.0.1:2375`; Docker application containers are never used to run the manager.

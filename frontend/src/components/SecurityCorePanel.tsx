@@ -18,6 +18,7 @@ import {
 import { sharedStyles } from '@/styles/sharedStyles';
 import type { AuthProvider, AuthSession, CoreStatusResponse, ProxyMode } from '@/types/authTypes';
 import { getErrorMessage } from '@/utils/errors';
+import { MIN_PASSWORD_LENGTH } from '@/utils/formValidators';
 import styles from './SecurityCorePanel.module.css';
 
 interface SecurityCorePanelProps {
@@ -312,8 +313,8 @@ export function SecurityCorePanel(props: SecurityCorePanelProps): JSX.Element {
     event.preventDefault();
     setError('');
     setNotice('');
-    if (newPassword().length < 10) {
-      setError('New password must be at least 10 characters.');
+    if (newPassword().length < MIN_PASSWORD_LENGTH) {
+      setError(`New password must be at least ${MIN_PASSWORD_LENGTH} characters.`);
       return;
     }
     if (newPassword() !== confirmNewPassword()) {

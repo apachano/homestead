@@ -9,6 +9,7 @@ import {
 import { sharedStyles } from '@/styles/sharedStyles';
 import { isAuthProvider, isProxyMode, type AuthProvider, type ProxyMode } from '@/types/authTypes';
 import { getErrorMessage } from '@/utils/errors';
+import { MIN_PASSWORD_LENGTH } from '@/utils/formValidators';
 import styles from './AuthPage.module.css';
 
 /** Props controlling whether AuthPage renders first-run setup or SSO/recovery-code sign-in. */
@@ -67,8 +68,8 @@ export function AuthPage(props: AuthPageProps): JSX.Element {
 
     const pwd = password();
     if (!props.initialized()) {
-      if (pwd.length < 10) {
-        setError('Password must be at least 10 characters.');
+      if (pwd.length < MIN_PASSWORD_LENGTH) {
+        setError(`Password must be at least ${MIN_PASSWORD_LENGTH} characters.`);
         return;
       }
       if (pwd !== confirmPassword()) {

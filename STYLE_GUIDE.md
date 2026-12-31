@@ -115,7 +115,7 @@ export function formatMemory(bytes: any): any { ... }
 - **Never destructure `props`** in the component signature or body. Always access properties via `props.<property>` or use `splitProps` / `mergeProps` to preserve reactivity.
 - Return type must always be `JSX.Element`.
 - **Inline arrow functions in JSX** are allowed only when they are a single expression with no branching, looping, or `await` (e.g., `onClose={() => setIsOpen(false)}`). Anything else must be a named handler declared in the component body.
-- Components get their shared styles and theme state from `useTheme()`. Never pass `theme` or `sharedStyles` as a prop.
+- Components import shared static styles directly from `@/styles/sharedStyles` and read reactive theme state from `useTheme()`. Never pass `theme` or `sharedStyles` as a prop.
 - Interactive elements must be semantic (`<button>`, `<a>`, `<input>`), never a clickable `<div>`. Icon-only buttons require an `aria-label`.
 
 ```tsx
@@ -246,7 +246,7 @@ export function MdnsConfigModal(props: MdnsConfigModalProps): JSX.Element {
 
 ### Styles & Theming
 
-All styling flows through one pipeline: **tokens → shared classes → typed role map → `useTheme()`**. Components never see raw colors or spacing values.
+All styling flows through one pipeline: **tokens → shared classes → typed role map (`sharedStyles`)**. Theme state lives in `useTheme()`. Components never see raw colors or spacing values.
 
 #### The four theme files
 
@@ -292,13 +292,13 @@ export type SharedStyleName = keyof typeof sharedStyles;
 
 ```ts
 interface ThemeContextValue {
-  readonly sharedStyles: typeof sharedStyles; // stable — safe to destructure
   readonly mode: Accessor<ThemeMode>;         // reactive — always call mode()
   readonly setMode: (mode: ThemeMode) => void;
+  readonly applyServerDefault: (mode: ThemeMode) => void;
 }
 ```
 
-- Switching themes sets `data-theme` on `<html>`; CSS variables do the rest. No component re-renders and no class-name swapping are needed, which is why `sharedStyles` is static and **safe to destructure**.
+- Switching themes sets `data-theme` on `<html>`; CSS variables do the rest. No component re-renders and no class-name swapping are needed, which is why components import the static `sharedStyles` map directly from `@/styles/sharedStyles`.
 - `mode` is an accessor. Call `mode()` inside JSX or a tracked scope; never copy its value into a plain `const` at component setup.
 - Components never read tokens from JavaScript. If a computed style needs a token, use `var(--token)` in the style string.
 - **No hardcoded colors anywhere in components or CSS Modules.** Spacing and sizing come from tokens. Raw `px` is allowed only for `1px` borders and dynamic runtime values.
@@ -309,7 +309,7 @@ Styles used in more than one place must live in `sharedStyles.module.css` and be
 
 ```tsx
 // ✅ Good
-const { sharedStyles } = useTheme();
+import { sharedStyles } from '@/styles/sharedStyles';
 <div class={sharedStyles.card}>...</div>
 
 // ❌ Bad — duplicates card styling locally

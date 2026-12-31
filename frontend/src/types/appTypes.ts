@@ -13,14 +13,6 @@ export const APP_STATUSES = [
 /** Union of supported application lifecycle values. */
 export type AppStatus = (typeof APP_STATUSES)[number];
 
-/** Request body for deploying a Compose application. */
-export interface DeployAppRequest {
-  readonly app_name: string;
-  readonly compose: string;
-  readonly domain: string;
-  readonly port: number;
-}
-
 /** Persisted application summary returned by the applications API. */
 export interface AppStack {
   readonly app_name: string;
