@@ -24,6 +24,8 @@ interface ContainerDetailsPanelProps {
   readonly pending: Accessor<Record<string, ContainerOperation>>;
   readonly dockerReachable: Accessor<boolean>;
   readonly safeMode?: Accessor<boolean>;
+  readonly onRequestDisableSafeMode?:
+    ((actionLabel: string, onDisabled?: () => void) => void) | undefined;
   readonly actionError?: Accessor<string> | undefined;
   readonly onStart: (containerID: string) => void;
   readonly onStop: (containerID: string) => void;
@@ -281,13 +283,17 @@ export function ContainerDetailsPanel(props: ContainerDetailsPanelProps): JSX.El
               type="button"
               class={sharedStyles.primaryAction}
               aria-label={`${operation() === 'importing' ? 'Importing' : 'Import'} ${props.container().name}`}
-              title={
-                isSafeModeOn()
-                  ? 'Turn off Safe Mode in Settings → Security & Core to import foreign containers'
-                  : undefined
-              }
-              disabled={isBusy() || !props.dockerReachable() || isSafeModeOn()}
-              onClick={() => props.onImport(props.container().id)}
+              title={isSafeModeOn() ? 'Requires turning off Safe Mode' : undefined}
+              disabled={isBusy() || !props.dockerReachable()}
+              onClick={() => {
+                if (isSafeModeOn()) {
+                  props.onRequestDisableSafeMode?.(`import ${props.container().name}`, () =>
+                    props.onImport(props.container().id),
+                  );
+                  return;
+                }
+                props.onImport(props.container().id);
+              }}
             >
               {operation() === 'importing' ? 'Importing...' : 'Import'}
             </button>
@@ -358,13 +364,27 @@ export function ContainerDetailsPanel(props: ContainerDetailsPanelProps): JSX.El
         </Show>
         <Show when={isSafeModeManaged() && !isSocketProxy()}>
           <p class={styles.mutedMessage}>
-            System container locked by Safe Mode — turn off Safe Mode in Settings → Security &amp;
-            Core to migrate it to Marketplace.
+            System container locked by Safe Mode — disable Safe Mode to migrate it to Marketplace.
           </p>
+          <Show when={props.onRequestDisableSafeMode}>
+            <div class={styles.actions}>
+              <button
+                type="button"
+                class={sharedStyles.dangerAction}
+                onClick={() =>
+                  props.onRequestDisableSafeMode?.(
+                    `manage ${systemAppID() ?? props.container().name}`,
+                  )
+                }
+              >
+                Disable Safe Mode
+              </button>
+            </div>
+          </Show>
         </Show>
         <Show when={canImport() && isSafeModeOn()}>
           <p class={styles.mutedMessage}>
-            Turn off Safe Mode in Settings → Security &amp; Core to import foreign containers.
+            Importing foreign containers requires disabling Safe Mode.
           </p>
         </Show>
         <Show when={props.actionError?.()}>

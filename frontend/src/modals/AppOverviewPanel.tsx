@@ -16,6 +16,8 @@ interface AppOverviewPanelProps {
   readonly dockerReachable: Accessor<boolean>;
   readonly busy: Accessor<boolean>;
   readonly safeMode?: Accessor<boolean>;
+  readonly onRequestDisableSafeMode?:
+    ((actionLabel: string, onDisabled?: () => void) => void) | undefined;
   readonly actionError?: Accessor<string> | undefined;
   readonly actionNotice?: Accessor<string> | undefined;
   readonly onStart?: () => void;
@@ -457,16 +459,22 @@ export function AppOverviewPanel(props: AppOverviewPanelProps): JSX.Element {
                         app().source === 'marketplace'
                           ? 'Managed by Marketplace — use app upgrades or migrate to Managed to customize'
                           : isSafeModeOn()
-                            ? 'Turn off Safe Mode in Settings → Security & Core to update Managed apps'
+                            ? 'Requires turning off Safe Mode'
                             : undefined
                       }
                       disabled={
-                        props.busy() ||
-                        !props.dockerReachable() ||
-                        app().source === 'marketplace' ||
-                        isSafeModeOn()
+                        props.busy() || !props.dockerReachable() || app().source === 'marketplace'
                       }
-                      onClick={props.onUpdate}
+                      onClick={() => {
+                        if (isSafeModeOn()) {
+                          props.onRequestDisableSafeMode?.(
+                            `update ${app().app_name}`,
+                            props.onUpdate,
+                          );
+                          return;
+                        }
+                        props.onUpdate?.();
+                      }}
                     >
                       Update app
                     </button>
@@ -479,11 +487,20 @@ export function AppOverviewPanel(props: AppOverviewPanelProps): JSX.Element {
                       class={sharedStyles.secondaryAction}
                       title={
                         isSafeModeOn()
-                          ? 'Turn off Safe Mode in Settings → Security & Core to migrate apps to Managed'
+                          ? 'Requires turning off Safe Mode'
                           : 'Convert to a Managed app so you can edit Compose and refresh images'
                       }
-                      disabled={props.busy() || isSafeModeOn()}
-                      onClick={() => setIsConfirmingDetach(true)}
+                      disabled={props.busy()}
+                      onClick={() => {
+                        if (isSafeModeOn()) {
+                          props.onRequestDisableSafeMode?.(
+                            `migrate ${app().app_name} to Managed`,
+                            () => setIsConfirmingDetach(true),
+                          );
+                          return;
+                        }
+                        setIsConfirmingDetach(true);
+                      }}
                     >
                       Migrate to Managed
                     </button>

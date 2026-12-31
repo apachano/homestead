@@ -784,6 +784,33 @@ describe('application lifecycle controls', () => {
     await waitFor(() => expect(screen.queryByRole('alert')).toBeNull(), { timeout: 4000 });
   });
 
+  it('opens Disable Safe Mode warning popup when clicking + Deploy Custom App with Safe Mode on', async () => {
+    authApi.getCoreStatus
+      .mockResolvedValueOnce({
+        safe_mode: true,
+        core_proxy: { enabled: true, sso_enabled: false, decoupled: false },
+        auth: { initialized: true, require_auth: false },
+        drift_detected: false,
+      })
+      .mockResolvedValueOnce({
+        safe_mode: false,
+        core_proxy: { enabled: true, sso_enabled: false, decoupled: false },
+        auth: { initialized: true, require_auth: false },
+        drift_detected: false,
+      });
+    api.updateSettings.mockResolvedValueOnce({ server_name: 'home' });
+
+    render(() => <App />);
+    const deployBtn = await screen.findByRole('button', { name: '+ Deploy Custom App' });
+    fireEvent.click(deployBtn);
+
+    const warning = await screen.findByRole('dialog', { name: 'Disable Safe Mode?' });
+    expect(warning.textContent).toContain('deploy a custom app');
+    fireEvent.click(within(warning).getByRole('button', { name: 'Turn off Safe Mode' }));
+    await waitFor(() => expect(api.updateSettings).toHaveBeenCalledWith({ safe_mode: false }));
+    expect(await screen.findByRole('dialog', { name: 'Deploy Compose Stack' })).toBeTruthy();
+  });
+
   it('shows inline validation errors inside the deploy modal without a page-level banner', async () => {
     authApi.getCoreStatus.mockResolvedValue({
       safe_mode: false,
@@ -792,8 +819,7 @@ describe('application lifecycle controls', () => {
       drift_detected: false,
     });
     render(() => <App />);
-    const deployBtn = await screen.findByRole('button', { name: '+ Deploy Stack' });
-    await waitFor(() => expect((deployBtn as HTMLButtonElement).disabled).toBe(false));
+    const deployBtn = await screen.findByRole('button', { name: '+ Deploy Custom App' });
     fireEvent.click(deployBtn);
 
     const dialog = await screen.findByRole('dialog', { name: 'Deploy Compose Stack' });

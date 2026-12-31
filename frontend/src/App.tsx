@@ -21,6 +21,7 @@ import { AppDetailsModal, type DetailsTab } from '@/modals/AppDetailsModal';
 import { CoreServicesModal } from '@/modals/CoreServicesModal';
 import { DeleteContainerModal, type DeleteTarget } from '@/modals/DeleteContainerModal';
 import { DeployModal } from '@/modals/DeployModal';
+import { DisableSafeModeModal } from '@/modals/DisableSafeModeModal';
 import { ImportContainerModal } from '@/modals/ImportContainerModal';
 import { UpdateContainerModal, type UpdateTarget } from '@/modals/UpdateContainerModal';
 import { UpdateModal } from '@/modals/UpdateModal';
@@ -56,6 +57,7 @@ import {
   updateApp,
   updateContainer,
   updateDomain,
+  updateSettings,
   upgradeMarketplaceApp,
 } from '@/services/apiClient';
 import { sharedStyles } from '@/styles/sharedStyles';
@@ -140,6 +142,11 @@ function HomesteadApp(): JSX.Element {
   const [importTarget, setImportTarget] = createSignal<ContainerTelemetry | undefined>(undefined);
   const [importTargetError, setImportTargetError] = createSignal('');
   const [isImportingTarget, setIsImportingTarget] = createSignal(false);
+  const [safeModePrompt, setSafeModePrompt] = createSignal<
+    { readonly actionLabel: string; readonly onDisabled?: (() => void) | undefined } | undefined
+  >(undefined);
+  const [safeModePromptError, setSafeModePromptError] = createSignal('');
+  const [isDisablingSafeMode, setIsDisablingSafeMode] = createSignal(false);
   const [isCheckingContainerUpdates, setIsCheckingContainerUpdates] = createSignal(false);
   const [appActionError, setAppActionError] = createSignal('');
   const [appActionNotice, setAppActionNotice] = createSignal('');
@@ -1036,6 +1043,30 @@ function HomesteadApp(): JSX.Element {
     }
   };
 
+  /** Opens the shared Safe Mode warning popup before running a protected action. */
+  const requestDisableSafeMode = (actionLabel: string, onDisabled?: () => void): void => {
+    setSafeModePromptError('');
+    setSafeModePrompt({ actionLabel, onDisabled });
+  };
+
+  /** Turns off Safe Mode after confirmation and continues the pending protected action if any. */
+  const confirmDisableSafeModePrompt = async (): Promise<void> => {
+    const prompt = safeModePrompt();
+    if (!prompt) return;
+    setIsDisablingSafeMode(true);
+    setSafeModePromptError('');
+    try {
+      await updateSettings({ safe_mode: false });
+      syncCoreStatus(await getCoreStatus());
+      setSafeModePrompt(undefined);
+      prompt.onDisabled?.();
+    } catch (caughtError) {
+      setSafeModePromptError(getErrorMessage(caughtError, 'Could not disable Safe Mode'));
+    } finally {
+      setIsDisablingSafeMode(false);
+    }
+  };
+
   /** Executes the confirmed System -> Marketplace promotion for caddy or rauthy. */
   const handlePromoteSystemApp = async (id: 'caddy' | 'rauthy'): Promise<void> => {
     try {
@@ -1436,20 +1467,21 @@ function HomesteadApp(): JSX.Element {
                   <button
                     type="button"
                     class={styles.deployCard}
-                    aria-label="+ Deploy Stack"
-                    disabled={safeMode()}
-                    title={
-                      safeMode()
-                        ? 'Turn off Safe Mode in Settings → Security & Core to deploy custom Compose stacks'
-                        : undefined
-                    }
-                    onClick={() => setDeployOpen(true)}
+                    aria-label="+ Deploy Custom App"
+                    title={safeMode() ? 'Requires turning off Safe Mode' : undefined}
+                    onClick={() => {
+                      if (safeMode()) {
+                        requestDisableSafeMode('deploy a custom app', () => setDeployOpen(true));
+                        return;
+                      }
+                      setDeployOpen(true);
+                    }}
                   >
-                    <span>+ Deploy Stack</span>
+                    <span>+ Deploy Custom App</span>
                     <span class={styles.deployCardHint}>
                       {safeMode()
-                        ? 'Turn off Safe Mode to deploy custom stacks'
-                        : 'Deploy a Compose stack'}
+                        ? 'Requires turning off Safe Mode'
+                        : 'Deploy a custom Compose stack'}
                     </span>
                   </button>
                 </section>
@@ -1510,6 +1542,7 @@ function HomesteadApp(): JSX.Element {
                     dockerReachable={() => system().docker_reachable}
                     busy={() => isAppBusy(app())}
                     safeMode={safeMode}
+                    onRequestDisableSafeMode={requestDisableSafeMode}
                     status={() => displayedAppStatus(app())}
                     actionError={appActionError}
                     onClose={() => {
@@ -1595,6 +1628,7 @@ function HomesteadApp(): JSX.Element {
                     dockerReachable={() => system().docker_reachable}
                     busy={() => pendingContainerOperations()[container().id] !== undefined}
                     safeMode={safeMode}
+                    onRequestDisableSafeMode={requestDisableSafeMode}
                     actionError={appActionError}
                     onClose={() => {
                       setAppActionError('');
@@ -1635,6 +1669,20 @@ function HomesteadApp(): JSX.Element {
                     onClose={() => {
                       setUpdateTargetError('');
                       setUpdateTarget(undefined);
+                    }}
+                  />
+                )}
+              </Show>
+              <Show when={safeModePrompt()}>
+                {(prompt) => (
+                  <DisableSafeModeModal
+                    actionLabel={prompt().actionLabel}
+                    isDisabling={isDisablingSafeMode()}
+                    error={safeModePromptError() || undefined}
+                    onConfirm={() => void confirmDisableSafeModePrompt()}
+                    onClose={() => {
+                      setSafeModePromptError('');
+                      setSafeModePrompt(undefined);
                     }}
                   />
                 )}

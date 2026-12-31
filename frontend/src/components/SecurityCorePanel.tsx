@@ -2,6 +2,7 @@ import { createSignal, For, onCleanup, onMount, Show, type JSX } from 'solid-js'
 
 import { CATrustPanel } from '@/components/CATrustPanel';
 import { RecoveryCodeModal } from '@/components/RecoveryCodeModal';
+import { DisableSafeModeModal } from '@/modals/DisableSafeModeModal';
 import { HomesteadApiError, updateSettings } from '@/services/apiClient';
 import {
   changeAdminPassword,
@@ -431,47 +432,37 @@ export function SecurityCorePanel(props: SecurityCorePanelProps): JSX.Element {
                       accidental deletion.
                     </p>
                   </div>
-                  <label class={styles.switchControl}>
-                    <input
-                      type="checkbox"
-                      role="switch"
-                      aria-label="Safe Mode"
-                      class={styles.switchInput}
-                      checked={status().safe_mode}
+                  <Show
+                    when={status().safe_mode}
+                    fallback={
+                      <button
+                        type="button"
+                        class={sharedStyles.primaryAction}
+                        disabled={busy()}
+                        onClick={() => handleSafeModeToggle(true)}
+                      >
+                        Enable Safe Mode
+                      </button>
+                    }
+                  >
+                    <button
+                      type="button"
+                      class={sharedStyles.dangerAction}
                       disabled={busy()}
-                      onChange={(event) => handleSafeModeToggle(event.currentTarget.checked)}
-                    />
-                    <span class={styles.switchTrack} aria-hidden="true">
-                      <span class={styles.switchThumb} />
-                    </span>
-                  </label>
+                      onClick={() => handleSafeModeToggle(false)}
+                    >
+                      Disable
+                    </button>
+                  </Show>
                 </div>
 
                 <Show when={confirmDisableSafeMode()}>
-                  <div class={sharedStyles.calloutNotice} role="alert">
-                    <p>
-                      Turning off <b>Safe Mode</b> unlocks switching or uninstalling Caddy and
-                      Rauthy. Existing app containers and data volumes will <b>not</b> be deleted.
-                    </p>
-                    <div class={styles.actions}>
-                      <button
-                        type="button"
-                        class={sharedStyles.dangerAction}
-                        disabled={busy()}
-                        onClick={() => void disableSafeMode()}
-                      >
-                        Turn off Safe Mode
-                      </button>
-                      <button
-                        type="button"
-                        class={sharedStyles.secondaryAction}
-                        disabled={busy()}
-                        onClick={() => setConfirmDisableSafeMode(false)}
-                      >
-                        Cancel
-                      </button>
-                    </div>
-                  </div>
+                  <DisableSafeModeModal
+                    isDisabling={busy()}
+                    error={error() || undefined}
+                    onConfirm={() => void disableSafeMode()}
+                    onClose={() => setConfirmDisableSafeMode(false)}
+                  />
                 </Show>
 
                 <Show when={showEnableSafeModeModal()}>

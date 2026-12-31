@@ -27,6 +27,8 @@ interface AppDetailsModalProps {
   readonly dockerReachable: Accessor<boolean>;
   readonly busy: Accessor<boolean>;
   readonly safeMode?: Accessor<boolean>;
+  readonly onRequestDisableSafeMode?:
+    ((actionLabel: string, onDisabled?: () => void) => void) | undefined;
   readonly status?: Accessor<AppStatus>;
   readonly actionError?: Accessor<string>;
   readonly actionNotice?: Accessor<string>;
@@ -268,6 +270,9 @@ export function AppDetailsModal(props: AppDetailsModalProps): JSX.Element {
                     dockerReachable={props.dockerReachable}
                     busy={props.busy}
                     {...(props.safeMode ? { safeMode: props.safeMode } : {})}
+                    {...(props.onRequestDisableSafeMode
+                      ? { onRequestDisableSafeMode: props.onRequestDisableSafeMode }
+                      : {})}
                     actionError={props.actionError}
                     actionNotice={props.actionNotice}
                     {...(props.onStart ? { onStart: props.onStart } : {})}
@@ -300,6 +305,9 @@ export function AppDetailsModal(props: AppDetailsModalProps): JSX.Element {
                     pending={props.pendingContainers}
                     dockerReachable={props.dockerReachable}
                     {...(props.safeMode ? { safeMode: props.safeMode } : {})}
+                    {...(props.onRequestDisableSafeMode
+                      ? { onRequestDisableSafeMode: props.onRequestDisableSafeMode }
+                      : {})}
                     actionError={props.actionError}
                     onStart={props.onStartContainer}
                     onStop={props.onStopContainer}
@@ -327,6 +335,9 @@ export function AppDetailsModal(props: AppDetailsModalProps): JSX.Element {
                 kind={composeKind()}
                 identifier={composeIdentifier()}
                 busy={props.busy}
+                {...(props.onRequestDisableSafeMode
+                  ? { onRequestDisableSafeMode: props.onRequestDisableSafeMode }
+                  : {})}
                 onApplied={props.onComposeApplied}
               />
             </Show>

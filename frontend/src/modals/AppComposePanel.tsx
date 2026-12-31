@@ -24,6 +24,8 @@ interface AppComposePanelProps {
   readonly identifier: string;
   readonly busy: Accessor<boolean>;
   readonly onApplied: () => void;
+  readonly onRequestDisableSafeMode?:
+    ((actionLabel: string, onDisabled?: () => void) => void) | undefined;
 }
 
 const APPLY_SETTLE_FALLBACK_MS = 5000;
@@ -199,7 +201,23 @@ export function AppComposePanel(props: AppComposePanelProps): JSX.Element {
       </div>
 
       <Show when={loaded()?.read_only_reason}>
-        {(reason) => <div class={sharedStyles.calloutNotice}>{reason()}</div>}
+        {(reason) => (
+          <div class={sharedStyles.calloutNotice}>
+            <span>{reason()}</span>
+            <Show when={reason().includes('Safe Mode') && props.onRequestDisableSafeMode}>
+              {' '}
+              <button
+                type="button"
+                class={sharedStyles.dangerAction}
+                onClick={() =>
+                  props.onRequestDisableSafeMode?.('edit Compose files', () => void loadCompose())
+                }
+              >
+                Disable Safe Mode
+              </button>
+            </Show>
+          </div>
+        )}
       </Show>
       <Show when={error()}>
         <div class={sharedStyles.calloutDanger} role="alert">
