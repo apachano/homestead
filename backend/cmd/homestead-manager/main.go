@@ -4,6 +4,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"log/slog"
@@ -83,7 +84,7 @@ func main() {
 	coreManager := core.NewManager(cfg, stateStore)
 	var mdnsServer *mdns.Server
 	if cfg.MDNSEnabled {
-		started, mdnsErr := mdns.Start(cfg.MDNSInterface, stateStore.Snapshot())
+		started, mdnsErr := mdns.Start(cfg.MDNSInterface, stateStore.Snapshot(), cfg.LocalSuffix)
 		if mdnsErr != nil {
 			slog.Warn("could not start mDNS responder; continuing without .local broadcasts", "error", mdnsErr)
 		} else {
@@ -163,6 +164,7 @@ func main() {
 
 	var proxyMu sync.Mutex
 	var activeProxy *api.Proxy
+	var activeListener net.Listener
 	startGoProxy := func() error {
 		proxyMu.Lock()
 		defer proxyMu.Unlock()
@@ -173,22 +175,25 @@ func main() {
 		if proxyErr != nil {
 			return proxyErr
 		}
+		nextProxy.SetLocalSuffix(cfg.LocalSuffix)
 		listener, listenErr := net.Listen("tcp", cfg.ProxyAddr)
 		if listenErr != nil {
 			return fmt.Errorf("bind proxy listener %s: %w", cfg.ProxyAddr, listenErr)
 		}
 		activeProxy = nextProxy
+		activeListener = listener
 		go func(p *api.Proxy, l net.Listener) {
 			slog.Info("Homestead proxy listening", "address", cfg.ProxyAddr)
 			if serveErr := p.Serve(l); serveErr != nil && serveErr != http.ErrServerClosed {
-				slog.Error("proxy server stopped", "error", serveErr)
 				proxyMu.Lock()
 				stillActive := activeProxy == p
 				if stillActive {
 					activeProxy = nil
+					activeListener = nil
 				}
 				proxyMu.Unlock()
 				if stillActive {
+					slog.Error("proxy server stopped", "error", serveErr)
 					serverErrs <- serveErr
 				}
 			}
@@ -198,12 +203,26 @@ func main() {
 	stopGoProxy := func(shutdownCtx context.Context) error {
 		proxyMu.Lock()
 		current := activeProxy
+		listener := activeListener
 		activeProxy = nil
+		activeListener = nil
 		proxyMu.Unlock()
 		if current == nil {
 			return nil
 		}
-		return current.Shutdown(shutdownCtx)
+		// Close the listening socket immediately so Caddy can bind :80 without deadlocking
+		// when this handoff is triggered by an HTTP request served through the Go proxy itself.
+		if listener != nil {
+			_ = listener.Close()
+		}
+		go func() {
+			drainCtx, cancel := context.WithTimeout(context.WithoutCancel(shutdownCtx), 5*time.Second)
+			defer cancel()
+			if err := current.Shutdown(drainCtx); err != nil && !errors.Is(err, context.DeadlineExceeded) {
+				slog.Warn("could not drain built-in proxy connections during handoff", "error", err)
+			}
+		}()
+		return nil
 	}
 	coreManager.SetProxyHandoff(stopGoProxy, startGoProxy)
 	isGoProxyActive := func() bool {

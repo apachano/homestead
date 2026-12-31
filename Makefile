@@ -27,7 +27,7 @@ dev:
 	@$(MAKE) -j2 dev-backend dev-frontend
 
 dev-backend:
-	cd backend && HOMESTEAD_API_ADDR=127.0.0.1:8080 HOMESTEAD_PROXY_ADDR=127.0.0.1:8081 HOMESTEAD_MARKETPLACE_FILE=../marketplace/catalog.json go run ./cmd/homestead-manager
+	cd backend && HOMESTEAD_API_ADDR=127.0.0.1:8080 HOMESTEAD_PROXY_ADDR=127.0.0.1:8081 HOMESTEAD_LOCAL_SUFFIX=-dev HOMESTEAD_MARKETPLACE_FILE=../marketplace/catalog.json go run ./cmd/homestead-manager
 
 dev-uat:
 	@mkdir -p backend/internal/api/static
@@ -35,7 +35,7 @@ dev-uat:
 	@$(MAKE) -j2 dev-uat-backend dev-frontend
 
 dev-uat-backend:
-	cd backend && HOMESTEAD_API_ADDR=127.0.0.1:8080 HOMESTEAD_PROXY_ADDR=127.0.0.1:8081 HOMESTEAD_MARKETPLACE_FILE=../dev/uat/catalog.json go run ./cmd/homestead-manager
+	cd backend && HOMESTEAD_API_ADDR=127.0.0.1:8080 HOMESTEAD_PROXY_ADDR=127.0.0.1:8081 HOMESTEAD_LOCAL_SUFFIX=-dev HOMESTEAD_MARKETPLACE_FILE=../dev/uat/catalog.json go run ./cmd/homestead-manager
 
 dev-frontend:
 	cd frontend && npm run dev

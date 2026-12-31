@@ -143,3 +143,20 @@ func TestIsDefaultManifestURL(t *testing.T) {
 		t.Error("expected custom mirror URL not to be treated as default")
 	}
 }
+
+func TestLoadLocalSuffixValidation(t *testing.T) {
+	t.Setenv("HOMESTEAD_LOCAL_SUFFIX", "-DEV")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("expected valid local suffix, got %v", err)
+	}
+	if cfg.LocalSuffix != "-dev" {
+		t.Fatalf("LocalSuffix = %q, want -dev", cfg.LocalSuffix)
+	}
+	for _, bad := range []string{"dev", "-bad.local", "-bad_char", "-"} {
+		t.Setenv("HOMESTEAD_LOCAL_SUFFIX", bad)
+		if _, err := Load(); err == nil {
+			t.Fatalf("expected invalid HOMESTEAD_LOCAL_SUFFIX %q to fail", bad)
+		}
+	}
+}

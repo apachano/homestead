@@ -96,6 +96,7 @@ func prepareCoreApp(appDir string, manifest AppManifest, serverName string, extr
 	env := map[string]string{
 		"HOMESTEAD_SERVER_NAME": name,
 		"HOMESTEAD_DOMAIN":      name + ".local",
+		"HOMESTEAD_SSO_HOST":    system.AuthProviderRauthy,
 		"HOMESTEAD_DATA_DIR":    appDir,
 		"HOMESTEAD_UID":         strconv.Itoa(os.Getuid()),
 		"HOMESTEAD_GID":         strconv.Itoa(os.Getgid()),

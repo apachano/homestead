@@ -190,3 +190,55 @@ func TestPrepareRauthyBundleFromCatalog(t *testing.T) {
 		}
 	}
 }
+
+func TestRenderCaddyfileAndRauthyWithLocalSuffix(t *testing.T) {
+	state := system.State{
+		ServerName: "homestead",
+		Settings: system.Settings{
+			CoreProxy: system.CoreProxySettings{
+				Enabled:      true,
+				SSOEnabled:   true,
+				AuthProvider: system.AuthProviderRauthy,
+			},
+		},
+		Apps: map[string]system.AppRecord{
+			"demo": {
+				Routes: []system.Route{{Host: "nginx-demo", Port: 8082, Enabled: true}},
+			},
+		},
+	}
+	caddyfile := RenderCaddyfile(state, "127.0.0.1:8080", "-dev")
+	for _, want := range []string{
+		"https://homestead-dev.local {",
+		"https://settings.homestead-dev.local {",
+		"https://rauthy-dev.local {",
+		"https://nginx-demo-dev.local {",
+	} {
+		if !strings.Contains(caddyfile, want) {
+			t.Fatalf("expected suffixed host %q in Caddyfile:\n%s", want, caddyfile)
+		}
+	}
+	appDir := t.TempDir()
+	manifest, err := LoadCoreManifest("rauthy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := PrepareCoreApp(appDir, manifest, "homestead-dev", map[string]string{
+		"HOMESTEAD_SSO_HOST": "rauthy-dev",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	cfgBytes, err := os.ReadFile(filepath.Join(appDir, "config.toml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"pub_url = 'rauthy-dev.local'",
+		"rp_id = 'rauthy-dev.local'",
+		"rp_origin = 'https://rauthy-dev.local:443'",
+	} {
+		if !strings.Contains(string(cfgBytes), want) {
+			t.Fatalf("expected %q in rendered config.toml:\n%s", want, string(cfgBytes))
+		}
+	}
+}

@@ -41,12 +41,15 @@ type Server struct {
 }
 
 // Start selects multicast-capable LAN interfaces, initializes the zone, and listens on UDP :5353.
-func Start(interfaceAllowlist string, initial system.State) (*Server, error) {
+func Start(interfaceAllowlist string, initial system.State, localSuffix ...string) (*Server, error) {
 	ips, iface, err := SelectLANAddresses(interfaceAllowlist)
 	if err != nil {
 		return nil, err
 	}
 	registry := NewRegistry(ips)
+	if len(localSuffix) > 0 {
+		registry.SetLocalSuffix(localSuffix[0])
+	}
 	registry.SetState(initial)
 
 	lc := net.ListenConfig{

@@ -56,12 +56,17 @@ func normalizeLoopbackTarget(addr string) string {
 
 // RenderCaddyfile produces a deterministic Caddyfile from explicit enabled routes only.
 // Routes are never derived from container names; apps with no routes or disabled routes
-// receive no Caddy configuration. Manager lives on https://<server>.local.
-func RenderCaddyfile(state system.State, apiAddr string) string {
+// receive no Caddy configuration. Manager lives on https://<server><suffix>.local.
+func RenderCaddyfile(state system.State, apiAddr string, localSuffix ...string) string {
+	suffix := ""
+	if len(localSuffix) > 0 {
+		suffix = localSuffix[0]
+	}
 	serverName := strings.ToLower(strings.TrimSpace(state.ServerName))
 	if !system.IsValidDNSLabel(serverName) {
 		serverName = system.DefaultServerName
 	}
+	serverHost := system.ApplyLocalSuffix(serverName, suffix)
 	apiTarget := normalizeLoopbackTarget(apiAddr)
 	if apiTarget == "" {
 		apiTarget = "127.0.0.1:8080"
@@ -125,7 +130,7 @@ func RenderCaddyfile(state system.State, apiAddr string) string {
 	b.WriteString("}\n\n")
 
 	// Primary Homestead Manager host + any explicit subpath routes bound to it.
-	fmt.Fprintf(&b, "https://%s.local {\n", serverName)
+	fmt.Fprintf(&b, "https://%s.local {\n", serverHost)
 	b.WriteString("\ttls internal\n")
 	serverRoutes := routesByHost[""]
 	sort.SliceStable(serverRoutes, func(i, j int) bool {
@@ -144,18 +149,18 @@ func RenderCaddyfile(state system.State, apiAddr string) string {
 	b.WriteString("\t}\n")
 	b.WriteString("}\n\n")
 
-	fmt.Fprintf(&b, "http://%s.local {\n", serverName)
+	fmt.Fprintf(&b, "http://%s.local {\n", serverHost)
 	b.WriteString("\tredir https://{host}{uri} 302\n")
 	b.WriteString("}\n\n")
 
 	// Legacy settings.<server>.local bookmark redirect.
-	fmt.Fprintf(&b, "https://settings.%s.local {\n", serverName)
+	fmt.Fprintf(&b, "https://settings.%s.local {\n", serverHost)
 	b.WriteString("\ttls internal\n")
-	fmt.Fprintf(&b, "\tredir https://%s.local{uri} 302\n", serverName)
+	fmt.Fprintf(&b, "\tredir https://%s.local{uri} 302\n", serverHost)
 	b.WriteString("}\n\n")
 
-	fmt.Fprintf(&b, "http://settings.%s.local {\n", serverName)
-	fmt.Fprintf(&b, "\tredir https://%s.local{uri} 302\n", serverName)
+	fmt.Fprintf(&b, "http://settings.%s.local {\n", serverHost)
+	fmt.Fprintf(&b, "\tredir https://%s.local{uri} 302\n", serverHost)
 	b.WriteString("}\n")
 
 	// Isolated app host routes sorted deterministically.
@@ -173,7 +178,7 @@ func RenderCaddyfile(state system.State, apiAddr string) string {
 			return hostRoutes[i].Path < hostRoutes[j].Path
 		})
 		b.WriteString("\n")
-		fmt.Fprintf(&b, "https://%s.local {\n", host)
+		fmt.Fprintf(&b, "https://%s.local {\n", system.ApplyLocalSuffix(host, suffix))
 		b.WriteString("\ttls internal\n")
 		var rootRoute *system.Route
 		for i := range hostRoutes {
@@ -196,7 +201,7 @@ func RenderCaddyfile(state system.State, apiAddr string) string {
 			b.WriteString("\t}\n")
 		}
 		b.WriteString("}\n\n")
-		fmt.Fprintf(&b, "http://%s.local {\n", host)
+		fmt.Fprintf(&b, "http://%s.local {\n", system.ApplyLocalSuffix(host, suffix))
 		b.WriteString("\tredir https://{host}{uri} 302\n")
 		b.WriteString("}\n")
 	}

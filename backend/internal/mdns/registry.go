@@ -20,10 +20,18 @@ const cacheFlushClass uint16 = dns.ClassINET | (1 << 15)
 // Registry holds active .local A records guarded by sync.RWMutex.
 // Records update live without rebinding UDP port 5353.
 type Registry struct {
-	mu    sync.RWMutex
-	hosts map[string]bool
-	ips   []net.IP
-	ttl   uint32
+	mu          sync.RWMutex
+	hosts       map[string]bool
+	ips         []net.IP
+	ttl         uint32
+	localSuffix string
+}
+
+// SetLocalSuffix configures an optional suffix (e.g. "-dev") appended to announced .local labels.
+func (registry *Registry) SetLocalSuffix(suffix string) {
+	registry.mu.Lock()
+	registry.localSuffix = strings.ToLower(strings.TrimSpace(suffix))
+	registry.mu.Unlock()
 }
 
 // NewRegistry creates an empty mDNS zone with DefaultTTLSeconds.
@@ -37,12 +45,16 @@ func NewRegistry(ips []net.IP) *Registry {
 
 // SetState atomically updates active .local hostnames from a Homestead state snapshot.
 func (registry *Registry) SetState(state system.State) {
+	registry.mu.RLock()
+	suffix := registry.localSuffix
+	registry.mu.RUnlock()
+
 	next := make(map[string]bool, len(state.Apps)+1)
 	serverName := strings.TrimSpace(state.ServerName)
 	if serverName == "" {
 		serverName = system.DefaultServerName
 	}
-	baseFQDN := formatLocalFQDN(serverName)
+	baseFQDN := formatLocalFQDN(system.ApplyLocalSuffix(serverName, suffix))
 	if baseFQDN != "" {
 		next[baseFQDN] = true
 	}
@@ -51,7 +63,7 @@ func (registry *Registry) SetState(state system.State) {
 		if ssoHost == "" {
 			ssoHost = system.AuthProviderRauthy
 		}
-		if fqdn := formatLocalFQDN(ssoHost); fqdn != "" {
+		if fqdn := formatLocalFQDN(system.ApplyLocalSuffix(ssoHost, suffix)); fqdn != "" {
 			next[fqdn] = true
 		}
 	}
@@ -60,7 +72,7 @@ func (registry *Registry) SetState(state system.State) {
 			if !route.Enabled || route.Host == "" {
 				continue
 			}
-			if fqdn := formatLocalFQDN(route.Host); fqdn != "" {
+			if fqdn := formatLocalFQDN(system.ApplyLocalSuffix(route.Host, suffix)); fqdn != "" {
 				next[fqdn] = true
 			}
 		}

@@ -301,7 +301,7 @@ func (router *Router) checkRequest(w http.ResponseWriter, r *http.Request) bool 
 	if serverName == "" {
 		serverName = system.DefaultServerName
 	}
-	adminHost := host == serverName+".local"
+	adminHost := host == system.ApplyLocalSuffix(serverName, router.cfg.LocalSuffix)+".local"
 	allowedHost = allowedHost || adminHost
 	if !allowedHost {
 		if ip, ok := parseRequestIP(host); ok {
@@ -453,6 +453,7 @@ type systemResponse struct {
 	Commit          string   `json:"commit"`
 	BuildTime       string   `json:"build_time"`
 	UpdateChannel   string   `json:"update_channel"`
+	LocalSuffix     string   `json:"local_suffix,omitempty"`
 }
 
 // handleSystem returns persistent settings and current Docker reachability.
@@ -461,9 +462,9 @@ func (router *Router) handleSystem(w http.ResponseWriter, r *http.Request) {
 	info := buildinfo.Current()
 	writeJSON(w, http.StatusOK, systemResponse{
 		ServerName: state.ServerName, IsConfigured: state.IsConfigured,
-		Hostnames: buildHostnames(state), DockerReachable: dockerReachable(router.cfg.DockerHost),
+		Hostnames: buildHostnames(state, router.cfg.LocalSuffix), DockerReachable: dockerReachable(router.cfg.DockerHost),
 		Version: info.Version, Commit: info.Commit, BuildTime: info.BuildTime,
-		UpdateChannel: router.activeUpdateChannel(),
+		UpdateChannel: router.activeUpdateChannel(), LocalSuffix: router.cfg.LocalSuffix,
 	})
 }
 

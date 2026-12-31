@@ -17,10 +17,16 @@ import (
 
 // Proxy routes .local domains to loopback application ports.
 type Proxy struct {
-	server     *http.Server
-	state      *system.StateStore
-	lanAccess  *LANAccess
-	adminProxy *httputil.ReverseProxy
+	server      *http.Server
+	state       *system.StateStore
+	lanAccess   *LANAccess
+	adminProxy  *httputil.ReverseProxy
+	localSuffix string
+}
+
+// SetLocalSuffix configures an optional suffix (e.g. "-dev") appended to routed .local labels.
+func (proxy *Proxy) SetLocalSuffix(suffix string) {
+	proxy.localSuffix = strings.ToLower(strings.TrimSpace(suffix))
 }
 
 // NewProxy creates the reverse proxy server forwarding admin requests to apiAddr (default 127.0.0.1:8080).
@@ -99,9 +105,10 @@ func (proxy *Proxy) serve(w http.ResponseWriter, r *http.Request) {
 	if serverName == "" {
 		serverName = system.DefaultServerName
 	}
+	serverHost := system.ApplyLocalSuffix(serverName, proxy.localSuffix)
 	hostIP, hostIsIP := parseRequestIP(host)
-	adminHost := host == serverName+".local"
-	legacyAdminHost := host == "settings."+serverName+".local"
+	adminHost := host == serverHost+".local"
+	legacyAdminHost := host == "settings."+serverHost+".local"
 	if adminHost || legacyAdminHost || hostIsIP {
 		networks, err := proxy.lanAccess.networks()
 		if err != nil {
@@ -122,12 +129,12 @@ func (proxy *Proxy) serve(w http.ResponseWriter, r *http.Request) {
 			if !strings.HasPrefix(path, "/") || strings.HasPrefix(path, "//") {
 				path = "/"
 			}
-			target := url.URL{Scheme: "http", Host: serverName + ".local", Path: path, RawQuery: r.URL.RawQuery}
+			target := url.URL{Scheme: "http", Host: serverHost + ".local", Path: path, RawQuery: r.URL.RawQuery}
 			http.Redirect(w, r, target.String(), http.StatusFound)
 			return
 		}
 		if adminHost {
-			if name, route, ok := matchRoute(state, "", r.URL.Path); ok && route.Path != "" {
+			if name, route, ok := matchRoute(state, "", r.URL.Path, proxy.localSuffix); ok && route.Path != "" {
 				proxy.forwardToRoute(w, r, name, route)
 				return
 			}
@@ -137,7 +144,7 @@ func (proxy *Proxy) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	if strings.HasSuffix(host, ".local") {
 		hostLabel := strings.TrimSuffix(host, ".local")
-		if name, route, ok := matchRoute(state, hostLabel, r.URL.Path); ok {
+		if name, route, ok := matchRoute(state, hostLabel, r.URL.Path, proxy.localSuffix); ok {
 			proxy.forwardToRoute(w, r, name, route)
 			return
 		}
@@ -147,7 +154,11 @@ func (proxy *Proxy) serve(w http.ResponseWriter, r *http.Request) {
 
 // matchRoute finds the most specific enabled explicit route matching hostLabel and requestPath.
 // Subpath routes match exact path or path+"/*"; root routes match any path on that host.
-func matchRoute(state system.State, hostLabel, requestPath string) (string, system.Route, bool) {
+func matchRoute(state system.State, hostLabel, requestPath string, localSuffix ...string) (string, system.Route, bool) {
+	suffix := ""
+	if len(localSuffix) > 0 {
+		suffix = localSuffix[0]
+	}
 	serverName := strings.ToLower(strings.TrimSpace(state.ServerName))
 	if serverName == "" {
 		serverName = system.DefaultServerName
@@ -163,6 +174,8 @@ func matchRoute(state system.State, hostLabel, requestPath string) (string, syst
 			rHost := strings.ToLower(strings.TrimSpace(route.Host))
 			if rHost == serverName {
 				rHost = ""
+			} else if rHost != "" {
+				rHost = system.ApplyLocalSuffix(rHost, suffix)
 			}
 			if rHost != hostLabel {
 				continue
@@ -175,7 +188,7 @@ func matchRoute(state system.State, hostLabel, requestPath string) (string, syst
 			if rPath != "" && requestPath != rPath && !strings.HasPrefix(requestPath, rPath+"/") {
 				continue
 			}
-			if len(rPath) > bestLen {
+			if len(rPath) > bestLen || (len(rPath) == bestLen && route.RequireSSO && !bestRoute.RequireSSO) {
 				bestName = name
 				bestRoute = system.Route{Host: rHost, Path: rPath, Port: route.Port, RequireSSO: route.RequireSSO, Enabled: true}
 				bestLen = len(rPath)

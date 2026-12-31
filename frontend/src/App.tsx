@@ -1290,18 +1290,18 @@ function HomesteadApp(): JSX.Element {
                     <p>
                       <b>Address:</b>{' '}
                       <a
-                        href="https://rauthy.local/auth/v1/admin"
+                        href={`https://rauthy${system().local_suffix ?? ''}.local/auth/v1/admin`}
                         target="_blank"
                         rel="noreferrer"
                         onClick={(event) => event.stopPropagation()}
                       >
-                        rauthy.local/auth/v1/admin ↗
+                        {`rauthy${system().local_suffix ?? ''}.local/auth/v1/admin`} ↗
                       </a>
                     </p>
                     <p>
                       <b>Account:</b>{' '}
                       <a
-                        href="https://rauthy.local/auth/v1/account"
+                        href={`https://rauthy${system().local_suffix ?? ''}.local/auth/v1/account`}
                         target="_blank"
                         rel="noreferrer"
                         onClick={(event) => event.stopPropagation()}

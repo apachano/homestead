@@ -104,4 +104,6 @@ export interface CoreStatusResponse {
     readonly require_auth: boolean;
   };
   readonly drift_detected: boolean;
+  readonly sso_admin_url?: string;
+  readonly sso_account_url?: string;
 }

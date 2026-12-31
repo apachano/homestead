@@ -292,7 +292,9 @@ export function AuthPage(props: AuthPageProps): JSX.Element {
 
               <button type="submit" class={sharedStyles.primaryAction} disabled={submitting()}>
                 {submitting()
-                  ? 'Please wait...'
+                  ? !props.initialized() && (safeMode() || authProviderChoice() === 'rauthy')
+                    ? 'Starting Caddy & Rauthy (first run may take a minute)...'
+                    : 'Please wait...'
                   : props.initialized()
                     ? 'Sign in'
                     : 'Finish setup & continue'}

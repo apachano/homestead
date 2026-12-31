@@ -43,6 +43,18 @@ type ProvidesSSO struct {
 	AccountPortalURL string   `json:"account_portal_url,omitempty"` // Optional HTTP(S) URL for user self-service.
 }
 
+// ApplyLocalSuffix appends an optional environment suffix (e.g. "-dev") to a single-label
+// .local hostname without mutating persisted state.json values.
+// It always appends suffix when non-empty so distinct labels like "foo" and "foo-dev" never collide.
+func ApplyLocalSuffix(label, suffix string) string {
+	cleanLabel := strings.ToLower(strings.TrimSpace(label))
+	cleanSuffix := strings.ToLower(strings.TrimSpace(suffix))
+	if cleanLabel == "" || cleanSuffix == "" {
+		return cleanLabel
+	}
+	return cleanLabel + cleanSuffix
+}
+
 // ValidateRoute rejects malformed hosts, non-relative/unsafe paths, or invalid loopback ports.
 func ValidateRoute(route Route) error {
 	host := strings.ToLower(strings.TrimSpace(route.Host))
