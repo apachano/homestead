@@ -1575,4 +1575,73 @@ describe('application lifecycle controls', () => {
     expect(within(systemSection).getByRole('button', { name: 'View rauthy details' })).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'View Core Services details' })).toBeNull();
   });
+
+  it('does not hide System caddy or rauthy containers when custom apps share those names', async () => {
+    authApi.getCoreStatus.mockResolvedValue({
+      safe_mode: false,
+      core_proxy: { enabled: true, sso_enabled: true, decoupled: false },
+      auth: { initialized: true, require_auth: false },
+      drift_detected: false,
+    });
+    api.getApps.mockResolvedValue([
+      {
+        app_name: 'caddy',
+        domain: 'caddy-custom',
+        port: 9001,
+        status: 'running',
+        last_error: '',
+        operation_in_progress: false,
+        source: 'custom',
+        origin: 'deploy',
+        compose_project: 'homestead-caddy',
+      },
+      {
+        app_name: 'rauthy',
+        domain: 'rauthy-custom',
+        port: 9002,
+        status: 'running',
+        last_error: '',
+        operation_in_progress: false,
+        source: 'custom',
+        origin: 'import',
+        compose_project: 'rauthy-ext',
+      },
+    ]);
+    api.getContainers.mockResolvedValue([
+      {
+        id: 'sys-caddy',
+        name: 'homestead-caddy',
+        app_name: '',
+        project_name: 'core',
+        origin: 'homestead',
+        status: 'running',
+        can_import: false,
+        cpu_percent: 0,
+        memory_bytes: 0,
+        network_rx_bytes: 0,
+        network_tx_bytes: 0,
+      },
+      {
+        id: 'sys-rauthy',
+        name: 'homestead-rauthy',
+        app_name: '',
+        project_name: 'rauthy',
+        origin: 'homestead',
+        status: 'running',
+        can_import: false,
+        cpu_percent: 0,
+        memory_bytes: 0,
+        network_rx_bytes: 0,
+        network_tx_bytes: 0,
+      },
+    ]);
+
+    render(() => <App />);
+    await screen.findByRole('button', { name: 'View homestead-caddy details' });
+    const systemSection = screen.getByRole('region', { name: 'System' });
+    expect(
+      within(systemSection).getByRole('button', { name: 'View homestead-caddy details' }),
+    ).toBeTruthy();
+    expect(within(systemSection).getByRole('button', { name: 'View rauthy details' })).toBeTruthy();
+  });
 });

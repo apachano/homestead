@@ -199,8 +199,18 @@ function HomesteadApp(): JSX.Element {
     sortedApps().filter((app) => app.source !== 'marketplace'),
   );
   /** Whether caddy or rauthy has been explicitly promoted from System to Marketplace. */
-  const isCaddyPromoted = createMemo<boolean>(() => apps.some((app) => app.app_name === 'caddy'));
-  const isRauthyPromoted = createMemo<boolean>(() => apps.some((app) => app.app_name === 'rauthy'));
+  const isCaddyPromoted = createMemo<boolean>(() =>
+    apps.some(
+      (app) =>
+        app.origin === 'system' && (app.compose_project === 'core' || app.app_name === 'caddy'),
+    ),
+  );
+  const isRauthyPromoted = createMemo<boolean>(() =>
+    apps.some(
+      (app) =>
+        app.origin === 'system' && (app.compose_project === 'rauthy' || app.app_name === 'rauthy'),
+    ),
+  );
   /** Sorted view of imported apps preserving reconciled store references across polls. */
   const sortedImportedApps = createMemo<ImportedApp[]>(() =>
     [...importedApps].sort((left, right) => left.project_name.localeCompare(right.project_name)),
