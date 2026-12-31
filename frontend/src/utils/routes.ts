@@ -4,14 +4,7 @@ import type { DetailsTab } from '@/modals/AppDetailsModal';
 export type AppPage = 'dashboard' | 'marketplace' | 'settings' | 'ca';
 
 /** Supported Settings sidebar category identifiers (also used as URL segments). */
-export const SETTINGS_CATEGORY_IDS = [
-  'server-name',
-  'theme',
-  'updates',
-  'security',
-  'network',
-  'system',
-] as const;
+export const SETTINGS_CATEGORY_IDS = ['theme', 'updates', 'security', 'network', 'system'] as const;
 
 /** Union of valid Settings sidebar category identifiers. */
 export type SettingsCategoryId = (typeof SETTINGS_CATEGORY_IDS)[number];
@@ -63,7 +56,10 @@ export function parseRoute(pathname: string): ParsedRoute {
   }
   if (first === 'settings') {
     const rawCategory = segments[1] ? decodeSegment(segments[1]) : '';
-    const category = isSettingsCategoryId(rawCategory) ? rawCategory : 'server-name';
+    if (rawCategory === 'server-name') {
+      return { page: 'settings', settingsCategory: 'network' };
+    }
+    const category = isSettingsCategoryId(rawCategory) ? rawCategory : 'theme';
     return { page: 'settings', settingsCategory: category };
   }
   if (first === 'apps' && segments[1]) {
@@ -101,7 +97,7 @@ export function buildRoutePath(route: ParsedRoute): string {
       : '/marketplace';
   }
   if (route.page === 'settings') {
-    return `/settings/${route.settingsCategory ?? 'server-name'}`;
+    return `/settings/${route.settingsCategory ?? 'theme'}`;
   }
   if (route.page === 'ca') {
     return '/ca';

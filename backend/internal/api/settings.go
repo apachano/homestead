@@ -34,6 +34,7 @@ type settingsRuntime struct {
 	Commit                 string     `json:"commit"`
 	BuildTime              string     `json:"build_time"`
 	Hostnames              []string   `json:"hostnames"`
+	LocalSuffix            string     `json:"local_suffix,omitempty"`
 	APIAddr                string     `json:"api_addr"`
 	ProxyAddr              string     `json:"proxy_addr"`
 	AdminInterfaces        []string   `json:"admin_interfaces"`
@@ -123,6 +124,10 @@ func (router *Router) handlePatchSettings(w http.ResponseWriter, r *http.Request
 		}
 	}
 	if _, err := router.state.UpdateSettings(patch); err != nil {
+		if errors.Is(err, system.ErrSafeModeLocked) {
+			writeServiceError(w, http.StatusForbidden, "turn off Safe Mode before changing the server hostname")
+			return
+		}
 		if errors.Is(err, system.ErrInvalidInput) {
 			writeServiceError(w, http.StatusUnprocessableEntity, err.Error())
 			return
@@ -205,6 +210,7 @@ func (router *Router) buildSettingsResponse(ctx context.Context) settingsRespons
 			Commit:                 info.Commit,
 			BuildTime:              info.BuildTime,
 			Hostnames:              hostnames,
+			LocalSuffix:            router.cfg.LocalSuffix,
 			APIAddr:                router.cfg.APIAddr,
 			ProxyAddr:              router.cfg.ProxyAddr,
 			AdminInterfaces:        adminInterfaces,

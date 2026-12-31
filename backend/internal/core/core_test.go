@@ -33,6 +33,7 @@ func TestRenderCaddyfileAndComposeYAML(t *testing.T) {
 		"redir https://cosmos.local{uri} 302",
 		"https://media.local {",
 		"reverse_proxy 127.0.0.1:8096",
+		"\n:80 {\n\tredir https://cosmos.local{uri} 302\n}\n",
 	} {
 		if !strings.Contains(caddyfile, want) {
 			t.Fatalf("Caddyfile missing %q:\n%s", want, caddyfile)
@@ -340,5 +341,52 @@ func TestValidateBootstrapInputsAndPreserveConfig(t *testing.T) {
 	}
 	if !strings.Contains(string(content), "owner@example.com") || !strings.Contains(string(content), validPHC) {
 		t.Fatalf("expected existing config.toml preserved on restart, got:\n%s", content)
+	}
+}
+
+func TestEnableSSOForceRecreatesWhenConfigURLChanges(t *testing.T) {
+	dataDir := t.TempDir()
+	state, err := system.NewStateStore(filepath.Join(dataDir, "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var commands []string
+	m := NewManager(config.Config{DataDir: dataDir, APIAddr: "127.0.0.1:8080", LocalSuffix: "-dev"}, state)
+	m.runCmd = func(_ context.Context, _ string, args ...string) error {
+		commands = append(commands, strings.Join(args, " "))
+		return nil
+	}
+	m.reloadConfig = func(context.Context, []byte) error { return nil }
+
+	// Seed an existing config.toml pointing at the unsuffixed host.
+	rauthyDir := SSODir(dataDir, system.AuthProviderRauthy)
+	if err := os.MkdirAll(rauthyDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(rauthyDir, "config.toml"), []byte("pub_url = 'rauthy.local'\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := m.EnableSSO(context.Background(), "", ""); err != nil {
+		t.Fatalf("EnableSSO failed: %v", err)
+	}
+	if len(commands) != 1 || commands[0] != "up -d --force-recreate" {
+		t.Fatalf("expected force-recreate when pub_url changed, got %v", commands)
+	}
+	updated, err := os.ReadFile(filepath.Join(rauthyDir, "config.toml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(updated), "pub_url = 'rauthy-dev.local'") {
+		t.Fatalf("expected config.toml updated to rauthy-dev.local, got:\n%s", updated)
+	}
+
+	// Subsequent restart reconciliation with matching pub_url uses plain up -d.
+	commands = nil
+	if err := m.EnableSSO(context.Background(), "", ""); err != nil {
+		t.Fatalf("second EnableSSO failed: %v", err)
+	}
+	if len(commands) != 1 || commands[0] != "up -d" {
+		t.Fatalf("expected plain up -d when pub_url unchanged, got %v", commands)
 	}
 }

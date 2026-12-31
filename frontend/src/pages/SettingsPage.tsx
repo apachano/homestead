@@ -4,6 +4,7 @@ import { SecurityCorePanel } from '@/components/SecurityCorePanel';
 import { useTheme } from '@/context/ThemeContext';
 import { getSettings, updateSettings } from '@/services/apiClient';
 import { sharedStyles } from '@/styles/sharedStyles';
+import type { AuthProvider, CoreStatusResponse } from '@/types/authTypes';
 import {
   CONTAINER_INTERVAL_PRESETS,
   MANAGER_INTERVAL_PRESETS,
@@ -14,10 +15,22 @@ import {
   type ThemeMode,
 } from '@/types/settingsTypes';
 import { isUpdateChannel, UPDATE_CHANNELS, type UpdateChannel } from '@/types/updateTypes';
+import { copyText } from '@/utils/clipboard';
 import { getErrorMessage } from '@/utils/errors';
 import { validateServerName } from '@/utils/formValidators';
 import type { SettingsCategoryId } from '@/utils/routes';
 import styles from './SettingsPage.module.css';
+
+/** Allows only http: and https: external SSO admin links to be rendered as hrefs. */
+function safeHTTPURL(raw: string | undefined): string | undefined {
+  if (!raw) return undefined;
+  try {
+    const parsed = new URL(raw);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:' ? parsed.href : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 interface SettingsNavItem {
   readonly id: SettingsCategoryId;
@@ -30,10 +43,6 @@ interface SettingsNavGroup {
 }
 
 const SETTINGS_NAV_GROUPS: readonly SettingsNavGroup[] = [
-  {
-    label: 'General',
-    items: [{ id: 'server-name', label: 'Server Name' }],
-  },
   {
     label: 'Appearance',
     items: [{ id: 'theme', label: 'Theme' }],
@@ -60,7 +69,10 @@ interface SettingsPageProps {
   readonly onResetDismissedBanner: () => void;
   readonly onOpenUpdates: () => void;
   readonly onOpenCA?: () => void;
-  readonly onCoreChanged?: (status: import('@/types/authTypes').CoreStatusResponse) => void;
+  readonly onCoreChanged?: (status: CoreStatusResponse) => void;
+  readonly safeMode?: Accessor<boolean>;
+  readonly authProvider?: Accessor<AuthProvider>;
+  readonly ssoAdminURL?: Accessor<string>;
   readonly hasDismissedBanner: Accessor<boolean>;
 }
 
@@ -79,7 +91,7 @@ function formatTimestamp(raw: string | undefined, fallback: string): string {
  */
 export function SettingsPage(props: SettingsPageProps): JSX.Element {
   const { setMode } = useTheme();
-  const [internalCategory, setInternalCategory] = createSignal<SettingsCategoryId>('server-name');
+  const [internalCategory, setInternalCategory] = createSignal<SettingsCategoryId>('theme');
   const activeCategory = (): SettingsCategoryId => props.category?.() ?? internalCategory();
   const selectCategory = (category: SettingsCategoryId): void => {
     setInternalCategory(category);
@@ -89,6 +101,7 @@ export function SettingsPage(props: SettingsPageProps): JSX.Element {
   const [isLoading, setIsLoading] = createSignal(true);
   const [isSaving, setIsSaving] = createSignal(false);
   const [isConfirmingRename, setIsConfirmingRename] = createSignal(false);
+  const [copiedURI, setCopiedURI] = createSignal('');
   const [error, setError] = createSignal('');
   const [notice, setNotice] = createSignal('');
 
@@ -163,6 +176,19 @@ export function SettingsPage(props: SettingsPageProps): JSX.Element {
   const containerIntervalError = (): string | null =>
     validateCheckInterval(resolvedContainerInterval(), true);
 
+  const isSafeModeLocked = (): boolean =>
+    props.safeMode !== undefined ? props.safeMode() : loaded()?.settings.safe_mode === true;
+
+  const isSSOActive = (): boolean => {
+    const provider = props.authProvider?.();
+    return provider === 'rauthy' || provider === 'external';
+  };
+
+  const ssoAdminLink = (): string | undefined => safeHTTPURL(props.ssoAdminURL?.());
+
+  const formatHost = (name: string): string =>
+    `${name.trim()}${loaded()?.runtime.local_suffix ?? ''}.local`;
+
   const isRenaming = (): boolean => {
     const current = loaded();
     return current !== undefined && serverName().trim() !== current.server_name;
@@ -185,10 +211,19 @@ export function SettingsPage(props: SettingsPageProps): JSX.Element {
   };
 
   const categoryHasChanges = (id: SettingsCategoryId): boolean => {
-    if (id === 'server-name') return isRenaming();
+    if (id === 'network') return isRenaming();
     if (id === 'theme') return isThemeDirty();
     if (id === 'updates') return isUpdatesDirty();
     return false;
+  };
+
+  const handleCopyURI = async (value: string): Promise<void> => {
+    const ok = await copyText(value);
+    if (ok) {
+      setCopiedURI(value);
+    } else {
+      setCopiedURI('');
+    }
   };
 
   const buildPatch = (): SettingsPatchRequest => {
@@ -329,47 +364,6 @@ export function SettingsPage(props: SettingsPageProps): JSX.Element {
           >
             {(data) => (
               <>
-                <Show when={activeCategory() === 'server-name'}>
-                  <header class={styles.panelHeader}>
-                    <p class={sharedStyles.eyebrow}>General</p>
-                    <h2>Server Name</h2>
-                    <p>
-                      Choose the local hostname label used to reach Homestead Manager on your LAN.
-                    </p>
-                  </header>
-                  <section class={styles.section} aria-label="Server Name settings">
-                    <div class={styles.settingRow}>
-                      <div class={styles.settingCopy}>
-                        <label for="settings-server-name">Server name</label>
-                        <p class={styles.fieldHint}>
-                          Admin URL: <code>{serverName().trim() || data().server_name}.local</code>
-                        </p>
-                        <Show when={serverNameError()}>
-                          <span class={sharedStyles.fieldError} role="alert">
-                            {serverNameError()}
-                          </span>
-                        </Show>
-                      </div>
-                      <div class={styles.settingControl}>
-                        <div class={styles.domainInput}>
-                          <input
-                            id="settings-server-name"
-                            aria-label="Server name"
-                            value={serverName()}
-                            disabled={isSaving()}
-                            aria-invalid={Boolean(serverNameError())}
-                            onInput={(event) => {
-                              setServerName(event.currentTarget.value);
-                              setNotice('');
-                            }}
-                          />
-                          <span class={styles.domainSuffix}>.local</span>
-                        </div>
-                      </div>
-                    </div>
-                  </section>
-                </Show>
-
                 <Show when={activeCategory() === 'theme'}>
                   <header class={styles.panelHeader}>
                     <p class={sharedStyles.eyebrow}>Appearance</p>
@@ -682,6 +676,43 @@ export function SettingsPage(props: SettingsPageProps): JSX.Element {
                       </ul>
                     </div>
                   </section>
+                  <section class={styles.section} aria-label="Server hostname settings">
+                    <div class={styles.settingRow}>
+                      <div class={styles.settingCopy}>
+                        <label for="settings-server-name">Server hostname (Advanced)</label>
+                        <p class={styles.fieldHint}>
+                          Admin URL: <code>{formatHost(serverName() || data().server_name)}</code>
+                        </p>
+                        <Show when={isSafeModeLocked()}>
+                          <p class={styles.fieldHint}>
+                            Changing the hostname updates <code>.local</code> URLs and SSO callback
+                            URIs. Turn off Safe Mode in Security &amp; Core to change it.
+                          </p>
+                        </Show>
+                        <Show when={serverNameError()}>
+                          <span class={sharedStyles.fieldError} role="alert">
+                            {serverNameError()}
+                          </span>
+                        </Show>
+                      </div>
+                      <div class={styles.settingControl}>
+                        <div class={styles.domainInput}>
+                          <input
+                            id="settings-server-name"
+                            aria-label="Server hostname"
+                            value={serverName()}
+                            disabled={isSaving() || isSafeModeLocked()}
+                            aria-invalid={Boolean(serverNameError())}
+                            onInput={(event) => {
+                              setServerName(event.currentTarget.value);
+                              setNotice('');
+                            }}
+                          />
+                          <span class={styles.domainSuffix}>.local</span>
+                        </div>
+                      </div>
+                    </div>
+                  </section>
                 </Show>
 
                 <Show when={activeCategory() === 'system'}>
@@ -725,10 +756,58 @@ export function SettingsPage(props: SettingsPageProps): JSX.Element {
                 <Show when={isConfirmingRename()}>
                   <div class={sharedStyles.calloutNotice} role="alert">
                     <p>
-                      Renaming this server changes its URL from <b>{data().server_name}.local</b> to{' '}
-                      <b>{serverName().trim()}.local</b>. Update any existing bookmarks after
-                      saving.
+                      Renaming this server changes its URL from{' '}
+                      <b>{formatHost(data().server_name)}</b> to <b>{formatHost(serverName())}</b>.
+                      Update any existing bookmarks after saving.
                     </p>
+                    <Show when={isSSOActive()}>
+                      <p class={styles.fieldHint}>
+                        <b>SSO is active:</b> renaming will break SSO login until you update the
+                        redirect URIs in your SSO client. Keep your break-glass recovery code handy.
+                      </p>
+                      <ul class={styles.hostList}>
+                        <For
+                          each={[
+                            {
+                              label: 'Redirect URI',
+                              value: `https://${formatHost(serverName())}/api/auth/oidc/callback`,
+                            },
+                            {
+                              label: 'Post-logout URI',
+                              value: `https://${formatHost(serverName())}/`,
+                            },
+                            {
+                              label: 'Client URI',
+                              value: `https://${formatHost(serverName())}`,
+                            },
+                          ]}
+                        >
+                          {(item) => (
+                            <li class={styles.hostChip}>
+                              <span>
+                                <b>{item.label}:</b> <code>{item.value}</code>
+                              </span>{' '}
+                              <button
+                                type="button"
+                                class={styles.resetLink}
+                                onClick={() => void handleCopyURI(item.value)}
+                              >
+                                {copiedURI() === item.value ? 'Copied' : 'Copy'}
+                              </button>
+                            </li>
+                          )}
+                        </For>
+                      </ul>
+                      <Show when={ssoAdminLink()}>
+                        {(adminURL) => (
+                          <p class={styles.fieldHint}>
+                            <a href={adminURL()} target="_blank" rel="noreferrer">
+                              Open SSO admin UI ↗
+                            </a>
+                          </p>
+                        )}
+                      </Show>
+                    </Show>
                     <div class={styles.actionRow}>
                       <button
                         type="button"

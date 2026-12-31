@@ -34,6 +34,8 @@ var (
 	ErrConflict = errors.New("conflict")
 	// ErrInvalidInput indicates a settings or identifier validation failure.
 	ErrInvalidInput = errors.New("invalid input")
+	// ErrSafeModeLocked indicates an operation is blocked while Safe Mode is enabled.
+	ErrSafeModeLocked = errors.New("safe mode is enabled")
 )
 
 const (
@@ -599,6 +601,13 @@ func (store *StateStore) UpdateSettings(patch SettingsPatch) (State, error) {
 		return State{}, err
 	}
 	store.mutex.Lock()
+	if patch.ServerName != nil {
+		nextName := strings.ToLower(strings.TrimSpace(*patch.ServerName))
+		if store.state.Settings.SafeMode && nextName != strings.ToLower(strings.TrimSpace(store.state.ServerName)) {
+			store.mutex.Unlock()
+			return State{}, fmt.Errorf("%w: turn off Safe Mode before changing the server hostname", ErrSafeModeLocked)
+		}
+	}
 	prevName := store.state.ServerName
 	prevConfigured := store.state.IsConfigured
 	prevChannel := store.state.UpdateChannel

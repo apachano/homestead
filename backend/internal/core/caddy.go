@@ -206,6 +206,11 @@ func RenderCaddyfile(state system.State, apiAddr string, localSuffix ...string) 
 		b.WriteString("}\n")
 	}
 
+	// Catch-all for bare-IP or unmatched HTTP requests (avoids Caddy's empty 200 OK).
+	b.WriteString("\n:80 {\n")
+	fmt.Fprintf(&b, "\tredir https://%s.local{uri} 302\n", serverHost)
+	b.WriteString("}\n")
+
 	return b.String()
 }
 

@@ -96,6 +96,7 @@ describe('AuthPage', () => {
     expect(screen.getByRole('link', { name: 'Sign in with Rauthy' }).getAttribute('href')).toBe(
       '/api/auth/oidc/login',
     );
+    expect(screen.getByText(/Rauthy enforces HSTS/)).toBeTruthy();
     fireEvent.input(screen.getByLabelText('Recovery code'), {
       target: { value: 'ABCD-EFGH-JKLM-NPQR' },
     });

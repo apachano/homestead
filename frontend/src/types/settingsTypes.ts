@@ -26,6 +26,7 @@ export interface SettingsRuntime {
   readonly commit: string;
   readonly build_time: string;
   readonly hostnames: readonly string[];
+  readonly local_suffix?: string;
   readonly api_addr: string;
   readonly proxy_addr: string;
   readonly admin_interfaces: readonly string[];
