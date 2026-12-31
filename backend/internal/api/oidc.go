@@ -73,13 +73,18 @@ func isBlockedOIDCHost(host string) bool {
 	return false
 }
 
+// isAllowedOIDCScheme reports whether scheme is permitted for an external OIDC request.
+func isAllowedOIDCScheme(scheme string, allowInsecure bool) bool {
+	return scheme == "https" || (scheme == "http" && allowInsecure)
+}
+
 // validateExternalOIDCEndpoint verifies scheme, host, SSRF guard, and same-origin match against issuer.
 func validateExternalOIDCEndpoint(rawURL string, issuer *url.URL, allowInsecure bool) error {
 	parsed, err := url.Parse(strings.TrimSpace(rawURL))
 	if err != nil || parsed.Host == "" {
 		return fmt.Errorf("invalid OIDC endpoint URL")
 	}
-	if parsed.Scheme != "https" && !(parsed.Scheme == "http" && allowInsecure) {
+	if !isAllowedOIDCScheme(parsed.Scheme, allowInsecure) {
 		return fmt.Errorf("OIDC endpoint must use https://")
 	}
 	if !strings.EqualFold(parsed.Scheme, issuer.Scheme) || !strings.EqualFold(parsed.Host, issuer.Host) {
@@ -111,7 +116,7 @@ func (router *Router) oidcHTTPClient(allowInsecure bool) *http.Client {
 			if len(via) >= 5 {
 				return fmt.Errorf("too many OIDC redirects")
 			}
-			if req.URL.Scheme != "https" && !(req.URL.Scheme == "http" && allowInsecure) {
+			if !isAllowedOIDCScheme(req.URL.Scheme, allowInsecure) {
 				return fmt.Errorf("blocked insecure OIDC redirect")
 			}
 			if isBlockedOIDCHost(req.URL.Hostname()) && !allowInsecure {
@@ -172,7 +177,7 @@ func (router *Router) resolveOIDCConfig(ctx context.Context) (oidcRuntimeConfig,
 		if parseErr != nil || parsedIssuer.Host == "" {
 			return oidcRuntimeConfig{}, fmt.Errorf("external OIDC issuer_url is invalid")
 		}
-		if parsedIssuer.Scheme != "https" && !(parsedIssuer.Scheme == "http" && ext.AllowInsecure) {
+		if !isAllowedOIDCScheme(parsedIssuer.Scheme, ext.AllowInsecure) {
 			return oidcRuntimeConfig{}, fmt.Errorf("external OIDC issuer_url must use https:// unless allow_insecure is enabled")
 		}
 		if isBlockedOIDCHost(parsedIssuer.Hostname()) && !ext.AllowInsecure {

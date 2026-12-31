@@ -620,13 +620,16 @@ func (router *Router) checkSafeModeCoreProtection(w http.ResponseWriter, r *http
 		if c.ID == id || strings.HasPrefix(c.ID, id) {
 			name := strings.TrimPrefix(c.Name, "/")
 			if strings.HasPrefix(name, "homestead-docker-socket-proxy") {
-				verb := action + "d"
-				if action == "stop" {
+				var verb string
+				switch action {
+				case "stop":
 					verb = "stopped"
-				} else if action == "restart" {
+				case "restart":
 					verb = "restarted"
-				} else if action == "remove" {
+				case "remove":
 					verb = "removed"
+				default:
+					verb = action + "d"
 				}
 				writeServiceError(w, http.StatusForbidden, "docker-socket-proxy is a required system container and cannot be "+verb)
 				return false
