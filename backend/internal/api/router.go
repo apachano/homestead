@@ -671,7 +671,7 @@ func (router *Router) checkSafeModeCoreProtection(w http.ResponseWriter, r *http
 					writeServiceError(w, http.StatusForbidden, "Safe Mode protects "+name+"; turn off Safe Mode in Settings -> Security & Core to "+action+" it")
 					return false
 				}
-				if _, promoted := router.state.Snapshot().Apps[appID]; !promoted {
+				if promotedApp, promoted := router.state.Snapshot().Apps[appID]; !promoted || promotedApp.Origin != "system" {
 					writeServiceError(w, http.StatusForbidden, "Migrate "+appID+" from System to Marketplace before modifying or removing it")
 					return false
 				}

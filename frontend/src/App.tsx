@@ -190,6 +190,27 @@ function HomesteadApp(): JSX.Element {
   const sortedApps = createMemo<AppStack[]>(() =>
     [...apps].sort((left, right) => left.app_name.localeCompare(right.app_name)),
   );
+  /** Apps running in Marketplace mode (including promoted caddy/rauthy). */
+  const marketplaceApps = createMemo<AppStack[]>(() =>
+    sortedApps().filter((app) => app.source === 'marketplace'),
+  );
+  /** Apps running in Managed mode (Deploy Custom App, Import, or Migrate to Managed). */
+  const managedApps = createMemo<AppStack[]>(() =>
+    sortedApps().filter((app) => app.source !== 'marketplace'),
+  );
+  /** Whether caddy or rauthy has been explicitly promoted from System to Marketplace. */
+  const isCaddyPromoted = createMemo<boolean>(() =>
+    apps.some(
+      (app) =>
+        app.origin === 'system' && (app.compose_project === 'core' || app.app_name === 'caddy'),
+    ),
+  );
+  const isRauthyPromoted = createMemo<boolean>(() =>
+    apps.some(
+      (app) =>
+        app.origin === 'system' && (app.compose_project === 'rauthy' || app.app_name === 'rauthy'),
+    ),
+  );
   /** Sorted view of imported apps preserving reconciled store references across polls. */
   const sortedImportedApps = createMemo<ImportedApp[]>(() =>
     [...importedApps].sort((left, right) => left.project_name.localeCompare(right.project_name)),
@@ -206,16 +227,18 @@ function HomesteadApp(): JSX.Element {
   /** Returns discovered containers belonging to a Compose project name. */
   const containersForProject = (projectName: string): ContainerTelemetry[] =>
     containers.filter((container) => container.project_name === projectName);
-  /** Identifies isolated core/system containers grouped into Core Services while Safe Mode is enabled. */
+  /** Identifies unpromoted System containers (socket proxy + caddy when not yet in Marketplace). */
   const isCoreContainer = (container: ContainerTelemetry): boolean => {
     const clean = container.name.replace(/^\//, '');
-    return clean.startsWith('homestead-docker-socket-proxy') || clean === 'homestead-caddy';
+    if (clean.startsWith('homestead-docker-socket-proxy')) return true;
+    return clean === 'homestead-caddy' && !isCaddyPromoted();
   };
-  /** Rauthy SSO container displayed as its own application card in the dashboard grid. */
-  const rauthyContainer = createMemo<ContainerTelemetry | undefined>(() =>
-    containers.find((container) => container.name.replace(/^\//, '') === 'homestead-rauthy'),
-  );
-  /** Sorted core service containers displayed in the grouped Core Services card/modal. */
+  /** Rauthy SSO container displayed in the System section until promoted to Marketplace. */
+  const rauthyContainer = createMemo<ContainerTelemetry | undefined>(() => {
+    if (isRauthyPromoted()) return undefined;
+    return containers.find((container) => container.name.replace(/^\//, '') === 'homestead-rauthy');
+  });
+  /** Sorted core service containers displayed inside the System section. */
   const coreContainers = createMemo<ContainerTelemetry[]>(() =>
     containers.filter(isCoreContainer).sort((left, right) => left.name.localeCompare(right.name)),
   );
@@ -227,12 +250,11 @@ function HomesteadApp(): JSX.Element {
   const coreAllRunning = createMemo<boolean>(
     () => coreContainers().length > 0 && coreRunningCount() === coreContainers().length,
   );
-  /** Container IDs hidden from the bottom inventory because they are represented by top cards. */
+  /** Container IDs hidden from the Foreign inventory because they belong to System cards. */
   const groupedCoreContainerIDs = createMemo<ReadonlySet<string>>(() => {
     const ids = new Set<string>();
     const rauthy = rauthyContainer();
     if (rauthy) ids.add(rauthy.id);
-    if (!safeMode()) return ids;
     for (const container of coreContainers()) ids.add(container.id);
     return ids;
   });
@@ -1254,246 +1276,386 @@ function HomesteadApp(): JSX.Element {
                     Docker is unavailable. Start the Docker socket proxy and retry.
                   </section>
                 </Show>
+                <Show when={containers.length > 0}>
+                  <div class={styles.dashboardToolbar}>
+                    <button
+                      type="button"
+                      class={sharedStyles.secondaryAction}
+                      disabled={!system().docker_reachable || isCheckingContainerUpdates()}
+                      onClick={() => void handleCheckContainerUpdates()}
+                    >
+                      {isCheckingContainerUpdates() ? 'Checking...' : 'Check for updates'}
+                    </button>
+                  </div>
+                </Show>
+
                 <Show when={apps.length === 0 && importedApps.length === 0}>
                   <section class={styles.empty}>No applications deployed yet.</section>
                 </Show>
-                <section class={styles.grid}>
-                  <For each={sortedApps()}>
-                    {(app) => {
-                      /** Opens this app's details when the card surface is clicked. */
-                      const handleCardClick = (): void => openAppDetails(app.app_name);
-                      /** Opens the app without triggering the card's click handler twice. */
-                      const handleTitleClick = (event: MouseEvent): void => {
-                        event.stopPropagation();
-                        openAppDetails(app.app_name);
-                      };
-                      return (
-                        <article
-                          class={`${styles.card} ${styles.clickableCard}`}
-                          aria-busy={isAppBusy(app)}
-                          onClick={handleCardClick}
-                        >
-                          <div class={styles.cardHeader}>
-                            <button
-                              type="button"
-                              class={styles.appTitleButton}
-                              aria-label={`View ${app.app_name} details`}
-                              onClick={handleTitleClick}
+
+                <Show when={marketplaceApps().length > 0}>
+                  <section class={styles.modeSection} aria-labelledby="section-marketplace">
+                    <header class={sharedStyles.sectionHeader}>
+                      <h2 id="section-marketplace" class={sharedStyles.sectionTitle}>
+                        Marketplace
+                      </h2>
+                      <span class={sharedStyles.sectionHint}>
+                        Curated apps from the marketplace
+                      </span>
+                    </header>
+                    <div class={styles.grid}>
+                      <For each={marketplaceApps()}>
+                        {(app) => {
+                          const handleCardClick = (): void => openAppDetails(app.app_name);
+                          const handleTitleClick = (event: MouseEvent): void => {
+                            event.stopPropagation();
+                            openAppDetails(app.app_name);
+                          };
+                          return (
+                            <article
+                              class={`${styles.card} ${styles.clickableCard}`}
+                              aria-busy={isAppBusy(app)}
+                              onClick={handleCardClick}
                             >
-                              {app.app_name}
-                            </button>
-                            <StatusBadge
-                              status={() => displayedAppStatus(app)}
-                              busy={() => isAppBusy(app)}
-                            />
-                          </div>
-                          <Show when={app.port > 0}>
-                            <p>
-                              <b>Address:</b> {app.domain}.local
-                            </p>
-                            <p>
-                              <b>Port:</b> {app.port}
-                            </p>
-                          </Show>
-                          <Show when={app.source === 'marketplace'}>
-                            <p>
-                              <b>Mode:</b> Marketplace
-                              {app.marketplace_version ? ` v${app.marketplace_version}` : ''}
-                            </p>
-                          </Show>
-                          <Show when={app.source !== 'marketplace'}>
+                              <div class={styles.cardHeader}>
+                                <button
+                                  type="button"
+                                  class={styles.appTitleButton}
+                                  aria-label={`View ${app.app_name} details`}
+                                  onClick={handleTitleClick}
+                                >
+                                  {app.app_name}
+                                </button>
+                                <StatusBadge
+                                  status={() => displayedAppStatus(app)}
+                                  busy={() => isAppBusy(app)}
+                                />
+                              </div>
+                              <Show when={app.port > 0}>
+                                <p>
+                                  <b>Address:</b> {app.domain}.local
+                                </p>
+                                <p>
+                                  <b>Port:</b> {app.port}
+                                </p>
+                              </Show>
+                              <p>
+                                <b>Mode:</b> Marketplace
+                                {app.marketplace_version ? ` v${app.marketplace_version}` : ''}
+                              </p>
+                              <Show
+                                when={
+                                  app.update_error ||
+                                  (app.marketplace_upgrade_available &&
+                                    app.marketplace_latest_version)
+                                }
+                              >
+                                <div class={styles.badgeRow}>
+                                  <Show when={app.update_error}>
+                                    <span class={styles.statusFailed}>Update failed</span>
+                                  </Show>
+                                  <Show
+                                    when={
+                                      app.marketplace_upgrade_available &&
+                                      app.marketplace_latest_version
+                                    }
+                                  >
+                                    <UpdateStatusPill
+                                      status="available"
+                                      label={`Upgrade available (v${app.marketplace_version} → v${app.marketplace_latest_version})`}
+                                    />
+                                  </Show>
+                                </div>
+                              </Show>
+                            </article>
+                          );
+                        }}
+                      </For>
+                    </div>
+                  </section>
+                </Show>
+
+                <section class={styles.modeSection} aria-labelledby="section-managed">
+                  <header class={sharedStyles.sectionHeader}>
+                    <h2 id="section-managed" class={sharedStyles.sectionTitle}>
+                      Managed
+                    </h2>
+                    <span class={sharedStyles.sectionHint}>
+                      Custom, imported, and migrated apps
+                    </span>
+                  </header>
+                  <div class={styles.grid}>
+                    <For each={managedApps()}>
+                      {(app) => {
+                        const handleCardClick = (): void => openAppDetails(app.app_name);
+                        const handleTitleClick = (event: MouseEvent): void => {
+                          event.stopPropagation();
+                          openAppDetails(app.app_name);
+                        };
+                        return (
+                          <article
+                            class={`${styles.card} ${styles.clickableCard}`}
+                            aria-busy={isAppBusy(app)}
+                            onClick={handleCardClick}
+                          >
+                            <div class={styles.cardHeader}>
+                              <button
+                                type="button"
+                                class={styles.appTitleButton}
+                                aria-label={`View ${app.app_name} details`}
+                                onClick={handleTitleClick}
+                              >
+                                {app.app_name}
+                              </button>
+                              <StatusBadge
+                                status={() => displayedAppStatus(app)}
+                                busy={() => isAppBusy(app)}
+                              />
+                            </div>
+                            <Show when={app.port > 0}>
+                              <p>
+                                <b>Address:</b> {app.domain}.local
+                              </p>
+                              <p>
+                                <b>Port:</b> {app.port}
+                              </p>
+                            </Show>
                             <p>
                               <b>Mode:</b> Managed{app.origin === 'import' ? ' (Imported)' : ''}
                             </p>
-                          </Show>
-                          <Show
-                            when={
-                              app.update_error ||
-                              (app.source === 'marketplace' &&
-                                app.marketplace_upgrade_available &&
-                                app.marketplace_latest_version)
-                            }
-                          >
-                            <div class={styles.badgeRow}>
-                              <Show when={app.update_error}>
+                            <Show when={app.update_error}>
+                              <div class={styles.badgeRow}>
                                 <span class={styles.statusFailed}>Update failed</span>
-                              </Show>
-                              <Show
-                                when={
-                                  app.source === 'marketplace' &&
-                                  app.marketplace_upgrade_available &&
-                                  app.marketplace_latest_version
-                                }
-                              >
-                                <UpdateStatusPill
-                                  status="available"
-                                  label={`Upgrade available (v${app.marketplace_version} → v${app.marketplace_latest_version})`}
-                                />
-                              </Show>
-                            </div>
-                          </Show>
-                        </article>
-                      );
-                    }}
-                  </For>
-                  <For each={sortedImportedApps()}>
-                    {(imported) => {
-                      const importedStatus = (): ImportedStackStatus =>
-                        deriveImportedStatus(
-                          containersForProject(imported.project_name),
-                          pendingContainerOperations(),
+                              </div>
+                            </Show>
+                          </article>
                         );
-                      const badgeClass = (): string | undefined => {
-                        if (importedStatus() === 'updating') return styles.statusUpdating;
-                        if (importedStatus() === 'running') return styles.statusRunning;
-                        return styles.status;
-                      };
-                      return (
-                        <article
-                          class={`${styles.card} ${styles.clickableCard}`}
-                          onClick={() => openImportedDetails(imported.project_name)}
-                        >
-                          <div class={styles.cardHeader}>
-                            <button
-                              type="button"
-                              class={styles.appTitleButton}
-                              aria-label={`View ${imported.project_name} details`}
-                              onClick={(event) => {
-                                event.stopPropagation();
-                                openImportedDetails(imported.project_name);
-                              }}
-                            >
-                              {imported.project_name}
-                            </button>
-                            <span class={badgeClass()}>{importedStatus()}</span>
-                          </div>
-                          <p>
-                            <b>Containers:</b> {imported.container_count}
-                          </p>
-                          <p>
-                            <b>Source:</b> Imported
-                          </p>
-                        </article>
-                      );
-                    }}
-                  </For>
-                  <Show when={rauthyContainer() || authProvider() === 'rauthy'}>
-                    <article
-                      class={`${styles.card} ${rauthyContainer() ? styles.clickableCard : ''}`}
+                      }}
+                    </For>
+                    <For each={sortedImportedApps()}>
+                      {(imported) => {
+                        const importedStatus = (): ImportedStackStatus =>
+                          deriveImportedStatus(
+                            containersForProject(imported.project_name),
+                            pendingContainerOperations(),
+                          );
+                        const badgeClass = (): string | undefined => {
+                          if (importedStatus() === 'updating') return styles.statusUpdating;
+                          if (importedStatus() === 'running') return styles.statusRunning;
+                          return styles.status;
+                        };
+                        return (
+                          <article
+                            class={`${styles.card} ${styles.clickableCard}`}
+                            onClick={() => openImportedDetails(imported.project_name)}
+                          >
+                            <div class={styles.cardHeader}>
+                              <button
+                                type="button"
+                                class={styles.appTitleButton}
+                                aria-label={`View ${imported.project_name} details`}
+                                onClick={(event) => {
+                                  event.stopPropagation();
+                                  openImportedDetails(imported.project_name);
+                                }}
+                              >
+                                {imported.project_name}
+                              </button>
+                              <span class={badgeClass()}>{importedStatus()}</span>
+                            </div>
+                            <p>
+                              <b>Containers:</b> {imported.container_count}
+                            </p>
+                            <p>
+                              <b>Mode:</b> Managed (Imported)
+                            </p>
+                          </article>
+                        );
+                      }}
+                    </For>
+                    <button
+                      type="button"
+                      class={styles.deployCard}
+                      aria-label="+ Deploy Custom App"
+                      title={safeMode() ? 'Requires turning off Safe Mode' : undefined}
                       onClick={() => {
-                        const container = rauthyContainer();
-                        if (container) openContainerDetails(container, 'primary');
+                        if (safeMode()) {
+                          requestDisableSafeMode('deploy a custom app', () => setDeployOpen(true));
+                          return;
+                        }
+                        setDeployOpen(true);
                       }}
                     >
-                      <div class={styles.cardHeader}>
-                        <button
-                          type="button"
-                          class={styles.appTitleButton}
-                          aria-label="View rauthy details"
-                          onClick={(event) => {
-                            event.stopPropagation();
+                      <span>+ Deploy Custom App</span>
+                      <span class={styles.deployCardHint}>
+                        {safeMode()
+                          ? 'Requires turning off Safe Mode'
+                          : 'Deploy a custom Compose stack'}
+                      </span>
+                    </button>
+                  </div>
+                </section>
+
+                <Show
+                  when={
+                    rauthyContainer() !== undefined ||
+                    (!isRauthyPromoted() && authProvider() === 'rauthy') ||
+                    coreContainers().length > 0
+                  }
+                >
+                  <section class={styles.modeSection} aria-labelledby="section-system">
+                    <header class={sharedStyles.sectionHeader}>
+                      <h2 id="section-system" class={sharedStyles.sectionTitle}>
+                        System
+                      </h2>
+                      <span class={sharedStyles.sectionHint}>
+                        Core Homestead infrastructure
+                        {safeMode() ? ' (locked by Safe Mode)' : ''}
+                      </span>
+                    </header>
+                    <div class={styles.grid}>
+                      <Show
+                        when={
+                          rauthyContainer() !== undefined ||
+                          (!isRauthyPromoted() && authProvider() === 'rauthy')
+                        }
+                      >
+                        <article
+                          class={`${styles.card} ${rauthyContainer() ? styles.clickableCard : ''}`}
+                          onClick={() => {
                             const container = rauthyContainer();
                             if (container) openContainerDetails(container, 'primary');
                           }}
                         >
-                          rauthy
-                        </button>
-                        <span
-                          class={
-                            rauthyContainer()?.status === 'running'
-                              ? styles.statusRunning
-                              : styles.status
-                          }
+                          <div class={styles.cardHeader}>
+                            <button
+                              type="button"
+                              class={styles.appTitleButton}
+                              aria-label="View rauthy details"
+                              onClick={(event) => {
+                                event.stopPropagation();
+                                const container = rauthyContainer();
+                                if (container) openContainerDetails(container, 'primary');
+                              }}
+                            >
+                              rauthy
+                            </button>
+                            <span
+                              class={
+                                rauthyContainer()?.status === 'running'
+                                  ? styles.statusRunning
+                                  : styles.status
+                              }
+                            >
+                              {rauthyContainer()?.status ?? 'not started'}
+                            </span>
+                          </div>
+                          <p>
+                            <b>Address:</b>{' '}
+                            <a
+                              href={`https://rauthy${system().local_suffix ?? ''}.local/auth/v1/admin`}
+                              target="_blank"
+                              rel="noreferrer"
+                              onClick={(event) => event.stopPropagation()}
+                            >
+                              {`rauthy${system().local_suffix ?? ''}.local/auth/v1/admin`} ↗
+                            </a>
+                          </p>
+                          <p>
+                            <b>Account:</b>{' '}
+                            <a
+                              href={`https://rauthy${system().local_suffix ?? ''}.local/auth/v1/account`}
+                              target="_blank"
+                              rel="noreferrer"
+                              onClick={(event) => event.stopPropagation()}
+                            >
+                              Passkeys &amp; profile ↗
+                            </a>
+                          </p>
+                          <p>
+                            <b>Mode:</b> System{safeMode() ? ' (Locked)' : ''}
+                          </p>
+                        </article>
+                      </Show>
+                      <Show when={safeMode() && coreContainers().length > 0}>
+                        <article
+                          class={`${styles.card} ${styles.clickableCard}`}
+                          onClick={() => setCoreServicesOpen(true)}
                         >
-                          {rauthyContainer()?.status ?? 'not started'}
-                        </span>
-                      </div>
-                      <p>
-                        <b>Address:</b>{' '}
-                        <a
-                          href={`https://rauthy${system().local_suffix ?? ''}.local/auth/v1/admin`}
-                          target="_blank"
-                          rel="noreferrer"
-                          onClick={(event) => event.stopPropagation()}
-                        >
-                          {`rauthy${system().local_suffix ?? ''}.local/auth/v1/admin`} ↗
-                        </a>
-                      </p>
-                      <p>
-                        <b>Account:</b>{' '}
-                        <a
-                          href={`https://rauthy${system().local_suffix ?? ''}.local/auth/v1/account`}
-                          target="_blank"
-                          rel="noreferrer"
-                          onClick={(event) => event.stopPropagation()}
-                        >
-                          Passkeys &amp; profile ↗
-                        </a>
-                      </p>
-                      <p>
-                        <b>Source:</b> Bundled SSO{safeMode() ? ' (Protected)' : ''}
-                      </p>
-                    </article>
-                  </Show>
-                  <Show when={safeMode() && coreContainers().length > 0}>
-                    <article
-                      class={`${styles.card} ${styles.clickableCard}`}
-                      onClick={() => setCoreServicesOpen(true)}
-                    >
-                      <div class={styles.cardHeader}>
-                        <button
-                          type="button"
-                          class={styles.appTitleButton}
-                          aria-label="View Core Services details"
-                          onClick={(event) => {
-                            event.stopPropagation();
-                            setCoreServicesOpen(true);
-                          }}
-                        >
-                          Core Services
-                        </button>
-                        <span class={coreAllRunning() ? styles.statusRunning : styles.status}>
-                          {coreAllRunning() ? 'protected' : 'degraded'}
-                        </span>
-                      </div>
-                      <p>
-                        <b>Services:</b> {coreRunningCount()}/{coreContainers().length} running
-                      </p>
-                      <p>
-                        <b>Safe Mode:</b> On (read-only)
-                      </p>
-                    </article>
-                  </Show>
-                  <button
-                    type="button"
-                    class={styles.deployCard}
-                    aria-label="+ Deploy Custom App"
-                    title={safeMode() ? 'Requires turning off Safe Mode' : undefined}
-                    onClick={() => {
-                      if (safeMode()) {
-                        requestDisableSafeMode('deploy a custom app', () => setDeployOpen(true));
-                        return;
-                      }
-                      setDeployOpen(true);
-                    }}
-                  >
-                    <span>+ Deploy Custom App</span>
-                    <span class={styles.deployCardHint}>
-                      {safeMode()
-                        ? 'Requires turning off Safe Mode'
-                        : 'Deploy a custom Compose stack'}
-                    </span>
-                  </button>
-                </section>
+                          <div class={styles.cardHeader}>
+                            <button
+                              type="button"
+                              class={styles.appTitleButton}
+                              aria-label="View Core Services details"
+                              onClick={(event) => {
+                                event.stopPropagation();
+                                setCoreServicesOpen(true);
+                              }}
+                            >
+                              Core Services
+                            </button>
+                            <span class={coreAllRunning() ? styles.statusRunning : styles.status}>
+                              {coreAllRunning() ? 'protected' : 'degraded'}
+                            </span>
+                          </div>
+                          <p>
+                            <b>Services:</b> {coreRunningCount()}/{coreContainers().length} running
+                          </p>
+                          <p>
+                            <b>Mode:</b> System (Locked)
+                          </p>
+                        </article>
+                      </Show>
+                      <Show when={!safeMode()}>
+                        <For each={coreContainers()}>
+                          {(container) => (
+                            <article
+                              class={`${styles.card} ${styles.clickableCard}`}
+                              onClick={() => openContainerDetails(container, 'primary')}
+                            >
+                              <div class={styles.cardHeader}>
+                                <button
+                                  type="button"
+                                  class={styles.appTitleButton}
+                                  aria-label={`View ${container.name} details`}
+                                  onClick={(event) => {
+                                    event.stopPropagation();
+                                    openContainerDetails(container, 'primary');
+                                  }}
+                                >
+                                  {container.name}
+                                </button>
+                                <span
+                                  class={
+                                    container.status === 'running'
+                                      ? styles.statusRunning
+                                      : styles.status
+                                  }
+                                >
+                                  {container.status}
+                                </span>
+                              </div>
+                              <Show when={container.image}>
+                                <p>
+                                  <b>Image:</b> {container.image}
+                                </p>
+                              </Show>
+                              <p>
+                                <b>Mode:</b> System
+                              </p>
+                            </article>
+                          )}
+                        </For>
+                      </Show>
+                    </div>
+                  </section>
+                </Show>
 
                 <ContainerInventory
                   containers={() => containers}
                   managedProjectNames={managedProjectNames}
                   managedContainerIDs={groupedCoreContainerIDs}
                   pending={pendingContainerOperations}
-                  dockerReachable={() => system().docker_reachable}
-                  isCheckingUpdates={isCheckingContainerUpdates}
-                  onCheckUpdates={() => void handleCheckContainerUpdates()}
                   onSelect={(container) => openContainerDetails(container, 'primary')}
                 />
 
