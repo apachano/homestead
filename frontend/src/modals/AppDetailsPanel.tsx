@@ -139,6 +139,8 @@ export function AppDetailsPanel(props: AppDetailsPanelProps): JSX.Element {
     try {
       await props.onPromoteSystemApp(id);
       setIsConfirmingPromote(false);
+    } catch {
+      // App.tsx sets appActionError; keep inline confirmation open so the user sees the failure.
     } finally {
       setIsPromoting(false);
     }

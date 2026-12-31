@@ -1,9 +1,10 @@
 import { cleanup, fireEvent, render, screen, within } from '@solidjs/testing-library';
+import { createSignal } from 'solid-js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { AppStack } from '@/types/appTypes';
 import type { ContainerTelemetry } from '@/types/containerTypes';
-import { AppDetailsModal } from './AppDetailsModal';
+import { AppDetailsModal, type DetailsTab } from './AppDetailsModal';
 
 vi.mock('@/services/apiClient', () => ({
   getAppCompose: vi.fn().mockResolvedValue({
@@ -286,5 +287,65 @@ describe('AppDetailsModal', () => {
     const footer = within(dialog).getByRole('contentinfo', { name: 'App actions' });
     expect(within(footer).getByRole('button', { name: 'Import trio-web' })).toBeTruthy();
     expect(within(dialog).getByRole('button', { name: 'Delete trio-worker' })).toBeTruthy();
+  });
+
+  it('disables Restart on core caddy/rauthy containers while Safe Mode is on', () => {
+    render(() => (
+      <AppDetailsModal
+        container={() => systemContainer}
+        containers={() => [systemContainer]}
+        pendingContainers={() => ({})}
+        dockerReachable={() => true}
+        busy={() => false}
+        safeMode={() => true}
+        onClose={noop}
+        onDelete={noop}
+        onComposeApplied={noop}
+        onStartContainer={noop}
+        onStopContainer={noop}
+        onRestartContainer={noop}
+      />
+    ));
+
+    const dialog = screen.getByRole('dialog', { name: 'homestead-caddy' });
+    const restartBtn = within(dialog).getByRole('button', {
+      name: 'Restart homestead-caddy',
+    }) as HTMLButtonElement;
+    expect(restartBtn.disabled).toBe(true);
+    expect(restartBtn.getAttribute('title')).toContain('Safe Mode');
+  });
+
+  it('switches the visible tab when initialTab changes for the same open modal', async () => {
+    const [tab, setTab] = createSignal<DetailsTab>('details');
+    render(() => (
+      <AppDetailsModal
+        app={() => baseApp}
+        initialTab={tab()}
+        status={() => 'running'}
+        containers={() => [baseContainer]}
+        pendingContainers={() => ({})}
+        dockerReachable={() => true}
+        busy={() => false}
+        safeMode={() => false}
+        onClose={noop}
+        onDelete={noop}
+        onComposeApplied={noop}
+        onStartContainer={noop}
+        onStopContainer={noop}
+        onRestartContainer={noop}
+      />
+    ));
+
+    const dialog = screen.getByRole('dialog', { name: 'nginx-demo' });
+    expect(within(dialog).getByRole('tab', { name: 'Details' }).getAttribute('aria-selected')).toBe(
+      'true',
+    );
+    setTab('configuration');
+    expect(
+      (await within(dialog).findByRole('tab', { name: 'Configuration' })).getAttribute(
+        'aria-selected',
+      ),
+    ).toBe('true');
+    expect(within(dialog).getByRole('textbox', { name: 'Local address' })).toBeTruthy();
   });
 });

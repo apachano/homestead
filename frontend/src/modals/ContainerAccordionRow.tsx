@@ -95,14 +95,27 @@ export function ContainerAccordionRow(props: ContainerAccordionRowProps): JSX.El
     props.container.origin === 'homestead' &&
     !props.container.app_name &&
     props.container.project_name === 'homestead';
-  const isSafeModeManaged = (): boolean =>
-    props.container.origin === 'homestead' &&
-    !props.container.app_name &&
-    props.safeModeOn() &&
-    (details()?.delete_disabled_reason || props.container.delete_disabled_reason || '').includes(
-      'Safe Mode',
+  const isSafeModeManaged = (): boolean => {
+    const cleanName = props.container.name.replace(/^\//, '');
+    if (
+      props.safeModeOn() &&
+      props.container.origin === 'homestead' &&
+      !props.container.app_name &&
+      (cleanName === 'homestead-caddy' || cleanName === 'homestead-rauthy')
+    ) {
+      return true;
+    }
+    return (
+      props.container.origin === 'homestead' &&
+      !props.container.app_name &&
+      props.safeModeOn() &&
+      (details()?.delete_disabled_reason || props.container.delete_disabled_reason || '').includes(
+        'Safe Mode',
+      )
     );
+  };
   const stopIsProtected = (): boolean => isActive() && isProtected();
+  const restartIsProtected = (): boolean => isProtected() || isSafeModeManaged();
   const canToggle = (): boolean =>
     props.container.status !== 'restarting' && props.container.status !== 'removing';
   const canDelete = (): boolean => {
@@ -192,9 +205,13 @@ export function ContainerAccordionRow(props: ContainerAccordionRowProps): JSX.El
             class={sharedStyles.secondaryAction}
             aria-label={`${operation() === 'restarting' ? 'Restarting' : 'Restart'} ${props.container.name}`}
             title={
-              isProtected() ? 'Homestead infrastructure containers cannot be restarted' : undefined
+              isProtected()
+                ? 'Homestead infrastructure containers cannot be restarted'
+                : isSafeModeManaged()
+                  ? 'Protected by Safe Mode; turn off Safe Mode in Settings -> Security & Core to restart it'
+                  : undefined
             }
-            disabled={isBusy() || !props.dockerReachable() || !isActive() || isProtected()}
+            disabled={isBusy() || !props.dockerReachable() || !isActive() || restartIsProtected()}
             onClick={() => props.onRestart(props.container.id)}
           >
             {operation() === 'restarting' ? 'Restarting...' : 'Restart'}

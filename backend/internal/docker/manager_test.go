@@ -903,8 +903,12 @@ func TestContainerDetailsAndCompose(t *testing.T) {
 	}
 	t.Run("returns non-secret details and Compose source", func(t *testing.T) {
 		manager := newTestManager(t, &fakeCommandRunner{output: func(_ context.Context, req commandRequest) ([]byte, error) {
-			if strings.Contains(strings.Join(req.arguments, " "), ".NetworkSettings.Ports") {
+			joined := strings.Join(req.arguments, " ")
+			if strings.Contains(joined, ".NetworkSettings.Ports") {
 				return []byte(`"a1b2c3d4e5f67890"` + "\n" + `"/outside-web"` + "\n" + `"nginx:alpine"` + "\n" + `"running"` + "\n" + string(labelsJSON) + "\n" + `{"80/tcp":[{"HostIp":"127.0.0.1","HostPort":"8080"}]}` + "\n" + `"unless-stopped"` + "\n"), nil
+			}
+			if strings.Contains(joined, "{{.Name}}") {
+				return append([]byte("/outside-web\n"), labelsJSON...), nil
 			}
 			return labelsJSON, nil
 		}})
@@ -929,7 +933,7 @@ func TestContainerDetailsAndCompose(t *testing.T) {
 
 	t.Run("returns blank Compose and reason for standalone container", func(t *testing.T) {
 		manager := newTestManager(t, &fakeCommandRunner{output: func(context.Context, commandRequest) ([]byte, error) {
-			return []byte("{}"), nil
+			return []byte("/standalone-app\n{}"), nil
 		}})
 		content, reason, err := manager.ReadContainerCompose(context.Background(), "a1b2c3d4e5f6")
 		if err != nil || content != "" || reason == "" {
@@ -956,19 +960,20 @@ func TestContainerDetailsAndCompose(t *testing.T) {
 		if err := os.WriteFile(appCompose, []byte("services:\n  demo:\n    image: nginx\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		makeManager := func(labels map[string]string) *Manager {
+		makeManager := func(name string, labels map[string]string) *Manager {
 			raw, err := json.Marshal(labels)
 			if err != nil {
 				t.Fatal(err)
 			}
+			payload := append([]byte("/"+name+"\n"), raw...)
 			return &Manager{
 				cfg: config.Config{DataDir: dataDir, DockerHost: "tcp://127.0.0.1:2375"},
 				runner: &fakeCommandRunner{output: func(context.Context, commandRequest) ([]byte, error) {
-					return raw, nil
+					return payload, nil
 				}},
 			}
 		}
-		coreManager := makeManager(map[string]string{
+		coreManager := makeManager("homestead-caddy", map[string]string{
 			"com.docker.compose.project":              "core",
 			"com.docker.compose.project.working_dir":  coreDir,
 			"com.docker.compose.project.config_files": coreCompose,
@@ -980,17 +985,19 @@ func TestContainerDetailsAndCompose(t *testing.T) {
 		if err != nil || got != coreYAML || !strings.Contains(reason, "System container") {
 			t.Fatalf("core ReadContainerCompose = (%q, %q, %v)", got, reason, err)
 		}
-		foreignManager := makeManager(map[string]string{
-			"com.docker.compose.project":              "foreign",
+		spoofNameManager := makeManager("evil-web", map[string]string{
+			"com.docker.compose.project":              "core",
 			"com.docker.compose.project.working_dir":  coreDir,
 			"com.docker.compose.project.config_files": coreCompose,
 			"com.docker.compose.service":              "caddy",
+			"io.appliance.managed":                    "true",
+			"io.appliance.role":                       "core-proxy",
 		})
-		got, _, err = foreignManager.ReadContainerCompose(context.Background(), "a1b2c3d4e5f6")
+		got, _, err = spoofNameManager.ReadContainerCompose(context.Background(), "a1b2c3d4e5f6")
 		if err != nil || got != "" {
-			t.Fatalf("expected foreign access to core Compose to be blocked, got (%q, %v)", got, err)
+			t.Fatalf("expected spoofed label container access to core Compose to be blocked, got (%q, %v)", got, err)
 		}
-		spoofManager := makeManager(map[string]string{
+		spoofPathManager := makeManager("homestead-caddy", map[string]string{
 			"com.docker.compose.project":              "homestead-demo",
 			"com.docker.compose.project.working_dir":  appDir,
 			"com.docker.compose.project.config_files": appCompose,
@@ -998,9 +1005,9 @@ func TestContainerDetailsAndCompose(t *testing.T) {
 			"io.appliance.managed":                    "true",
 			"io.appliance.role":                       "core-proxy",
 		})
-		got, _, err = spoofManager.ReadContainerCompose(context.Background(), "a1b2c3d4e5f6")
+		got, _, err = spoofPathManager.ReadContainerCompose(context.Background(), "a1b2c3d4e5f6")
 		if err != nil || got != "" {
-			t.Fatalf("expected spoofed core label access to apps/ Compose to be blocked, got (%q, %v)", got, err)
+			t.Fatalf("expected homestead-caddy access to apps/ Compose to be blocked, got (%q, %v)", got, err)
 		}
 	})
 }

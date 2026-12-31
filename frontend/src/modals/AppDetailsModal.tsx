@@ -1,4 +1,4 @@
-import { createEffect, createSignal, Show, type Accessor, type JSX } from 'solid-js';
+import { createEffect, createSignal, Show, untrack, type Accessor, type JSX } from 'solid-js';
 
 import { StatusBadge } from '@/components/StatusBadge';
 import { useFocusTrap } from '@/hooks/useFocusTrap';
@@ -134,6 +134,15 @@ export function AppDetailsModal(props: AppDetailsModalProps): JSX.Element {
     tabs.push('logs');
     return tabs;
   };
+
+  let lastInitialTab = props.initialTab;
+  createEffect((): void => {
+    const requested = props.initialTab;
+    if (requested === undefined || requested === lastInitialTab) return;
+    lastInitialTab = requested;
+    const tabs = untrack(availableTabs);
+    setActiveTab(tabs.includes(requested) ? requested : 'details');
+  });
 
   createEffect((): void => {
     const tabs = availableTabs();
