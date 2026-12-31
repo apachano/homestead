@@ -585,7 +585,7 @@ func (manager *Manager) ReadContainerCompose(ctx context.Context, id string) (st
 	var builder strings.Builder
 	remaining := int64(maxComposeBytes)
 	for index, file := range files {
-		if manager.isInsideHomesteadDataDir(file) && !(isSystemCore && manager.isInsideHomesteadSubdir(file, "core")) {
+		if manager.isInsideHomesteadDataDir(file) && (!isSystemCore || !manager.isInsideHomesteadSubdir(file, "core")) {
 			return "", "Compose file is inside Homestead's managed data directory.", nil
 		}
 		source, openErr := os.Open(file)
