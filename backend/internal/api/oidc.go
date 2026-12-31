@@ -184,6 +184,23 @@ func randomURLToken(numBytes int) (string, error) {
 	return base64.RawURLEncoding.EncodeToString(buf), nil
 }
 
+// setOIDCCookie writes or clears the short-lived OIDC PKCE state cookie with HttpOnly, SameSite=Lax,
+// and Secure when the request uses HTTPS (matching auth.go's session cookie policy).
+func (router *Router) setOIDCCookie(w http.ResponseWriter, r *http.Request, value string, maxAge int) {
+	cookie := &http.Cookie{
+		Name:     oidcCookieName,
+		Value:    value,
+		Path:     "/api/auth/oidc",
+		MaxAge:   maxAge,
+		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
+	}
+	if router.isHTTPSRequest(r) {
+		cookie.Secure = true
+	}
+	http.SetCookie(w, cookie)
+}
+
 // handleAuthOIDCLogin initiates standard OIDC Authorization Code + PKCE (S256) sign-in.
 // No cookies are shared between the identity provider (e.g. rauthy.local) and Homestead.
 func (router *Router) handleAuthOIDCLogin(w http.ResponseWriter, r *http.Request) {
@@ -211,16 +228,7 @@ func (router *Router) handleAuthOIDCLogin(w http.ResponseWriter, r *http.Request
 	callbackURL := router.oidcCallbackURL(r)
 
 	cookieVal := stateVal + "|" + verifier + "|" + base64.RawURLEncoding.EncodeToString([]byte(callbackURL))
-	cookie := &http.Cookie{
-		Name:     oidcCookieName,
-		Value:    cookieVal,
-		Path:     "/api/auth/oidc",
-		MaxAge:   int(oidcCookieTTL.Seconds()),
-		HttpOnly: true,
-		SameSite: http.SameSiteLaxMode,
-		Secure:   router.isHTTPSRequest(r),
-	}
-	http.SetCookie(w, cookie)
+	router.setOIDCCookie(w, r, cookieVal, int(oidcCookieTTL.Seconds()))
 
 	authURL, err := url.Parse(cfg.authorizeURL)
 	if err != nil {
@@ -253,15 +261,7 @@ func (router *Router) handleAuthOIDCCallback(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	// Always clear the short-lived PKCE cookie immediately.
-	http.SetCookie(w, &http.Cookie{
-		Name:     oidcCookieName,
-		Value:    "",
-		Path:     "/api/auth/oidc",
-		MaxAge:   -1,
-		HttpOnly: true,
-		SameSite: http.SameSiteLaxMode,
-		Secure:   router.isHTTPSRequest(r),
-	})
+	router.setOIDCCookie(w, r, "", -1)
 
 	if providerErr := strings.TrimSpace(r.URL.Query().Get("error")); providerErr != "" {
 		writeServiceError(w, http.StatusUnauthorized, "SSO sign-in was denied or canceled")
