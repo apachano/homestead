@@ -45,10 +45,11 @@ type ProvidesSSO struct {
 
 // ApplyLocalSuffix appends an optional environment suffix (e.g. "-dev") to a single-label
 // .local hostname without mutating persisted state.json values.
+// It always appends suffix when non-empty so distinct labels like "foo" and "foo-dev" never collide.
 func ApplyLocalSuffix(label, suffix string) string {
 	cleanLabel := strings.ToLower(strings.TrimSpace(label))
 	cleanSuffix := strings.ToLower(strings.TrimSpace(suffix))
-	if cleanLabel == "" || cleanSuffix == "" || strings.HasSuffix(cleanLabel, cleanSuffix) {
+	if cleanLabel == "" || cleanSuffix == "" {
 		return cleanLabel
 	}
 	return cleanLabel + cleanSuffix

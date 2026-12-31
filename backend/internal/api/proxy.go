@@ -188,7 +188,7 @@ func matchRoute(state system.State, hostLabel, requestPath string, localSuffix .
 			if rPath != "" && requestPath != rPath && !strings.HasPrefix(requestPath, rPath+"/") {
 				continue
 			}
-			if len(rPath) > bestLen {
+			if len(rPath) > bestLen || (len(rPath) == bestLen && route.RequireSSO && !bestRoute.RequireSSO) {
 				bestName = name
 				bestRoute = system.Route{Host: rHost, Path: rPath, Port: route.Port, RequireSSO: route.RequireSSO, Enabled: true}
 				bestLen = len(rPath)
