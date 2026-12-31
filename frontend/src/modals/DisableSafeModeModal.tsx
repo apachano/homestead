@@ -74,11 +74,6 @@ export function DisableSafeModeModal(props: DisableSafeModeModalProps): JSX.Elem
               Unlocks raw <b>Compose</b> editing, arbitrary image updates, and{' '}
               <b>Migrate to Managed</b> on Marketplace apps.
             </li>
-            <li>
-              Unlocks migrating <b>Caddy</b> or <b>Rauthy</b> to Marketplace, switching proxy/SSO
-              modes, and renaming the server hostname — misconfigurations can break HTTPS,{' '}
-              <code>.local</code> routing, or SSO login.
-            </li>
           </ul>
         </div>
 
