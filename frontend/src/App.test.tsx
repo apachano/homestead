@@ -1347,9 +1347,7 @@ describe('application lifecycle controls', () => {
     expect(
       within(inventory).getByRole('button', { name: 'View loose-alpine details' }),
     ).toBeTruthy();
-
-    fireEvent.click(within(inventory).getByRole('checkbox', { name: 'Show managed (1)' }));
-    expect(within(inventory).getByRole('button', { name: 'View pantry-web details' })).toBeTruthy();
+    expect(within(inventory).queryByRole('checkbox', { name: /Show managed/ })).toBeNull();
   });
 
   it('supports direct URL deep links for Settings categories and app tabs', async () => {

@@ -1266,6 +1266,19 @@ function HomesteadApp(): JSX.Element {
                     Docker is unavailable. Start the Docker socket proxy and retry.
                   </section>
                 </Show>
+                <Show when={containers.length > 0}>
+                  <div class={styles.dashboardToolbar}>
+                    <button
+                      type="button"
+                      class={sharedStyles.secondaryAction}
+                      disabled={!system().docker_reachable || isCheckingContainerUpdates()}
+                      onClick={() => void handleCheckContainerUpdates()}
+                    >
+                      {isCheckingContainerUpdates() ? 'Checking...' : 'Check for updates'}
+                    </button>
+                  </div>
+                </Show>
+
                 <Show when={apps.length === 0 && importedApps.length === 0}>
                   <section class={styles.empty}>No applications deployed yet.</section>
                 </Show>
@@ -1625,9 +1638,6 @@ function HomesteadApp(): JSX.Element {
                   managedProjectNames={managedProjectNames}
                   managedContainerIDs={groupedCoreContainerIDs}
                   pending={pendingContainerOperations}
-                  dockerReachable={() => system().docker_reachable}
-                  isCheckingUpdates={isCheckingContainerUpdates}
-                  onCheckUpdates={() => void handleCheckContainerUpdates()}
                   onSelect={(container) => openContainerDetails(container, 'primary')}
                 />
 

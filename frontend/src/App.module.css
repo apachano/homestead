@@ -76,6 +76,11 @@
 .modeSection {
   margin-bottom: var(--space-xl);
 }
+.dashboardToolbar {
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: var(--space-md);
+}
 .modeSectionHeader {
   display: flex;
   align-items: baseline;
